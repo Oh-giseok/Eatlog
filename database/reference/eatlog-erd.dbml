@@ -1,0 +1,1176 @@
+Project EatLog {
+  Note: 'Logical ERD draft v1.0. DBMS and physical constraints are undecided. x_ tables are pending proposals, not approved scope.'
+}
+
+Table accounts {
+  Note: '서비스 계정 | core | '
+  id uuid [pk, not null]
+  status varchar(120) [not null]
+  preferred_mode varchar(120) [not null]
+  display_name varchar(120) [not null]
+  last_login_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table auth_identities {
+  Note: '로그인 인증 수단 | core | 인증 제공자·식별자는 로그인 수단이며 전화번호를 계정 PK로 사용하지 않는다.'
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  provider varchar(120) [not null]
+  provider_subject varchar(120) [not null]
+  credential_hash text [null]
+  verified_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (provider, provider_subject) [unique]
+  }
+}
+
+Table account_profiles {
+  Note: '계정 프로필 | core | '
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  contact_phone_cipher text [null]
+  contact_phone_hash varchar(120) [null]
+  phone_verified_at timestamp [null]
+  preferred_region varchar(120) [null]
+  avatar_asset_id uuid [null, ref: > media_assets.id]
+  created_at timestamp [not null]
+  indexes {
+    account_id [unique]
+  }
+}
+
+Table store_staff {
+  Note: '매장 소속·역할 | core | 한 계정은 여러 매장에 소속 가능. 고객 이용과 매장 역할은 독립이다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  account_id uuid [not null, ref: > accounts.id]
+  role_code varchar(120) [not null]
+  permissions json [not null]
+  status varchar(120) [not null]
+  joined_at timestamp [not null]
+  ended_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, account_id) [unique]
+  }
+}
+
+Table store_customers {
+  Note: '매장별 식별 고객 | core | 서비스 계정 연결과 멤버십 가입은 각각 선택. 익명 방문마다 이 행을 생성하지 않는다. / 전화번호 해시의 활성 고객 중복 정책·번호 재할당 처리는 후속 결정. 전화번호는 PK가 아니다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  current_account_id uuid [null, ref: > accounts.id]
+  display_name varchar(120) [null]
+  phone_cipher text [null]
+  phone_lookup_hash varchar(120) [null]
+  phone_verified_at timestamp [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, current_account_id) [unique]
+  }
+}
+
+Table identity_verifications {
+  Note: '전화번호·본인 확인 기록 | core | 계정 또는 매장 고객 중 최소 하나가 확인 대상. 서비스 계정 연결은 양쪽 신원 확인이 필요하다.'
+  id uuid [pk, not null]
+  account_id uuid [null, ref: > accounts.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  purpose varchar(120) [not null]
+  verified_contact_hash varchar(120) [not null]
+  status varchar(120) [not null]
+  verified_at timestamp [null]
+  expires_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table customer_account_links {
+  Note: '계정·매장 고객 연결 이력 | core | 동시에 유효한 연결은 고객당 한 계정. 연결 시 고객·계정·인증 대상 일치 및 현재 연결 FK를 함께 갱신한다.'
+  id uuid [pk, not null]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  account_id uuid [not null, ref: > accounts.id]
+  verification_id uuid [not null, ref: > identity_verifications.id]
+  status varchar(120) [not null]
+  linked_at timestamp [not null]
+  unlinked_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table membership_policies {
+  Note: '선택형 매장 멤버십 정책 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  enabled boolean [not null]
+  enrollment_benefit json [not null]
+  points_rule json [not null]
+  version int [not null]
+  effective_from timestamp [not null]
+  effective_to timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, version) [unique]
+  }
+}
+
+Table store_memberships {
+  Note: '매장 멤버십 가입 | core | 가입은 해당 매장의 정책 활성화와 고객 선택에 따른다. 재가입 이력은 membership_events에 남긴다.'
+  id uuid [pk, not null]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  policy_id uuid [not null, ref: > membership_policies.id]
+  status varchar(120) [not null]
+  joined_at timestamp [not null]
+  ended_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    store_customer_id [unique]
+  }
+}
+
+Table membership_events {
+  Note: '가입·탈퇴·상태 이력 | core | '
+  id uuid [pk, not null]
+  membership_id uuid [not null, ref: > store_memberships.id]
+  actor_account_id uuid [null, ref: > accounts.id]
+  event_type varchar(120) [not null]
+  from_status varchar(120) [null]
+  to_status varchar(120) [not null]
+  occurred_at timestamp [not null]
+  details json [null]
+  created_at timestamp [not null]
+}
+
+Table customer_consents {
+  Note: '매장별 홍보 수신 이력 | core | 가입과 홍보 수신은 별개. 발송 시 최신 유효 선택을 다시 확인하고 과거 이력은 보존한다.'
+  id uuid [pk, not null]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  channel varchar(120) [not null]
+  purpose varchar(120) [not null]
+  decision varchar(120) [not null]
+  policy_version varchar(120) [not null]
+  effective_at timestamp [not null]
+  recorded_by_account_id uuid [null, ref: > accounts.id]
+  created_at timestamp [not null]
+}
+
+Table notification_settings {
+  Note: '계정 알림 설정 | core | '
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  channel varchar(120) [not null]
+  notification_kind varchar(120) [not null]
+  enabled boolean [not null]
+  created_at timestamp [not null]
+  indexes {
+    (account_id, channel, notification_kind) [unique]
+  }
+}
+
+Table food_preferences {
+  Note: '고객 음식 취향 | core | '
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  food_category_id uuid [not null, ref: > food_categories.id]
+  preference_code varchar(120) [not null]
+  strength int [null]
+  created_at timestamp [not null]
+  indexes {
+    (account_id, food_category_id) [unique]
+  }
+}
+
+Table visit_time_preferences {
+  Note: '고객 방문 시간 선호 | core | 시간은 하루 기준 분 단위. 범위·자정 경계 정책을 검토한다.'
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  weekday int [null]
+  start_minute int [not null]
+  end_minute int [not null]
+  created_at timestamp [not null]
+}
+
+Table media_assets {
+  Note: '사진·첨부·생성 파일 | core | '
+  id uuid [pk, not null]
+  owner_account_id uuid [null, ref: > accounts.id]
+  store_id uuid [null, ref: > stores.id]
+  storage_key text [not null]
+  mime_type varchar(120) [not null]
+  byte_size bigint [not null]
+  original_name varchar(120) [not null]
+  expires_at timestamp [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table stores {
+  Note: '매장 | core | '
+  id uuid [pk, not null]
+  name varchar(120) [not null]
+  introduction text [null]
+  address text [not null]
+  latitude decimal(10,7) [null]
+  longitude decimal(10,7) [null]
+  timezone varchar(120) [not null]
+  contact_phone varchar(120) [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table store_images {
+  Note: '매장 사진 연결 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  asset_id uuid [not null, ref: > media_assets.id]
+  display_order int [not null]
+  created_at timestamp [not null]
+}
+
+Table food_categories {
+  Note: '공통 음식 분류 | core | '
+  id uuid [pk, not null]
+  name varchar(120) [not null]
+  parent_id uuid [null, ref: > food_categories.id]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table store_food_categories {
+  Note: '매장 음식 분류 연결 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  food_category_id uuid [not null, ref: > food_categories.id]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, food_category_id) [unique]
+  }
+}
+
+Table menu_items {
+  Note: '매장 메뉴 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  food_category_id uuid [null, ref: > food_categories.id]
+  image_asset_id uuid [null, ref: > media_assets.id]
+  name varchar(120) [not null]
+  description text [null]
+  current_price decimal(12,2) [not null]
+  currency varchar(120) [not null]
+  is_active boolean [not null]
+  created_at timestamp [not null]
+}
+
+Table operating_hours {
+  Note: '정기 영업·브레이크 구간 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  weekday int [not null]
+  period_kind varchar(120) [not null]
+  starts_at time [not null]
+  ends_at time [not null]
+  crosses_midnight boolean [not null]
+  created_at timestamp [not null]
+}
+
+Table operating_exceptions {
+  Note: '휴무·특별 영업일 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  service_date date [not null]
+  is_closed boolean [not null]
+  starts_at time [null]
+  ends_at time [null]
+  note text [null]
+  created_at timestamp [not null]
+}
+
+Table operating_policies {
+  Note: '예약·대기 운영 정책 버전 | core | 확정 방식·예약 단위·노쇼 유예값은 미정이다. 과거 예약은 적용 정책 버전을 참조한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  version int [not null]
+  reservation_enabled boolean [not null]
+  waitlist_enabled boolean [not null]
+  confirmation_mode varchar(120) [not null]
+  booking_unit varchar(120) [not null]
+  slot_minutes int [null]
+  occupancy_minutes int [null]
+  no_show_grace_minutes int [null]
+  cancellation_rule json [null]
+  effective_from timestamp [not null]
+  effective_to timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, version) [unique]
+  }
+}
+
+Table seating_resources {
+  Note: '테이블·예약 자리 | core | 기본 테이블 단위. 개별 좌석을 채택하면 자식 SEAT 자원을 사용한다. 부모와 자식의 중복 점유 방지 규칙이 필요하다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  parent_resource_id uuid [null, ref: > seating_resources.id]
+  resource_kind varchar(120) [not null]
+  label varchar(120) [not null]
+  min_capacity int [not null]
+  max_capacity int [not null]
+  features json [null]
+  is_active boolean [not null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, label) [unique]
+  }
+}
+
+Table floor_plan_versions {
+  Note: '매장 배치도 버전 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  version int [not null]
+  status varchar(120) [not null]
+  canvas_width int [not null]
+  canvas_height int [not null]
+  effective_from timestamp [null]
+  effective_to timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, version) [unique]
+  }
+}
+
+Table floor_plan_placements {
+  Note: '배치도 내 자리 위치 | core | 배치도 버전과 자리는 같은 매장. 위치가 바뀌어도 자리 ID는 유지한다.'
+  id uuid [pk, not null]
+  floor_plan_id uuid [not null, ref: > floor_plan_versions.id]
+  resource_id uuid [not null, ref: > seating_resources.id]
+  x decimal(10,2) [not null]
+  y decimal(10,2) [not null]
+  width decimal(10,2) [not null]
+  height decimal(10,2) [not null]
+  rotation decimal(7,2) [not null]
+  shape_code varchar(120) [not null]
+  created_at timestamp [not null]
+  indexes {
+    (floor_plan_id, resource_id) [unique]
+  }
+}
+
+Table seating_blocks {
+  Note: '시간대별 예약 제한 | core | 자리가 null이면 매장 전체 제한. 시작은 종료보다 앞서야 한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  resource_id uuid [null, ref: > seating_resources.id]
+  starts_at timestamp [not null]
+  ends_at timestamp [not null]
+  reason text [not null]
+  created_by_account_id uuid [null, ref: > accounts.id]
+  created_at timestamp [not null]
+}
+
+Table reservations {
+  Note: '예약 | core | 미방문·취소 예약에는 방문을 생성하지 않는다. 대표 고객은 실제 일행 전원을 뜻하지 않는다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  booked_by_account_id uuid [null, ref: > accounts.id]
+  recorded_by_account_id uuid [null, ref: > accounts.id]
+  policy_id uuid [not null, ref: > operating_policies.id]
+  party_size int [not null]
+  scheduled_start timestamp [not null]
+  scheduled_end timestamp [not null]
+  contact_name_snapshot varchar(120) [null]
+  contact_phone_snapshot text [null]
+  status varchar(120) [not null]
+  cancelled_at timestamp [null]
+  no_show_assessed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table reservation_events {
+  Note: '예약 상태·변경 이력 | core | '
+  id uuid [pk, not null]
+  reservation_id uuid [not null, ref: > reservations.id]
+  actor_account_id uuid [null, ref: > accounts.id]
+  event_type varchar(120) [not null]
+  from_status varchar(120) [null]
+  to_status varchar(120) [not null]
+  changed_fields json [null]
+  reason text [null]
+  occurred_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table waitlist_entries {
+  Note: '웨이팅 신청 | core | 대기 순서는 신청·호출 상태와 운영 기준으로 계산한다. 대기 취소는 예약 노쇼로 집계하지 않는다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  requested_by_account_id uuid [null, ref: > accounts.id]
+  policy_id uuid [not null, ref: > operating_policies.id]
+  service_date date [not null]
+  queue_number int [not null]
+  party_size int [not null]
+  requested_resource_kind varchar(120) [null]
+  contact_snapshot text [null]
+  status varchar(120) [not null]
+  registered_at timestamp [not null]
+  called_at timestamp [null]
+  admitted_at timestamp [null]
+  cancelled_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (store_id, service_date, queue_number) [unique]
+  }
+}
+
+Table waitlist_events {
+  Note: '대기 상태·호출 이력 | core | '
+  id uuid [pk, not null]
+  waitlist_entry_id uuid [not null, ref: > waitlist_entries.id]
+  actor_account_id uuid [null, ref: > accounts.id]
+  event_type varchar(120) [not null]
+  from_status varchar(120) [null]
+  to_status varchar(120) [not null]
+  occurred_at timestamp [not null]
+  note text [null]
+  created_at timestamp [not null]
+}
+
+Table visits {
+  Note: '일행 단위 실제 방문 | core | 방문 1건은 한 일행의 한 차례 실제 이용. 예약/대기 FK는 둘 중 최대 하나. 둘 다 null이면 현장 방문이다. / 출처가 달라도 동일한 실제 이용은 한 방문으로 연결한다. 익명 방문도 존재한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  reservation_id uuid [null, ref: > reservations.id]
+  waitlist_entry_id uuid [null, ref: > waitlist_entries.id]
+  party_size int [not null]
+  entry_channel varchar(120) [not null]
+  arrived_at timestamp [not null]
+  completed_at timestamp [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+  indexes {
+    reservation_id [unique]
+    waitlist_entry_id [unique]
+  }
+}
+
+Table visit_customers {
+  Note: '방문·식별 고객 연결 | core | 방문당 0명 이상의 식별 고객. 미식별 인원을 고객 행으로 만들지 않는다. PRIMARY 여부와 결제자·섭취자 여부는 동일하지 않다.'
+  id uuid [pk, not null]
+  visit_id uuid [not null, ref: > visits.id]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  party_role varchar(120) [not null]
+  confirmed_by_account_id uuid [null, ref: > accounts.id]
+  confirmed_at timestamp [not null]
+  created_at timestamp [not null]
+  indexes {
+    (visit_id, store_customer_id) [unique]
+  }
+}
+
+Table visit_events {
+  Note: '입장·이용 상태 이력 | core | '
+  id uuid [pk, not null]
+  visit_id uuid [not null, ref: > visits.id]
+  actor_account_id uuid [null, ref: > accounts.id]
+  event_type varchar(120) [not null]
+  from_status varchar(120) [null]
+  to_status varchar(120) [not null]
+  occurred_at timestamp [not null]
+  note text [null]
+  created_at timestamp [not null]
+}
+
+Table seat_allocations {
+  Note: '시간별 자리 배정·점유 | core | 예약 또는 방문 중 최소 하나 필요. 예약 방문이면 같은 배정에 둘 다 연결 가능하다. / 같은 매장·일관된 예약/방문 관계, 유효 시간 겹침 방지, 부모·자식 자원 충돌 방지를 트랜잭션·DBMS 제약으로 구현한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  resource_id uuid [not null, ref: > seating_resources.id]
+  floor_plan_id uuid [not null, ref: > floor_plan_versions.id]
+  reservation_id uuid [null, ref: > reservations.id]
+  visit_id uuid [null, ref: > visits.id]
+  starts_at timestamp [not null]
+  ends_at timestamp [not null]
+  occupied_at timestamp [null]
+  released_at timestamp [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table service_requests {
+  Note: '예약·대기·방문 요청 사항 | core | 예약·대기·방문 중 한 원래 대상에 귀속. 실제 방문으로의 추적은 해당 관계를 사용한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  reservation_id uuid [null, ref: > reservations.id]
+  waitlist_entry_id uuid [null, ref: > waitlist_entries.id]
+  visit_id uuid [null, ref: > visits.id]
+  submitted_by_account_id uuid [null, ref: > accounts.id]
+  body text [not null]
+  status varchar(120) [not null]
+  fulfilled_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table customer_notes {
+  Note: '매장 내부 고객 응대 메모 | core | 고객 공개 요청 사항·답변과 분리한다. 해당 매장 직원만 허용된 범위에서 조회한다.'
+  id uuid [pk, not null]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  visit_id uuid [null, ref: > visits.id]
+  author_account_id uuid [not null, ref: > accounts.id]
+  body text [not null]
+  updated_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table sales_orders {
+  Note: '매장 주문 기록 | core | POS·입력 주문을 저장한다. 고객 앱 직접 주문·결제 도입을 확정한 의미는 아니다. 과거 POS 기록은 방문을 억지 생성하지 않아도 수용한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  visit_id uuid [null, ref: > visits.id]
+  origin varchar(120) [not null]
+  ordered_at timestamp [not null]
+  status varchar(120) [not null]
+  currency varchar(120) [not null]
+  gross_amount decimal(12,2) [not null]
+  discount_amount decimal(12,2) [not null]
+  net_amount decimal(12,2) [not null]
+  created_at timestamp [not null]
+}
+
+Table sales_order_items {
+  Note: '주문 메뉴·가격 스냅샷 | core | 현재 메뉴명·가격 변경과 독립적으로 주문 당시 값을 보존한다.'
+  id uuid [pk, not null]
+  order_id uuid [not null, ref: > sales_orders.id]
+  menu_item_id uuid [null, ref: > menu_items.id]
+  name_snapshot varchar(120) [not null]
+  quantity decimal(10,3) [not null]
+  unit_price decimal(12,2) [not null]
+  discount_amount decimal(12,2) [not null]
+  line_amount decimal(12,2) [not null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table item_customer_attributions {
+  Note: '개인별 이용 메뉴 연결 | core | 같은 방문의 주문·식별 고객만 연결한다. 명시적 근거가 있을 때 연결하며 일행 주문 전체를 대표 개인에게 자동 귀속하지 않는다.'
+  id uuid [pk, not null]
+  order_item_id uuid [not null, ref: > sales_order_items.id]
+  visit_customer_id uuid [not null, ref: > visit_customers.id]
+  attributed_quantity decimal(10,3) [null]
+  attribution_kind varchar(120) [not null]
+  confirmed_by_account_id uuid [null, ref: > accounts.id]
+  confirmed_at timestamp [not null]
+  created_at timestamp [not null]
+  indexes {
+    (order_item_id, visit_customer_id) [unique]
+  }
+}
+
+Table payments {
+  Note: '결제 기록 | core | 분할 결제를 표현할 수 있다. 결제 제공업체 처리 기능이 아니라 확보된 결제 내역이다.'
+  id uuid [pk, not null]
+  order_id uuid [not null, ref: > sales_orders.id]
+  amount decimal(12,2) [not null]
+  currency varchar(120) [not null]
+  method_code varchar(120) [not null]
+  status varchar(120) [not null]
+  paid_at timestamp [not null]
+  provider_reference varchar(120) [null]
+  created_at timestamp [not null]
+}
+
+Table payment_adjustments {
+  Note: '결제 취소·환불 기록 | core | 취소와 환불의 금액 집계 의미·중복 차감 방지·원 결제 한도 검증은 물리 설계에서 구현한다.'
+  id uuid [pk, not null]
+  payment_id uuid [not null, ref: > payments.id]
+  kind varchar(120) [not null]
+  amount decimal(12,2) [not null]
+  reason text [null]
+  occurred_at timestamp [not null]
+  recorded_by_account_id uuid [null, ref: > accounts.id]
+  provider_reference varchar(120) [null]
+  created_at timestamp [not null]
+}
+
+Table pos_integrations {
+  Note: '매장 POS 기록 경로 설정 | core | API·파일·수동 입력 중 방식과 업체는 미정. 비밀 키 자체를 이 문서에 저장하지 않는다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  provider_code varchar(120) [not null]
+  import_method varchar(120) [not null]
+  external_store_key varchar(120) [null]
+  enabled boolean [not null]
+  configuration_ref text [null]
+  created_at timestamp [not null]
+}
+
+Table import_batches {
+  Note: '기록 가져오기 작업 | core | '
+  id uuid [pk, not null]
+  integration_id uuid [not null, ref: > pos_integrations.id]
+  requested_by_account_id uuid [null, ref: > accounts.id]
+  source_asset_id uuid [null, ref: > media_assets.id]
+  period_start timestamp [null]
+  period_end timestamp [null]
+  status varchar(120) [not null]
+  total_count int [not null]
+  success_count int [not null]
+  error_count int [not null]
+  completed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table import_records {
+  Note: '가져오기 원본·오류 | core | '
+  id uuid [pk, not null]
+  batch_id uuid [not null, ref: > import_batches.id]
+  external_kind varchar(120) [not null]
+  external_id varchar(120) [not null]
+  source_revision varchar(120) [null]
+  payload_hash varchar(120) [not null]
+  raw_payload json [null]
+  status varchar(120) [not null]
+  error_detail text [null]
+  processed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table pos_record_links {
+  Note: '외부 식별자·내부 기록 연결 | core | order/payment/adjustment FK 중 종류에 맞는 정확히 하나. 모든 대상은 해당 POS 경로의 매장과 일치한다. / 반복 가져오기는 같은 내부 기록으로 연결하고 원본 변경 버전을 비교한다.'
+  id uuid [pk, not null]
+  integration_id uuid [not null, ref: > pos_integrations.id]
+  external_kind varchar(120) [not null]
+  external_id varchar(120) [not null]
+  order_id uuid [null, ref: > sales_orders.id]
+  payment_id uuid [null, ref: > payments.id]
+  adjustment_id uuid [null, ref: > payment_adjustments.id]
+  last_import_record_id uuid [not null, ref: > import_records.id]
+  source_revision varchar(120) [null]
+  created_at timestamp [not null]
+  indexes {
+    (integration_id, external_kind, external_id) [unique]
+  }
+}
+
+Table behavior_events {
+  Note: '클릭·검색·노출 행동 | core | 클릭·노출·방문은 다른 신호다. 필드의 store/menu는 실제 대상이며 추천 학습용 관측 범위를 구분한다.'
+  id uuid [pk, not null]
+  account_id uuid [null, ref: > accounts.id]
+  session_key varchar(120) [not null]
+  event_kind varchar(120) [not null]
+  store_id uuid [null, ref: > stores.id]
+  menu_item_id uuid [null, ref: > menu_items.id]
+  query_text text [null]
+  occurred_at timestamp [not null]
+  context json [null]
+  created_at timestamp [not null]
+}
+
+Table recommendation_runs {
+  Note: '개인화 추천 생성 | core | '
+  id uuid [pk, not null]
+  account_id uuid [null, ref: > accounts.id]
+  session_key varchar(120) [not null]
+  region_context json [null]
+  algorithm_version varchar(120) [not null]
+  context json [not null]
+  generated_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table recommendation_items {
+  Note: '추천 후보·노출·선택 | core | '
+  id uuid [pk, not null]
+  recommendation_run_id uuid [not null, ref: > recommendation_runs.id]
+  store_id uuid [not null, ref: > stores.id]
+  menu_item_id uuid [null, ref: > menu_items.id]
+  promotion_id uuid [null, ref: > promotions.id]
+  rank int [not null]
+  score decimal(12,6) [null]
+  reason text [null]
+  shown_at timestamp [null]
+  clicked_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (recommendation_run_id, rank) [unique]
+  }
+}
+
+Table customer_segments {
+  Note: '매장 고객군 정의 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  name varchar(120) [not null]
+  rules json [not null]
+  version int [not null]
+  is_active boolean [not null]
+  created_by_account_id uuid [null, ref: > accounts.id]
+  created_at timestamp [not null]
+}
+
+Table segment_customers {
+  Note: '고객군 평가 결과 | core | '
+  id uuid [pk, not null]
+  segment_id uuid [not null, ref: > customer_segments.id]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  evaluated_at timestamp [not null]
+  evidence json [null]
+  created_at timestamp [not null]
+  indexes {
+    (segment_id, store_customer_id) [unique]
+  }
+}
+
+Table customer_actions {
+  Note: '다음 고객관리 행동 | core | '
+  id uuid [pk, not null]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  segment_id uuid [null, ref: > customer_segments.id]
+  generated_by_run_id uuid [null, ref: > ai_runs.id]
+  action_kind varchar(120) [not null]
+  reason text [not null]
+  evidence json [not null]
+  status varchar(120) [not null]
+  assigned_account_id uuid [null, ref: > accounts.id]
+  completed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table promotions {
+  Note: '이벤트·시간대 혜택 | core | 요일·시간대·대상 조건의 세부 구조는 정책 확정 후 정규화한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  title varchar(120) [not null]
+  description text [not null]
+  starts_at timestamp [not null]
+  ends_at timestamp [not null]
+  eligible_windows json [null]
+  conditions json [null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table promotion_menu_items {
+  Note: '행사 적용 메뉴 | core | '
+  id uuid [pk, not null]
+  promotion_id uuid [not null, ref: > promotions.id]
+  menu_item_id uuid [not null, ref: > menu_items.id]
+  created_at timestamp [not null]
+  indexes {
+    (promotion_id, menu_item_id) [unique]
+  }
+}
+
+Table coupon_templates {
+  Note: '쿠폰 발급 정책 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  promotion_id uuid [null, ref: > promotions.id]
+  name varchar(120) [not null]
+  benefit_kind varchar(120) [not null]
+  benefit_value decimal(12,2) [not null]
+  max_discount decimal(12,2) [null]
+  min_spend decimal(12,2) [null]
+  validity_rule json [not null]
+  eligible_windows json [null]
+  max_uses int [not null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table campaigns {
+  Note: '홍보 캠페인·초안 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  promotion_id uuid [null, ref: > promotions.id]
+  coupon_template_id uuid [null, ref: > coupon_templates.id]
+  created_by_account_id uuid [not null, ref: > accounts.id]
+  approved_by_account_id uuid [null, ref: > accounts.id]
+  generated_by_run_id uuid [null, ref: > ai_runs.id]
+  channel varchar(120) [not null]
+  title varchar(120) [not null]
+  body_snapshot text [not null]
+  target_rule_snapshot json [not null]
+  status varchar(120) [not null]
+  scheduled_at timestamp [null]
+  approved_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table campaign_recipients {
+  Note: '캠페인 대상·반응 | core | 발송 직전 최신 수신 선택을 검증한다. 대상·발송 후 방문은 관측/귀속 규칙이며 인과 효과로 단정하지 않는다.'
+  id uuid [pk, not null]
+  campaign_id uuid [not null, ref: > campaigns.id]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  consent_id uuid [null, ref: > customer_consents.id]
+  destination_snapshot text [null]
+  status varchar(120) [not null]
+  targeted_at timestamp [not null]
+  responded_at timestamp [null]
+  created_at timestamp [not null]
+  indexes {
+    (campaign_id, store_customer_id) [unique]
+  }
+}
+
+Table campaign_visit_attributions {
+  Note: '홍보 대상·관측 방문 연결 | core | 같은 매장의 식별된 대상·방문만 연결. 관측 창·중복 귀속 기준은 미정이며 캠페인의 인과 효과로 단정하지 않는다.'
+  id uuid [pk, not null]
+  campaign_recipient_id uuid [not null, ref: > campaign_recipients.id]
+  visit_id uuid [not null, ref: > visits.id]
+  attribution_rule_version varchar(120) [not null]
+  observed_at timestamp [not null]
+  created_at timestamp [not null]
+  indexes {
+    (campaign_recipient_id, visit_id) [unique]
+  }
+}
+
+Table issued_coupons {
+  Note: '고객별 쿠폰 발급 | core | '
+  id uuid [pk, not null]
+  coupon_template_id uuid [not null, ref: > coupon_templates.id]
+  store_customer_id uuid [not null, ref: > store_customers.id]
+  campaign_recipient_id uuid [null, ref: > campaign_recipients.id]
+  code varchar(120) [not null]
+  issued_at timestamp [not null]
+  valid_from timestamp [not null]
+  expires_at timestamp [not null]
+  benefit_snapshot json [not null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+  indexes {
+    code [unique]
+  }
+}
+
+Table coupon_redemptions {
+  Note: '쿠폰 사용·취소 | core | 최소 방문 또는 주문과 연결. 매장·소유 고객·유효 기간·사용 횟수·반복 사용을 검증한다.'
+  id uuid [pk, not null]
+  issued_coupon_id uuid [not null, ref: > issued_coupons.id]
+  visit_id uuid [null, ref: > visits.id]
+  order_id uuid [null, ref: > sales_orders.id]
+  recorded_by_account_id uuid [null, ref: > accounts.id]
+  used_at timestamp [not null]
+  discount_amount decimal(12,2) [not null]
+  status varchar(120) [not null]
+  reversed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table points_ledger {
+  Note: '적립·사용·취소 원장 | core | 잔액만 덮어쓰지 않고 부호 있는 거래를 누적한다. 중복 적립·사용·취소와 동시 사용을 방지한다.'
+  id uuid [pk, not null]
+  membership_id uuid [not null, ref: > store_memberships.id]
+  order_id uuid [null, ref: > sales_orders.id]
+  payment_id uuid [null, ref: > payments.id]
+  reversal_of_id uuid [null, ref: > points_ledger.id]
+  points_delta bigint [not null]
+  reason_code varchar(120) [not null]
+  policy_snapshot json [null]
+  occurred_at timestamp [not null]
+  recorded_by_account_id uuid [null, ref: > accounts.id]
+  created_at timestamp [not null]
+}
+
+Table complaints {
+  Note: '불편 사항 접수·담당 | core | '
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  submitted_by_account_id uuid [null, ref: > accounts.id]
+  visit_id uuid [null, ref: > visits.id]
+  assigned_staff_id uuid [null, ref: > store_staff.id]
+  subject varchar(120) [not null]
+  body text [not null]
+  status varchar(120) [not null]
+  resolved_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table complaint_events {
+  Note: '담당·처리 상태 이력 | core | '
+  id uuid [pk, not null]
+  complaint_id uuid [not null, ref: > complaints.id]
+  actor_account_id uuid [null, ref: > accounts.id]
+  assigned_staff_id uuid [null, ref: > store_staff.id]
+  event_type varchar(120) [not null]
+  from_status varchar(120) [null]
+  to_status varchar(120) [null]
+  occurred_at timestamp [not null]
+  detail json [null]
+  created_at timestamp [not null]
+}
+
+Table complaint_messages {
+  Note: '내부 메모·공개 답변 | core | visibility=INTERNAL/PUBLIC. 고객에게 공개 메시지·허용된 상태·결과만 제공한다. AI 초안은 공개 전 담당자가 확인한다.'
+  id uuid [pk, not null]
+  complaint_id uuid [not null, ref: > complaints.id]
+  author_account_id uuid [null, ref: > accounts.id]
+  visibility varchar(120) [not null]
+  message_kind varchar(120) [not null]
+  body text [not null]
+  generated_by_run_id uuid [null, ref: > ai_runs.id]
+  published_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table complaint_actions {
+  Note: '실제 조치·결과 기록 | core | '
+  id uuid [pk, not null]
+  complaint_id uuid [not null, ref: > complaints.id]
+  performed_by_account_id uuid [not null, ref: > accounts.id]
+  action_body text [not null]
+  result_body text [null]
+  occurred_at timestamp [not null]
+  completed_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table complaint_attachments {
+  Note: '불편 접수 첨부 | core | 메시지가 있으면 같은 접수에 속한다. 첨부의 공개 범위는 원 메시지보다 넓을 수 없다.'
+  id uuid [pk, not null]
+  complaint_id uuid [not null, ref: > complaints.id]
+  message_id uuid [null, ref: > complaint_messages.id]
+  asset_id uuid [not null, ref: > media_assets.id]
+  visibility varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table notifications {
+  Note: '고객·매장 알림 | core | 예약·호출 등 거래 알림과 홍보 목적을 구분한다. 계정/매장 고객/연락처 중 수신 가능한 대상 필요.'
+  id uuid [pk, not null]
+  recipient_account_id uuid [null, ref: > accounts.id]
+  store_customer_id uuid [null, ref: > store_customers.id]
+  store_id uuid [null, ref: > stores.id]
+  recipient_contact_snapshot text [null]
+  campaign_recipient_id uuid [null, ref: > campaign_recipients.id]
+  reservation_id uuid [null, ref: > reservations.id]
+  waitlist_entry_id uuid [null, ref: > waitlist_entries.id]
+  complaint_id uuid [null, ref: > complaints.id]
+  notification_kind varchar(120) [not null]
+  title varchar(120) [not null]
+  body_snapshot text [not null]
+  read_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table notification_deliveries {
+  Note: '채널별 발송·재시도 | core | '
+  id uuid [pk, not null]
+  notification_id uuid [not null, ref: > notifications.id]
+  channel varchar(120) [not null]
+  attempt_number int [not null]
+  provider_reference varchar(120) [null]
+  status varchar(120) [not null]
+  sent_at timestamp [null]
+  delivered_at timestamp [null]
+  error_detail text [null]
+  created_at timestamp [not null]
+  indexes {
+    (notification_id, channel, attempt_number) [unique]
+  }
+}
+
+Table metric_definitions {
+  Note: '분석 지표·집계 기준 버전 | core | 노쇼 분모·기간·취소 제외·재방문 식별 범위를 정의한다. 매장 공통 기본과 매장별 기준을 구분한다.'
+  id uuid [pk, not null]
+  store_id uuid [null, ref: > stores.id]
+  metric_code varchar(120) [not null]
+  version int [not null]
+  definition json [not null]
+  effective_from timestamp [not null]
+  effective_to timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table report_runs {
+  Note: '분석 조회·보고 스냅샷 | core | 운영 지표는 원본에서 계산한다. 이 표의 영구 보관은 보고 재현 필요에 따른 구현 선택이다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  requested_by_account_id uuid [not null, ref: > accounts.id]
+  period_start timestamp [not null]
+  period_end timestamp [not null]
+  filters json [not null]
+  definition_snapshot json [not null]
+  as_of timestamp [not null]
+  source_watermark json [null]
+  result_asset_id uuid [null, ref: > media_assets.id]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table report_metric_results {
+  Note: '보고 지표 버전·결과 | core | 보고 한 건의 여러 지표·차원 결과와 적용한 정의 버전을 명시한다.'
+  id uuid [pk, not null]
+  report_run_id uuid [not null, ref: > report_runs.id]
+  metric_definition_id uuid [not null, ref: > metric_definitions.id]
+  dimensions json [not null]
+  result_value json [not null]
+  measured_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table export_jobs {
+  Note: 'CSV·엑셀 내보내기 | core | 화면의 기간·조건과 출력 일치. 생성/다운로드 시 권한 및 매장 범위를 검사한다.'
+  id uuid [pk, not null]
+  store_id uuid [not null, ref: > stores.id]
+  requested_by_account_id uuid [not null, ref: > accounts.id]
+  report_run_id uuid [null, ref: > report_runs.id]
+  format_code varchar(120) [not null]
+  period_start timestamp [not null]
+  period_end timestamp [not null]
+  filters json [not null]
+  selected_columns json [not null]
+  as_of timestamp [not null]
+  status varchar(120) [not null]
+  output_asset_id uuid [null, ref: > media_assets.id]
+  completed_at timestamp [null]
+  expires_at timestamp [null]
+  error_detail text [null]
+  created_at timestamp [not null]
+}
+
+Table ai_sessions {
+  Note: '역할별 AI 대화 | core | CUSTOMER 모드의 기본 범위는 본인, MERCHANT 모드는 store_id와 유효 매장 소속이 필수다.'
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  store_id uuid [null, ref: > stores.id]
+  assistant_mode varchar(120) [not null]
+  status varchar(120) [not null]
+  created_at timestamp [not null]
+}
+
+Table ai_messages {
+  Note: '대화 메시지 | core | '
+  id uuid [pk, not null]
+  session_id uuid [not null, ref: > ai_sessions.id]
+  role_code varchar(120) [not null]
+  body text [not null]
+  attachments json [null]
+  sent_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table ai_runs {
+  Note: '요청 해석·작업 실행 | core | 실행에 사용한 모델·요청·실제 결과를 추적한다. 매장 분석 수치는 서비스 집계 결과를 사용한다.'
+  id uuid [pk, not null]
+  session_id uuid [not null, ref: > ai_sessions.id]
+  initiating_message_id uuid [not null, ref: > ai_messages.id]
+  intent_code varchar(120) [not null]
+  model_identifier varchar(120) [null]
+  prompt_version varchar(120) [null]
+  status varchar(120) [not null]
+  started_at timestamp [not null]
+  finished_at timestamp [null]
+  error_detail text [null]
+  created_at timestamp [not null]
+}
+
+Table ai_tool_actions {
+  Note: '도구 호출·실행 결과 | core | target_reference는 감사용 식별 문자열이며 FK가 아니다. 업무 원본은 도구가 실제 생성·변경한 기록이다. / 예약 변경·발송·쿠폰·공개 답변은 승인된 매개변수와 실행 시 권한·가용성 재검증이 필요하다.'
+  id uuid [pk, not null]
+  run_id uuid [not null, ref: > ai_runs.id]
+  action_kind varchar(120) [not null]
+  tool_name varchar(120) [not null]
+  parameters json [not null]
+  parameter_hash varchar(120) [not null]
+  requires_confirmation boolean [not null]
+  idempotency_key varchar(120) [not null]
+  status varchar(120) [not null]
+  result json [null]
+  target_type varchar(120) [null]
+  target_reference varchar(120) [null]
+  executed_at timestamp [null]
+  error_detail text [null]
+  created_at timestamp [not null]
+  indexes {
+    idempotency_key [unique]
+  }
+}
+
+Table ai_action_confirmations {
+  Note: '사용자 실행 확인 | core | 해당 도구의 동일 매개변수에 대한 유효 확인만 인정. 초안 수정 후 재확인이 필요하다.'
+  id uuid [pk, not null]
+  tool_action_id uuid [not null, ref: > ai_tool_actions.id]
+  account_id uuid [not null, ref: > accounts.id]
+  decision varchar(120) [not null]
+  parameter_hash varchar(120) [not null]
+  confirmed_at timestamp [not null]
+  expires_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table audit_events {
+  Note: '권한·중요 변경 감사 | core | 대상 식별은 감사용 문자열이며 FK가 아니다. 시스템 행위는 actor가 null일 수 있다.'
+  id uuid [pk, not null]
+  actor_account_id uuid [null, ref: > accounts.id]
+  store_id uuid [null, ref: > stores.id]
+  action_code varchar(120) [not null]
+  target_type varchar(120) [not null]
+  target_reference varchar(120) [not null]
+  request_key varchar(120) [null]
+  before_after json [null]
+  occurred_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table x_favorites {
+  Note: '[검토] 관심 매장 | proposed | '
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  store_id uuid [not null, ref: > stores.id]
+  created_at timestamp [not null]
+  indexes {
+    (account_id, store_id) [unique]
+  }
+}
+
+Table x_reviews {
+  Note: '[검토] 방문 리뷰 | proposed | 방문 인증·작성 가능 횟수·수정·노출 정책이 확정되지 않았다.'
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  store_id uuid [not null, ref: > stores.id]
+  visit_id uuid [null, ref: > visits.id]
+  rating int [null]
+  body text [not null]
+  visibility_status varchar(120) [not null]
+  updated_at timestamp [null]
+  created_at timestamp [not null]
+}
+
+Table x_review_revisions {
+  Note: '[검토] 리뷰 수정 이력 | proposed | '
+  id uuid [pk, not null]
+  review_id uuid [not null, ref: > x_reviews.id]
+  edited_by_account_id uuid [not null, ref: > accounts.id]
+  rating int [null]
+  body_snapshot text [not null]
+  visibility_status varchar(120) [not null]
+  changed_at timestamp [not null]
+  created_at timestamp [not null]
+}
+
+Table x_dietary_items {
+  Note: '[검토] 알레르기·제외 재료 항목 | proposed | '
+  id uuid [pk, not null]
+  label varchar(120) [not null]
+  kind varchar(120) [not null]
+  code varchar(120) [null]
+  created_at timestamp [not null]
+}
+
+Table x_user_dietary_preferences {
+  Note: '[검토] 개인 제외 재료 설정 | proposed | 입력·추천 반영·매장 공유 정책은 미정. 메뉴의 안전성을 자동 확정하는 기능을 뜻하지 않는다.'
+  id uuid [pk, not null]
+  account_id uuid [not null, ref: > accounts.id]
+  dietary_item_id uuid [not null, ref: > x_dietary_items.id]
+  share_with_store boolean [not null]
+  note text [null]
+  created_at timestamp [not null]
+  indexes {
+    (account_id, dietary_item_id) [unique]
+  }
+}
