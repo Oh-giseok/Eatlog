@@ -51,7 +51,7 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
 
 Notion 원문을 로컬에서 재해석한 기준과 확인 상태는 [출처 목록](docs/sources/index.md)을 참조합니다. 화면 틀과 폴더는 기능 완료로 간주하지 않습니다.
 
-네 명의 [담당 업무](docs/team/roles.md)와 기술 위험 검증부터 완결 흐름·기능 확장까지의 [개발 작업 파이프라인](docs/team/development-pipeline.md)을 팀 작업 초안으로 정리했습니다. 단계는 MVP·일정을 확정하지 않습니다.
+네 명의 [담당 업무](docs/team/roles.md)와 **가입·로그인 → 고객/매장 모드·권한 → 매장 화면·API·DB → 고객/매장 업무 확장** 순서의 [개발 작업 파이프라인](docs/team/development-pipeline.md)을 정리했습니다. 고객/매장 챗봇은 가입·로그인 이후부터 설계·구현하고 준비된 업무 API와 순차 연결합니다. 단계는 MVP·일정을 확정하지 않습니다.
 
 업무 기능의 범위·정책은 진행 중인 와이어프레임을 [유즈케이스·유저플로우·ERD 대조표](docs/requirements/wireframe-reconciliation.md)로 검토하고 차이의 처리 방향을 팀이 정한 뒤 확정합니다.
 
