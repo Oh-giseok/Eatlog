@@ -42,3 +42,5 @@
 | CX03 | 알레르기·제외 재료 설정 | 검토 후보 | 검토 대기 | x_dietary_items, x_user_dietary_preferences | 채택 미정 |
 
 총 33개 기획 유즈케이스와 3개 검토 후보입니다. `미구현`에는 화면 틀·폴더 생성이 포함되지 않습니다. 기능 착수 시 화면 경로, API 경로, 물리 테이블, 테스트 링크를 행 단위로 추가합니다.
+
+A01·A02 → C08·M06·M09의 화면·API·데이터·검증 연결은 [방문·CRM 조회 권한 검토안](../architecture/visit-crm-access-contract.md)에 정리했습니다.
