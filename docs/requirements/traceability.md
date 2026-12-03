@@ -6,10 +6,10 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
-| A01 | 회원가입·로그인 | 공통 계정·모드 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 가상 인물의 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 로컬 PostgreSQL에서 중복·동시 가입 검증 통과; 외부 OAuth 왕복·프론트 연동 미완료 |
+| A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 가상 인물의 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 로컬 PostgreSQL에서 중복·동시 가입 검증 통과; 외부 OAuth 왕복·프론트 연동 미완료 |
 | A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 로컬 PostgreSQL 권한 검증 통과; 프론트 화면·실 운영 권한 통합 미완료 |
 | A03 | 계정·알림 설정 | 공통 계정·모드 | accounts | account_profiles, notification_settings, notifications | 미구현 |
-| C01 | 주변 음식점 탐색 | 고객 화면·마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
+| C01 | 주변 음식점 탐색 | 고객 메인 UI 시안 · 마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
 | C02 | 음식점·메뉴 검색 | 고객 화면·마이페이지 | discovery | stores, food_categories, store_food_categories, menu_items, behavior_events | 미구현 |
 | C03 | 맞춤 추천 확인 | 고객 화면·마이페이지 | discovery | behavior_events, food_preferences, visit_time_preferences, recommendation_runs, recommendation_items, visits, sales_order_items, item_customer_attributions, promotions | 미구현 |
 | C04 | 음식점 상세 확인 | 고객 화면·마이페이지 | discovery | stores, store_images, menu_items, operating_hours, operating_exceptions, operating_policies | 미구현 |
@@ -44,3 +44,6 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | CX03 | 알레르기·제외 재료 설정 | 검토 후보 | 검토 대기 | x_dietary_items, x_user_dietary_preferences | 채택 미정 |
 
 총 33개 기획 유즈케이스와 3개 검토 후보입니다. `미구현`에는 화면 틀·폴더 생성이 포함되지 않습니다. 기능 착수 시 화면 경로, API 경로, 물리 테이블, 테스트 링크를 행 단위로 추가합니다.
+
+
+2026-12-03 고객 UI 시안: A01 로그인·가입 화면과 C01 고객 메인 화면을 apps/web/src/customer-pages.tsx에 구성한다. A01은 서버 인증 API가 일부 구현되어 있으나 프론트 화면·API 연동은 미완료이므로 기존 부분 구현 상태를 유지한다. C01은 예시 화면만 있으며 탐색 API와 실제 매장 데이터가 연결되지 않아 미구현으로 유지한다.
