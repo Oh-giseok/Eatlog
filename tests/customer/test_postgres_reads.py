@@ -42,6 +42,52 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         )
         return store_id
 
+    def test_linking_an_account_does_not_disclose_past_staff_confirmed_visits(self):
+        store = self.create_store(f"Visit privacy {uuid4()}")
+        customer, staff, store_customer = (uuid4() for _ in range(3))
+        for account in (customer, staff):
+            self.conn.execute(
+                "INSERT INTO accounts(id, display_name, status, preferred_mode) VALUES (%s, 'Test', 'active', 'customer')",
+                (account,),
+            )
+        self.conn.execute(
+            """INSERT INTO store_staff(id, store_id, account_id, role_code, status)
+               VALUES (%s, %s, %s, 'owner', 'active')""", (uuid4(), store, staff),
+        )
+        self.conn.execute(
+            "INSERT INTO store_customers(id, store_id, status) VALUES (%s, %s, 'active')",
+            (store_customer, store),
+        )
+
+        def record_visit(actor, arrived_at):
+            visit = uuid4()
+            self.conn.execute(
+                """INSERT INTO visits(id, store_id, party_size, entry_channel, arrived_at, status)
+                   VALUES (%s, %s, 2, 'walk_in', %s, 'arrived')""", (visit, store, arrived_at),
+            )
+            self.conn.execute(
+                """INSERT INTO visit_customers(id, store_id, visit_id, store_customer_id, party_role,
+                   confirmed_by_account_id, confirmed_at) VALUES (%s, %s, %s, %s, 'primary', %s, %s)""",
+                (uuid4(), store, visit, store_customer, actor, arrived_at),
+            )
+            return visit
+
+        now = datetime.now(UTC)
+        record_visit(staff, now - timedelta(days=1))
+        self.conn.execute("UPDATE store_customers SET current_account_id = %s WHERE id = %s", (customer, store_customer))
+        record_visit(staff, now - timedelta(minutes=10))
+        own_visit = record_visit(customer, now)
+
+        self.sign_in(customer)
+        history = self.client.get("/customer/me/visits")
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual([row["id"] for row in history.json()], [str(own_visit)])
+
+        self.sign_in(staff)
+        history = self.client.get("/customer/me/visits", params={"account_id": str(customer)})
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json(), [])
+
     def test_search_selects_active_stores_and_menus(self):
         keyword = f"test-%_{uuid4().hex}"
         by_name = self.create_store(keyword)
