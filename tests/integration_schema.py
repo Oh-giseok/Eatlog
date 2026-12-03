@@ -1,0 +1,156 @@
+"""Run all migrations in a rolled-back PostgreSQL schema and exercise DB boundaries.
+
+Set EATLOG_TEST_DATABASE_URL to a disposable local database. No tables persist.
+"""
+
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def rejected(conn, statement, params, sqlstate):
+    conn.execute("SAVEPOINT expected_rejection")
+    try:
+        conn.execute(statement, params)
+    except psycopg.Error as exc:
+        conn.execute("ROLLBACK TO SAVEPOINT expected_rejection")
+        assert exc.sqlstate == sqlstate, (exc.sqlstate, sqlstate)
+    else:
+        conn.execute("ROLLBACK TO SAVEPOINT expected_rejection")
+        raise AssertionError(f"expected PostgreSQL {sqlstate}: {statement}")
+    finally:
+        conn.execute("RELEASE SAVEPOINT expected_rejection")
+
+
+def main():
+    dsn = os.environ.get("EATLOG_TEST_DATABASE_URL")
+    if not dsn:
+        raise SystemExit("EATLOG_TEST_DATABASE_URL is required")
+    with psycopg.connect(dsn) as conn:
+        schema = "eatlog_schema_test_" + uuid4().hex
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.execute(sql.SQL("SET LOCAL search_path TO {}, public").format(sql.Identifier(schema)))
+        for migration in sorted((ROOT / "database" / "migrations").glob("[0-9]*.sql")):
+            conn.execute(migration.read_text(encoding="utf-8"))
+
+        store, other_store, policy, resource, floor_plan, reservation, account = (uuid4() for _ in range(7))
+        start = datetime(2026, 12, 4, 9, tzinfo=UTC)
+        end = start + timedelta(hours=1)
+        for store_id in (store, other_store):
+            conn.execute(
+                "INSERT INTO stores(id,name,address,timezone,status) VALUES (%s,'Mock store','Mock address','Asia/Seoul','active')",
+                (store_id,),
+            )
+        conn.execute(
+            "INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,confirmation_mode,booking_unit,effective_from) "
+            "VALUES (%s,%s,1,true,true,'unconfigured','table',%s)", (policy, store, start),
+        )
+        conn.execute(
+            "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','Mock customer')",
+            (account,),
+        )
+        conn.execute(
+            "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,1,2,'waiting',%s)", (uuid4(), store, account, policy, start.date(), start),
+        )
+        rejected(conn,
+            "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,2,2,'waiting',%s)",
+            (uuid4(), store, account, policy, start.date(), start), "23505")
+        conn.execute(
+            "INSERT INTO seating_resources(id,store_id,resource_kind,label,min_capacity,max_capacity) "
+            "VALUES (%s,%s,'table','T1',1,4)", (resource, store),
+        )
+        conn.execute(
+            "INSERT INTO floor_plan_versions(id,store_id,version,status,canvas_width,canvas_height) "
+            "VALUES (%s,%s,1,'active',100,100)", (floor_plan, store),
+        )
+        conn.execute(
+            "INSERT INTO floor_plan_placements(id,store_id,floor_plan_id,resource_id,x,y,width,height,rotation,shape_code) "
+            "VALUES (%s,%s,%s,%s,0,0,10,10,0,'rectangle')",
+            (uuid4(), store, floor_plan, resource),
+        )
+        other_resource = uuid4()
+        conn.execute(
+            "INSERT INTO seating_resources(id,store_id,resource_kind,label,min_capacity,max_capacity) "
+            "VALUES (%s,%s,'table','Other-T1',1,4)", (other_resource, other_store),
+        )
+        rejected(conn,
+            "INSERT INTO floor_plan_placements(id,store_id,floor_plan_id,resource_id,x,y,width,height,rotation,shape_code) "
+            "VALUES (%s,%s,%s,%s,0,0,10,10,0,'rectangle')",
+            (uuid4(), other_store, floor_plan, other_resource), "23503")
+        rejected(conn,
+            "INSERT INTO reservations(id,store_id,policy_id,party_size,scheduled_start,scheduled_end,status) "
+            "VALUES (%s,%s,%s,2,%s,%s,'requested')",
+            (uuid4(), other_store, policy, start, end), "23503")
+        conn.execute(
+            "INSERT INTO reservations(id,store_id,policy_id,party_size,scheduled_start,scheduled_end,status) "
+            "VALUES (%s,%s,%s,2,%s,%s,'requested')", (reservation, store, policy, start, end),
+        )
+        allocation = uuid4()
+        conn.execute(
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'held')",
+            (allocation, store, resource, floor_plan, reservation, start, end),
+        )
+        rejected(conn,
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'held')",
+            (uuid4(), store, resource, floor_plan, reservation, start, end), "23P01")
+        child_resource = uuid4()
+        conn.execute(
+            "INSERT INTO seating_resources(id,store_id,parent_resource_id,resource_kind,label,min_capacity,max_capacity) "
+            "VALUES (%s,%s,%s,'seat','T1-S1',1,1)", (child_resource, store, resource),
+        )
+        conn.execute(
+            "INSERT INTO floor_plan_placements(id,store_id,floor_plan_id,resource_id,x,y,width,height,rotation,shape_code) "
+            "VALUES (%s,%s,%s,%s,20,0,10,10,0,'rectangle')",
+            (uuid4(), store, floor_plan, child_resource),
+        )
+        rejected(conn,
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'held')",
+            (uuid4(), store, child_resource, floor_plan, reservation, start, end), "23P01")
+        conn.execute(
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'held')",
+            (uuid4(), store, resource, floor_plan, reservation, end, end + timedelta(hours=1)),
+        )
+        rejected(conn,
+            "INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason) "
+            "VALUES (%s,%s,%s,%s,%s,'maintenance')",
+            (uuid4(), store, resource, start, end), "23P01")
+
+        visit = uuid4()
+        conn.execute(
+            "INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) "
+            "VALUES (%s,%s,2,'walk_in',%s,'arrived')", (visit, store, start),
+        )
+        assert conn.execute("SELECT count(*) FROM visit_customers WHERE visit_id=%s", (visit,)).fetchone()[0] == 0
+        order = uuid4()
+        rejected(conn,
+            "INSERT INTO sales_orders(id,store_id,visit_id,origin,source_key,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
+            "VALUES (%s,%s,%s,'manual_pos','sale-1',%s,'paid','KRW',10000,0,10000)",
+            (uuid4(), other_store, visit, start), "23503")
+        conn.execute(
+            "INSERT INTO sales_orders(id,store_id,visit_id,origin,source_key,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
+            "VALUES (%s,%s,%s,'manual_pos','sale-1',%s,'paid','KRW',10000,0,10000)",
+            (order, store, visit, start),
+        )
+        rejected(conn,
+            "INSERT INTO sales_orders(id,store_id,visit_id,origin,source_key,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
+            "VALUES (%s,%s,%s,'manual_pos','sale-1',%s,'paid','KRW',10000,0,10000)",
+            (uuid4(), store, visit, start), "23505")
+        conn.rollback()
+    print("all migrations applied in a rolled-back schema; store isolation, seat overlap, anonymous visit and POS idempotency checks passed")
+
+
+if __name__ == "__main__":
+    main()
