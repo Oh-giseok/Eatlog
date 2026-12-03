@@ -65,9 +65,13 @@ class StatusTransitionTest(unittest.TestCase):
         self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.NO_SHOW, no_show_due=False).outcome, O.DENIED)
         self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.NO_SHOW).outcome, O.UNDECIDED)
         self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.NO_SHOW, no_show_due=True).outcome, O.ALLOWED)
+        self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.NO_SHOW, staff_confirmed_no_show=True).outcome, O.ALLOWED)
 
     def test_unspecified_transitions_remain_undecided(self):
         self.assertEqual(waitlist_transition(W.WAITING, W.CALLED).outcome, O.UNDECIDED)
+        self.assertEqual(waitlist_transition(W.WAITING, W.CALLED, seat_available=False, next_in_queue=True).outcome, O.DENIED)
+        self.assertEqual(waitlist_transition(W.WAITING, W.CALLED, seat_available=True, next_in_queue=False).outcome, O.DENIED)
+        self.assertEqual(waitlist_transition(W.WAITING, W.CALLED, seat_available=True, next_in_queue=True).outcome, O.ALLOWED)
         self.assertEqual(reservation_transition(R.CONFIRMED, R.CANCELLED).outcome, O.UNDECIDED)
 
 

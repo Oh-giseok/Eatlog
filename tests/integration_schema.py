@@ -41,6 +41,7 @@ def main():
             conn.execute(migration.read_text(encoding="utf-8"))
 
         store, other_store, policy, resource, floor_plan, reservation, account = (uuid4() for _ in range(7))
+        first_waitlist = uuid4()
         start = datetime(2026, 12, 4, 9, tzinfo=UTC)
         end = start + timedelta(hours=1)
         for store_id in (store, other_store):
@@ -58,7 +59,7 @@ def main():
         )
         conn.execute(
             "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
-            "VALUES (%s,%s,%s,%s,%s,1,2,'waiting',%s)", (uuid4(), store, account, policy, start.date(), start),
+            "VALUES (%s,%s,%s,%s,%s,1,2,'waiting',%s)", (first_waitlist, store, account, policy, start.date(), start),
         )
         rejected(conn,
             "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
@@ -128,12 +129,112 @@ def main():
             "VALUES (%s,%s,%s,%s,%s,'maintenance')",
             (uuid4(), store, resource, start, end), "23P01")
 
+        # A called waitlist party has no reservation or visit yet, but blocks
+        # the same table availability ledger used by customer reservations.
+        call_start = end + timedelta(hours=1)
+        call_end = call_start + timedelta(hours=1)
+        conn.execute("UPDATE waitlist_entries SET status='called', called_at=%s WHERE id=%s",
+                     (call_start, first_waitlist))
+        called_allocation = uuid4()
+        conn.execute(
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')",
+            (called_allocation, store, resource, floor_plan, first_waitlist, call_start, call_end),
+        )
+        rejected(conn,
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')",
+            (uuid4(), store, resource, floor_plan, first_waitlist, call_end, call_end + timedelta(hours=1)), "23505")
+        rejected(conn,
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'held')",
+            (uuid4(), store, resource, floor_plan, reservation, call_start, call_end), "23P01")
+
+        other_waitlist = uuid4()
+        conn.execute(
+            "INSERT INTO waitlist_entries(id,store_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,2,2,'called',%s)",
+            (other_waitlist, store, policy, start.date(), call_start),
+        )
+        other_visit = uuid4()
+        conn.execute(
+            "INSERT INTO visits(id,store_id,waitlist_entry_id,party_size,entry_channel,arrived_at,status) "
+            "VALUES (%s,%s,%s,2,'waitlist',%s,'arrived')", (other_visit, store, other_waitlist, call_start),
+        )
+        rejected(conn, "UPDATE seat_allocations SET visit_id=%s WHERE id=%s",
+                 (other_visit, called_allocation), "23514")
+        called_visit = uuid4()
+        conn.execute(
+            "INSERT INTO visits(id,store_id,waitlist_entry_id,party_size,entry_channel,arrived_at,status) "
+            "VALUES (%s,%s,%s,2,'waitlist',%s,'arrived')", (called_visit, store, first_waitlist, call_start),
+        )
+        conn.execute("UPDATE seat_allocations SET visit_id=%s, occupied_at=%s, status='occupied' WHERE id=%s",
+                     (called_visit, call_start, called_allocation))
+        conn.execute("UPDATE seat_allocations SET is_blocking=false, released_at=%s, status='released' WHERE id=%s",
+                     (call_start + timedelta(minutes=30), called_allocation))
+        assert conn.execute("SELECT count(*) FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking",
+                            (first_waitlist,)).fetchone()[0] == 0
+
+        # A new waitlist request can point to an old app reservation without
+        # changing the old reservation or silently moving its queue position.
+        late_reservation, different_account = uuid4(), uuid4()
+        conn.execute(
+            "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','Another')",
+            (different_account,),
+        )
+        conn.execute(
+            "INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,scheduled_start,scheduled_end,status) "
+            "VALUES (%s,%s,%s,%s,2,%s,%s,'grace_expired')",
+            (late_reservation, store, account, policy, start, end),
+        )
+        conn.execute("UPDATE waitlist_entries SET status='call_expired', is_active=false WHERE id=%s",
+                     (first_waitlist,))
+        conn.execute(
+            "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,origin_reservation_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,3,2,'waiting',%s)",
+            (uuid4(), store, account, policy, late_reservation, start.date(), call_end),
+        )
+        rejected(conn,
+            "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,origin_reservation_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,4,2,'waiting',%s)",
+            (uuid4(), store, different_account, policy, late_reservation, start.date(), call_end), "23503")
+        rejected(conn,
+            "INSERT INTO waitlist_entries(id,store_id,policy_id,origin_reservation_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,5,2,'waiting',%s)",
+            (uuid4(), store, policy, late_reservation, start.date(), call_end), "23514")
+
+        other_policy, foreign_waitlist = uuid4(), uuid4()
+        conn.execute(
+            "INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,confirmation_mode,booking_unit,effective_from) "
+            "VALUES (%s,%s,1,true,true,'unconfigured','table',%s)",
+            (other_policy, other_store, start),
+        )
+        conn.execute(
+            "INSERT INTO waitlist_entries(id,store_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,1,2,'called',%s)",
+            (foreign_waitlist, other_store, other_policy, start.date(), call_start),
+        )
+        rejected(conn,
+            "INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')",
+            (uuid4(), store, resource, floor_plan, foreign_waitlist,
+             call_end + timedelta(hours=1), call_end + timedelta(hours=2)), "23503")
+        rejected(conn,
+            "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,origin_reservation_id,service_date,queue_number,party_size,status,registered_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,2,2,'waiting',%s)",
+            (uuid4(), other_store, account, other_policy, late_reservation, start.date(), call_end), "23503")
+
         visit = uuid4()
         conn.execute(
             "INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) "
             "VALUES (%s,%s,2,'walk_in',%s,'arrived')", (visit, store, start),
         )
         assert conn.execute("SELECT count(*) FROM visit_customers WHERE visit_id=%s", (visit,)).fetchone()[0] == 0
+        conn.execute("UPDATE visits SET source_key='walk-in-one' WHERE id=%s", (visit,))
+        rejected(conn,
+            "INSERT INTO visits(id,store_id,party_size,entry_channel,source_key,arrived_at,status) "
+            "VALUES (%s,%s,2,'walk_in','walk-in-one',%s,'arrived')",
+            (uuid4(), store, start), "23505")
         order = uuid4()
         rejected(conn,
             "INSERT INTO sales_orders(id,store_id,visit_id,origin,source_key,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
@@ -149,7 +250,7 @@ def main():
             "VALUES (%s,%s,%s,'manual_pos','sale-1',%s,'paid','KRW',10000,0,10000)",
             (uuid4(), store, visit, start), "23505")
         conn.rollback()
-    print("all migrations applied in a rolled-back schema; store isolation, seat overlap, anonymous visit and POS idempotency checks passed")
+    print("all migrations applied in a rolled-back schema; store isolation, waitlist seat/visit links, seat overlap, explicit rewait ownership, walk-in and POS idempotency passed")
 
 
 if __name__ == "__main__":

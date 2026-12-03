@@ -32,6 +32,7 @@ def can_join_waitlist(tables: Sequence[WaitlistTable], party_size: int) -> bool:
 class WaitlistStatus(BaseModel):
     id: UUID
     store_id: UUID
+    origin_reservation_id: UUID | None = None
     position: PositiveInt | None
     is_called: bool
     status: str
@@ -41,6 +42,7 @@ class WaitlistStatus(BaseModel):
 class WaitlistRequest(BaseModel):
     store_id: UUID
     party_size: PositiveInt
+    origin_reservation_id: UUID | None = None
 
 
 type WaitlistStatusLookup = Callable[[UUID, UUID], WaitlistStatus | None]

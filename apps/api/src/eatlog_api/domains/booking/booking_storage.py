@@ -69,6 +69,7 @@ def customer_booking_transaction(store_id: UUID) -> Iterator[Connection]:
 def load_application_policy(conn: Connection, store_id: UUID, policy_id: UUID):
     policy = conn.execute(
         """SELECT p.reservation_enabled, p.waitlist_enabled, p.occupancy_minutes,
+                  p.no_show_grace_minutes,
                   t.requested_at
            FROM operating_policies p JOIN stores s ON s.id = p.store_id
            CROSS JOIN (SELECT statement_timestamp() AS requested_at) t
@@ -94,10 +95,13 @@ def store_reservation_application(
         if not policy["reservation_enabled"] or policy["occupancy_minutes"] is None:
             raise HTTPException(409, detail="Reservations unavailable")
         ends_at = request.scheduled_start + timedelta(minutes=policy["occupancy_minutes"])
+        allocation_end = request.scheduled_start + timedelta(
+            minutes=max(policy["occupancy_minutes"], policy["no_show_grace_minutes"] or 0),
+        )
         validate_slot(conn, request, ends_at)
         plan = load_registered_floor_plan(
             conn, store_id=request.store_id, floor_plan_id=floor_plan_id,
-            starts_at=request.scheduled_start, ends_at=ends_at, party_size=request.party_size,
+            starts_at=request.scheduled_start, ends_at=allocation_end, party_size=request.party_size,
         )
         if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
             raise HTTPException(409, detail="Table unavailable")
@@ -113,7 +117,7 @@ def store_reservation_application(
             """INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,
                    starts_at,ends_at,status) VALUES (gen_random_uuid(),%s,%s,%s,%s,%s,%s,%s)""",
             (request.store_id, request.table_id, floor_plan_id, reservation_id,
-             request.scheduled_start, ends_at, allocation_status),
+             request.scheduled_start, allocation_end, allocation_status),
         )
         conn.execute(
             """INSERT INTO reservation_events(id,reservation_id,actor_account_id,event_type,to_status,occurred_at)
@@ -138,13 +142,23 @@ def store_waitlist_application(
         if service_date is None:
             raise HTTPException(409, detail="Waitlist entry is not eligible")
 
+        if request.origin_reservation_id is not None:
+            origin = conn.execute(
+                """SELECT id,status FROM reservations
+                   WHERE id=%s AND store_id=%s AND booked_by_account_id=%s FOR UPDATE""",
+                (request.origin_reservation_id, request.store_id, account_id),
+            ).fetchone()
+            if origin is None or origin["status"] != "grace_expired":
+                raise HTTPException(409, detail={"code": "REWAIT_ORIGIN_NOT_ELIGIBLE"})
+
         entry_id = uuid4()
         conn.execute(
-            """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,
-                   queue_number,party_size,status,registered_at)
-               SELECT %s,%s,%s,%s,%s,coalesce(max(queue_number),0)+1,%s,%s,%s
+            """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,origin_reservation_id,
+                   service_date,queue_number,party_size,status,registered_at)
+               SELECT %s,%s,%s,%s,%s,%s,coalesce(max(queue_number),0)+1,%s,%s,%s
                FROM waitlist_entries WHERE store_id = %s AND service_date = %s""",
-            (entry_id, request.store_id, account_id, policy_id, service_date, request.party_size,
+            (entry_id, request.store_id, account_id, policy_id, request.origin_reservation_id,
+             service_date, request.party_size,
              waiting_status, requested_at, request.store_id, service_date),
         )
         conn.execute(
@@ -199,6 +213,14 @@ def store_reservation_change(
                 and reservation["party_size"] == selection.party_size):
             return
         ends_at = selection.scheduled_start + (reservation["scheduled_end"] - reservation["scheduled_start"])
+        policy = conn.execute(
+            "SELECT no_show_grace_minutes FROM operating_policies WHERE id=%s AND store_id=%s",
+            (reservation["policy_id"], store_id),
+        ).fetchone()
+        allocation_end = max(
+            ends_at,
+            selection.scheduled_start + timedelta(minutes=policy["no_show_grace_minutes"] or 0),
+        )
         if validate_slot is not None:
             validate_slot(conn, selection, ends_at)
         conn.execute(
@@ -207,7 +229,7 @@ def store_reservation_change(
         )
         plan = load_registered_floor_plan(
             conn, store_id=store_id, floor_plan_id=floor_plan_id, starts_at=selection.scheduled_start,
-            ends_at=ends_at, party_size=selection.party_size,
+            ends_at=allocation_end, party_size=selection.party_size,
         )
         if plan is None or not any(t.table_id == selection.table_id and t.is_available for t in plan.tables):
             raise HTTPException(409, detail="Table unavailable")
@@ -216,7 +238,7 @@ def store_reservation_change(
                    (id, store_id, resource_id, floor_plan_id, reservation_id, starts_at, ends_at, status)
                VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, %s)""",
             (store_id, selection.table_id, floor_plan_id, reservation_id,
-             selection.scheduled_start, ends_at, previous["status"]),
+             selection.scheduled_start, allocation_end, previous["status"]),
         )
         conn.execute(
             """UPDATE reservations SET scheduled_start = %s, scheduled_end = %s, party_size = %s
@@ -284,6 +306,11 @@ def store_waitlist_cancellation(
         if (entry["admitted"] or entry["admitted_at"] is not None
                 or entry["cancelled_at"] is not None or entry["status"] not in allowed_statuses):
             raise HTTPException(409, detail="Waitlist entry cannot be cancelled")
+        conn.execute(
+            """UPDATE seat_allocations SET status='released',is_blocking=false,released_at=now()
+               WHERE store_id=%s AND waitlist_entry_id=%s AND visit_id IS NULL AND is_blocking""",
+            (store_id, entry_id),
+        )
         conn.execute(
             """WITH cancelled AS (
                    UPDATE waitlist_entries SET status = %s, cancelled_at = now(), is_active = false
