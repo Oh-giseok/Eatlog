@@ -2,6 +2,8 @@
 
 [Notion 유즈케이스](https://app.notion.com/p/42ae13efd56881b3a8f0e5180ea23319)의 ID·이름을 보존하고 [논리 ERD 기능–엔터티 대응표](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)를 연결했습니다. 화면 칸은 [고객 화면](https://app.notion.com/p/42ae13efd568802b8615db080887f46e)과 [매장 화면](https://app.notion.com/p/42ae13efd56880c1bf07e10bb4a2c523)에 대한 **영역 수준 안내**입니다. API 모듈은 로컬 제안이며 실제 라우트가 아닙니다. 검증 시나리오는 [시나리오 목록](verification-scenarios.md)을 참조합니다.
 
+A01~A02의 0단계 응답·데이터·권한 계약은 [공통 인증 계약](../architecture/auth-contract.md)에 기록했다. 현재 구현 상태는 여전히 `미구현`이다.
+
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
 | A01 | 회원가입·로그인 | 공통 계정·모드 | accounts | accounts, auth_identities, account_profiles, identity_verifications | 미구현 |
