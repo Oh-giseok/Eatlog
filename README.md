@@ -59,4 +59,4 @@ Notion 원문을 로컬에서 재해석한 기준과 확인 상태는 [출처 �
 
 ## 기술 선택 기록
 
-확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. [공통 인증 계약](docs/architecture/auth-contract.md)에 로컬 테스트용 이메일/비밀번호와 Google·Naver·Kakao 로그인, 서버 세션+HttpOnly 쿠키, 기존 계정에서 명시적으로 소셜 수단을 연결하는 기준을 기록했습니다. 세션 만료·쿠키 배포 세부 설정, DB 접근 방식, AI 모델과 구현 프레임워크는 미정입니다.
+확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. [공통 인증 계약](docs/architecture/auth-contract.md)에 회원가입·로그인 동시 진입 화면, 로컬 테스트용 이메일/비밀번호와 Google·Naver·Kakao 로그인, 가입 시 별도 본인확인으로 동일인 중복 계정을 막는 원칙, 서버 세션+HttpOnly 쿠키, 기존 계정에서 명시적으로 소셜 수단을 연결하는 기준을 기록했습니다. 실제 본인확인 제공자, 세션 만료·쿠키 배포 세부 설정, DB 접근 방식, AI 모델과 구현 프레임워크는 미정입니다.

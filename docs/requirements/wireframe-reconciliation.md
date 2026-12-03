@@ -19,7 +19,7 @@
 
 | 업무 흐름 | 1번 화면 근거 | 유즈케이스 / 유저플로우 | ERD 대조 대상 | 판정 |
 | --- | --- | --- | --- | --- |
-| 계정·매장 모드 | C01·C02·C24·C34, B38 | A01~A02, 공통 진입 | `accounts`, `auth_identities`, `store_staff`, `stores` | 화면 연결 가능. 매장 접근 권한·가입 증빙 방식은 미결정 |
+| 계정·매장 모드 | C01·C02·C24·C34, B38 | A01~A02, 공통 진입 | `accounts`, `auth_identities`, `identity_verifications`, `store_staff`, `stores`; 동일인 키 물리 확장 후보 | 1번의 진입 흐름에 공통 가입·로그인 시작 화면과 가입 본인확인/기존 계정 안내 상태를 추가하기로 확정. PASS·토스인증·인증서 등 제공자와 화면 상세, 매장 접근 권한 세부는 미결정 |
 | 고객 탐색·매장 상세 | CM03·CM04·CM07·CM39·CM40, C03·C04 | C01~C04, 고객 탐색 | `stores`, `menu_items`, `operating_hours`, `behavior_events` | 적합. 외부 식당 정보와 자체 가상 매장의 필드·예약 가능 여부 분리 필요 |
 | 좌석 선택·예약·변경 | CM08~CM10·CM14·CM25·CM26·CM37·CM41·CM42, B02·B20·B26·B27·B33 | C05~C06, M02~M04, 고객 예약↔매장 처리 | `floor_plan_versions`, `seating_resources`, `seat_allocations`, `reservations`, `reservation_events` | 양쪽 화면 연결 가능. 접수/확정·좌석 선점/배정·변경/취소 규칙 미결정 |
 | 웨이팅·호출·입장 | CM11·CM12·CM32·CM35, B03·B25·B34·B47, BP03·BP25·BP34·BP47 | C07, M04~M05, 대기→호출→입장 | `waitlist_entries`, `waitlist_events`, `visits`, `visit_events` | 양쪽 화면 연결 가능. 예상 시간 산정·호출 만료 규칙 미결정 |
