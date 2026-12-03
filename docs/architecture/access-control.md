@@ -1,6 +1,6 @@
 # 접근·실행 권한 원칙
 
-이 문서는 [서비스 기획](https://app.notion.com/p/42ae13efd56880418e98e204bd5925aa), [AI 범위](https://app.notion.com/p/42ae13efd568819aaaa6e0e41cc07884), [ERD 규칙](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)을 구현 경계로 정리한 것입니다. 인증 기술과 역할별 세부 권한은 아직 정하지 않았습니다.
+이 문서는 [서비스 기획](https://app.notion.com/p/42ae13efd56880418e98e204bd5925aa), [AI 범위](https://app.notion.com/p/42ae13efd568819aaaa6e0e41cc07884), [ERD 규칙](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)을 구현 경계로 정리한 것입니다. 로그인 수단·서버 세션·명시적 계정 연결은 [공통 인증 계약](auth-contract.md)에 정리했습니다. 역할별 세부 권한은 아직 정하지 않았습니다.
 
 1. 고객 요청은 인증된 서비스 계정의 본인 자료만 조회·변경합니다. 계정이 없으면 계정 전용 기록을 노출하지 않습니다.
 2. 매장 요청은 해당 매장에 대한 현재 유효한 직원 소속과 역할을 서버에서 확인합니다. 요청 본문에 있는 `store_id`만 신뢰하지 않습니다.
