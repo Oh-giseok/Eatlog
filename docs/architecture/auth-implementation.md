@@ -1,6 +1,6 @@
 # A01~A02 인증 구현 현황과 프론트 연동
 
-갱신일: 2026-12-03. 기준: [공통 인증 계약](auth-contract.md), [와이어프레임 대조표](../requirements/wireframe-reconciliation.md), [논리 ERD](data-model.md). A01~A02의 DB·모의 신분·가입·로그인·모드 분기를 로컬 PostgreSQL에서 검증했다. 프론트 연동과 Google·Naver·Kakao 실제 제공자 왕복은 남아 있어 전체 기능은 **부분 구현**이다. 실제 본인확인 API는 이 학원 프로젝트에서 사용하지 않는다.
+갱신일: 2026-12-03. 기준: [공통 인증 계약](auth-contract.md), [와이어프레임 대조표](../requirements/wireframe-reconciliation.md), [논리 ERD](data-model.md). A01~A02의 DB·모의 신분·가입·로그인·모드 분기를 로컬 PostgreSQL에서 검증했다. 웹의 로컬 가입·로그인·세션·매장 분기를 연결하고 Chrome headless로 주요 화면 흐름을 검증했다. Google·Naver·Kakao 실제 제공자 왕복과 복수 매장 선택은 남아 있으므로 전체 기능은 **부분 구현**이다. 실제 본인확인 API는 이 학원 프로젝트에서 사용하지 않는다.
 
 ## 구현한 DB 경계
 
@@ -45,6 +45,9 @@
 이 프로젝트의 본인확인 화면은 mock 증명 코드 입력/선택 상태와 실패·기가입 안내를 표시한다. PASS·토스인증·인증서 API 버튼은 배치하지 않는다. 소셜 로그인은 본인확인과 별개의 로그인 수단이며 앱 등록·Client ID/Secret이 있어야 외부 인증을 완료할 수 있다.
 
 ## 남은 통합 작업
+
+- 웹 `apps/web/src/auth-client.ts`는 Vite의 `/api` 프록시로 현재 인증 API를 호출한다. 시작·새로고침 때 `/auth/me`를 확인하고 비로그인은 로그인/가입 화면으로 이동한다. CRM은 `/auth/me`의 `available_stores`와 `/auth/stores/{store_id}/access`를 확인한 뒤 연다. Chrome headless에서 고객/매장 로그인 버튼·재접속·로그아웃·비로그인 CRM 주소 차단·중복 가입 안내를 검증했다.
+- 로컬 가입 화면은 기존 배치를 유지하며 가입 버튼을 누를 때 브라우저 입력창으로 서버 시드 가상 인물의 증명 코드를 받는다. PASS·토스·인증서 API는 호출하지 않는다. 로컬 `.env`의 `EATLOG_AUTH_DEV_MODE=1`, 32자 이상 `EATLOG_PERSON_KEY_SECRET`, `EATLOG_COOKIE_SECURE=0`이 필요하다. 원본 증명 코드는 무시된 `.private/mock-auth-fixtures.json`에만 둔다.
 
 - 서버가 시드한 가상 인물 명부와 팀의 테스트 코드 배포 방식을 맞춘다. `.private` 원본 코드는 커밋하지 않는다.
 - 팀과 가입 직후 화면·세션 만료·배포 도메인·CSRF 세부 설정을 확정한다. 현재 값은 로컬 구현 기본값이다.
