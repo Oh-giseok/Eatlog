@@ -59,4 +59,4 @@ Notion 원문을 로컬에서 재해석한 기준과 확인 상태는 [출처 �
 
 ## 기술 선택 기록
 
-확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. 인증, DB 접근 방식, AI 모델과 구현 프레임워크는 미정입니다.
+확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. 로그인 수단은 로컬 테스트용 이메일/비밀번호와 Google·Naver·Kakao로 정했습니다. 세션·계정 연결 정책, DB 접근 방식, AI 모델과 구현 프레임워크는 미정입니다.
