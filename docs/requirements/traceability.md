@@ -2,10 +2,12 @@
 
 [Notion 유즈케이스](https://app.notion.com/p/42ae13efd56881b3a8f0e5180ea23319)의 ID·이름을 보존하고 [논리 ERD 기능–엔터티 대응표](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)를 연결했습니다. 화면 칸은 [고객 화면](https://app.notion.com/p/42ae13efd568802b8615db080887f46e)과 [매장 화면](https://app.notion.com/p/42ae13efd56880c1bf07e10bb4a2c523)에 대한 **영역 수준 안내**입니다. API 모듈은 로컬 제안이며 실제 라우트가 아닙니다. 검증 시나리오는 [시나리오 목록](verification-scenarios.md)을 참조합니다.
 
+A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../architecture/auth-contract.md)에 기록했다. [인증 구현 현황](../architecture/auth-implementation.md)에 가상 인물 시드·물리 스키마·API와 검증 범위를 기록했다. 이 학원 프로젝트의 본인확인은 mock만 사용한다.
+
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
-| A01 | 회원가입·로그인 | 공통 계정·모드 | accounts | accounts, auth_identities, account_profiles, identity_verifications | 미구현 |
-| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 미구현 |
+| A01 | 회원가입·로그인 | 공통 계정·모드 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 가상 인물의 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 로컬 PostgreSQL에서 중복·동시 가입 검증 통과; 외부 OAuth 왕복·프론트 연동 미완료 |
+| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 로컬 PostgreSQL 권한 검증 통과; 프론트 화면·실 운영 권한 통합 미완료 |
 | A03 | 계정·알림 설정 | 공통 계정·모드 | accounts | account_profiles, notification_settings, notifications | 미구현 |
 | C01 | 주변 음식점 탐색 | 고객 화면·마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
 | C02 | 음식점·메뉴 검색 | 고객 화면·마이페이지 | discovery | stores, food_categories, store_food_categories, menu_items, behavior_events | 미구현 |

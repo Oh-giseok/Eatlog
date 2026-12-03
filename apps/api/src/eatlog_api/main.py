@@ -1,15 +1,50 @@
-"""Minimal API entry point for local development."""
+"""EatLog API entry point."""
 
-from fastapi import FastAPI
+import os
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .auth import router as auth_router
+from .social import router as social_router
 
 app = FastAPI(title="EatLog API", version="0.1.0")
+web_origins = [part.strip() for part in os.environ.get("EATLOG_WEB_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if part.strip()]
+write_origins = set(web_origins) | {os.environ.get("EATLOG_API_PUBLIC_URL", "http://localhost:8000").rstrip("/")}
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET"],
+    allow_origins=web_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
+app.include_router(social_router)
+
+
+@app.middleware("http")
+async def reject_cross_site_writes(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin and origin not in write_origins:
+            return JSONResponse({"error": {"code": "CSRF_REJECTED", "message": "요청 출처를 확인할 수 없습니다."}}, status_code=403)
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"error": {"code": "CSRF_REJECTED", "message": "요청 출처를 확인할 수 없습니다."}}, status_code=403)
+    return await call_next(request)
+
+
+@app.exception_handler(HTTPException)
+async def auth_error(_request: Request, exc: HTTPException):
+    detail = exc.detail if isinstance(exc.detail, dict) else {"code": "REQUEST_FAILED", "message": str(exc.detail)}
+    code = detail.get("code", "REQUEST_FAILED")
+    return JSONResponse({"error": {"code": code, "message": detail.get("message", code)}}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, _exc: RequestValidationError):
+    return JSONResponse({"error": {"code": "INVALID_REQUEST", "message": "입력값을 확인해 주세요."}}, status_code=422)
 
 
 @app.get("/health", tags=["development"])

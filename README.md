@@ -27,7 +27,7 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
 
    `http://127.0.0.1:5173`에서 테마 미리보기를 봅니다.
 
-4. 데이터베이스가 필요한 후속 개발에서 루트의 `docker compose up -d postgres`를 실행하고 `.env.example`을 `.env`로 복사합니다. 현재 API는 DB에 접속하지 않습니다. 비밀번호는 로컬 개발용 예시이며 운영에 사용하지 않습니다.
+4. 인증 API와 DB를 실행할 때 루트의 `docker compose up -d postgres`를 실행하고 `.env.example`을 참고해 환경 변수를 설정합니다. 인증 마이그레이션·가상 계정 시드 실행 순서는 [인증 구현 현황](docs/architecture/auth-implementation.md)에 있습니다. 예시 DB 비밀번호는 로컬 개발용입니다.
 
 ## 폴더 책임
 
@@ -44,10 +44,10 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
 
 ## 현재 상태
 
-- 구현: FastAPI 진입점과 `/health`, 고객 메인의 플랫 모바일 UI·매장 CRM의 머티리얼 대시보드 정적 미리보기, PostgreSQL 개발 컨테이너 정의.
+- 구현: FastAPI 진입점과 `/health`, A01~A02의 로컬 가입·로그인·세션·현재 매장 접근 API, Google·Naver·Kakao OAuth 경로, 서버 시드 가상 인물 기반 mock 확인과 계정 중복 차단, 가상 고객·매장 계정 시드 및 인증 DB 마이그레이션. 고객·매장 정적 화면 미리보기와 PostgreSQL 개발 컨테이너 정의. 로컬 DB 검증 통과, 외부 소셜 제공자 왕복과 프론트 연동은 미완료.
 - 설계·계획: [기능 추적표](docs/requirements/traceability.md), [데이터 모델](docs/architecture/data-model.md), [권한 원칙](docs/architecture/access-control.md), [디자인 시스템](docs/architecture/design-system.md), [결정 목록](docs/decisions/open-questions.md).
 - 가상 데이터 계획: [Notion 페르소나 기반 매장 유형](database/seeds/persona-scenarios.md). 시드 생성기는 아직 없습니다.
-- 미구현: 로그인, 고객·매장 업무 API, 실제 데이터베이스 연결·마이그레이션, 예약·웨이팅, CRM, AI, 계약 타입 생성, 시드.
+- 미구현: 고객·매장 업무 API, 예약·웨이팅, CRM, AI, 계약 타입 생성 및 해당 업무 데이터 시드. 실제 본인확인 API는 프로젝트 범위에서 사용하지 않는다.
 
 Notion 원문을 로컬에서 재해석한 기준과 확인 상태는 [출처 목록](docs/sources/index.md)을 참조합니다. 화면 틀과 폴더는 기능 완료로 간주하지 않습니다.
 
@@ -59,4 +59,6 @@ Notion 원문을 로컬에서 재해석한 기준과 확인 상태는 [출처 �
 
 ## 기술 선택 기록
 
-확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. 인증, DB 접근 방식, AI 모델과 구현 프레임워크는 미정입니다.
+확정 스택은 Python·FastAPI·PostgreSQL·React·TypeScript·MUI입니다. 개발 보조로 Vite, uv, Docker Compose를 채택했습니다. 이유와 범위는 [개발 도구 선택](docs/decisions/tooling.md)에 있습니다. [공통 인증 계약](docs/architecture/auth-contract.md)에 회원가입·로그인 동시 진입 화면, 로컬 테스트용 이메일/비밀번호와 Google·Naver·Kakao 로그인, 가상 인물별 계정 1개를 위한 mock 확인, 서버 세션+HttpOnly 쿠키, 기존 계정에서 명시적으로 소셜 수단을 연결하는 기준을 기록했습니다. 인증 초기 구현은 psycopg와 버전별 SQL 마이그레이션을 사용합니다. 세션 만료·쿠키 배포 세부 설정, 팀 전체 DB 접근 표준, AI 모델과 구현 프레임워크는 미정입니다.
+
+인증 API의 현재 경로, 개발용 실행 방법과 제공자 연동의 미완료 범위는 [인증 구현 현황](docs/architecture/auth-implementation.md)을 참고합니다.
