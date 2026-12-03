@@ -154,7 +154,7 @@ def social_complete(data: SocialSignup, response: Response,
             set_session(conn, response, account_id)
     except psycopg.errors.UniqueViolation as exc:
         constraint = exc.diag.constraint_name
-        code = "PERSON_ALREADY_REGISTERED" if constraint == "account_person_keys_key_scope_key_digest_key" else "IDENTITY_ALREADY_LINKED"
+        code = "PERSON_ALREADY_REGISTERED" if constraint in {"account_person_keys_key_scope_key_digest_key", "account_person_keys_mock_person_id_key"} else "IDENTITY_ALREADY_LINKED"
         raise HTTPException(409, detail={"code": code}) from exc
     response.delete_cookie(PENDING_COOKIE, path="/auth")
     return {"account_id": account_id}

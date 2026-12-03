@@ -19,7 +19,7 @@ class AuthContractTests(unittest.TestCase):
 
     def test_unconfigured_identity_proof_is_not_accepted(self):
         with patch.dict(os.environ, {"EATLOG_AUTH_DEV_MODE": "0"}):
-            result = self.client.post("/auth/identity/mock", json={"person_alias": "fake-person"})
+            result = self.client.post("/auth/identity/mock", json={"proof_code": "fake-person-code-long-enough"})
         self.assertEqual(result.status_code, 404)
         self.assertEqual(result.json()["error"]["code"], "NOT_FOUND")
 

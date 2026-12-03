@@ -47,33 +47,39 @@ def person_digest(scope: str, subject: str) -> str:
     return hmac.new(secret.encode(), f"{scope}:{subject}".encode(), hashlib.sha256).hexdigest()
 
 
-def issue_verification_ticket(conn, *, scope: str, subject: str, verifier: str) -> str:
+def issue_verification_ticket(conn, *, scope: str, subject: str, verifier: str, mock_person_id: UUID) -> str:
     """Call only after a trusted verifier confirms the subject."""
     ticket = secrets.token_urlsafe(32)
     conn.execute(
-        "INSERT INTO auth_verification_tickets(ticket_hash, key_scope, key_digest, verifier, expires_at) VALUES (%s,%s,%s,%s,%s)",
-        (digest(ticket), scope, person_digest(scope, subject), verifier, datetime.now(timezone.utc) + TICKET_LIFETIME),
+        "INSERT INTO auth_verification_tickets(ticket_hash, key_scope, key_digest, verifier, expires_at, mock_person_id) VALUES (%s,%s,%s,%s,%s,%s)",
+        (digest(ticket), scope, person_digest(scope, subject), verifier, datetime.now(timezone.utc) + TICKET_LIFETIME, mock_person_id),
     )
     return ticket
 
 
 class MockVerification(BaseModel):
-    person_alias: str = Field(min_length=1, max_length=120)
+    proof_code: str = Field(min_length=24, max_length=128)
 
 
 @router.post("/identity/mock", status_code=201)
 def mock_verification(data: MockVerification):
     if os.environ.get("EATLOG_AUTH_DEV_MODE") != "1":
         raise HTTPException(404, detail={"code": "NOT_FOUND"})
-    # Synthetic names only. This endpoint provides no legal identity assurance.
+    # A seeded person ID is looked up server-side; the caller cannot invent one.
     with connection() as conn:
-        ticket = issue_verification_ticket(conn, scope="eatlog-dev-person", subject=data.person_alias.strip(), verifier="mock")
+        person = conn.execute(
+            "SELECT id FROM auth_mock_people WHERE proof_hash=%s AND status='active'",
+            (digest(data.proof_code),),
+        ).fetchone()
+        if not person:
+            raise HTTPException(400, detail={"code": "INVALID_MOCK_PROOF"})
+        ticket = issue_verification_ticket(conn, scope="eatlog-dev-person", subject=str(person["id"]), verifier="mock", mock_person_id=person["id"])
     return {"verification_ticket": ticket, "expires_in_seconds": 600}
 
 
 def consume_ticket(conn, ticket: str):
     row = conn.execute(
-        "SELECT key_scope, key_digest, verifier FROM auth_verification_tickets WHERE ticket_hash=%s AND consumed_at IS NULL AND expires_at > now() FOR UPDATE",
+        "SELECT key_scope, key_digest, verifier, mock_person_id FROM auth_verification_tickets WHERE ticket_hash=%s AND consumed_at IS NULL AND expires_at > now() FOR UPDATE",
         (digest(ticket),),
     ).fetchone()
     if not row:
@@ -99,11 +105,15 @@ def normalize_email(email: str) -> str:
 
 def create_account(conn, *, ticket: str, display_name: str, preferred_mode: str, provider: str, subject: str, credential_hash: str | None):
     verification = consume_ticket(conn, ticket)
-    if conn.execute("SELECT 1 FROM account_person_keys WHERE key_scope=%s AND key_digest=%s", (verification["key_scope"], verification["key_digest"])).fetchone():
+    if not verification["mock_person_id"]:
+        raise HTTPException(400, detail={"code": "INVALID_VERIFICATION_TICKET"})
+    if conn.execute("SELECT 1 FROM account_person_keys WHERE mock_person_id=%s OR (key_scope=%s AND key_digest=%s)",
+                    (verification["mock_person_id"], verification["key_scope"], verification["key_digest"])).fetchone():
         raise HTTPException(409, detail={"code": "PERSON_ALREADY_REGISTERED"})
     account_id = uuid4()
     conn.execute("INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active',%s,%s)", (account_id, preferred_mode, display_name.strip()))
-    conn.execute("INSERT INTO account_person_keys(id,account_id,key_scope,key_digest) VALUES (%s,%s,%s,%s)", (uuid4(), account_id, verification["key_scope"], verification["key_digest"]))
+    conn.execute("INSERT INTO account_person_keys(id,account_id,key_scope,key_digest,mock_person_id) VALUES (%s,%s,%s,%s,%s)",
+                 (uuid4(), account_id, verification["key_scope"], verification["key_digest"], verification["mock_person_id"]))
     conn.execute("INSERT INTO account_profiles(id,account_id) VALUES (%s,%s)", (uuid4(), account_id))
     conn.execute("INSERT INTO auth_identities(id,account_id,provider,provider_subject,credential_hash,verified_at) VALUES (%s,%s,%s,%s,%s,now())", (uuid4(), account_id, provider, subject, credential_hash))
     conn.execute("INSERT INTO identity_verifications(id,account_id,purpose,verifier,status,verified_at) VALUES (%s,%s,'signup',%s,'verified',now())", (uuid4(), account_id, verification["verifier"]))
@@ -130,7 +140,7 @@ def local_signup(data: LocalSignup, response: Response):
             set_session(conn, response, account_id)
     except psycopg.errors.UniqueViolation as exc:
         constraint = exc.diag.constraint_name
-        code = "PERSON_ALREADY_REGISTERED" if constraint == "account_person_keys_key_scope_key_digest_key" else "LOCAL_IDENTITY_EXISTS"
+        code = "PERSON_ALREADY_REGISTERED" if constraint in {"account_person_keys_key_scope_key_digest_key", "account_person_keys_mock_person_id_key"} else "LOCAL_IDENTITY_EXISTS"
         raise HTTPException(409, detail={"code": code}) from exc
     return {"account_id": account_id}
 

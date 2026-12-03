@@ -30,11 +30,41 @@ class AuthIntegrationTests(unittest.TestCase):
         from eatlog_api.main import app
         cls.client = TestClient(app)
         cls.dsn = dsn
+        cls.codes = {}
 
     def ticket(self, alias):
-        result = self.client.post("/auth/identity/mock", json={"person_alias": alias})
+        if alias not in self.codes:
+            code = secrets.token_urlsafe(32)
+            with psycopg.connect(self.dsn) as conn:
+                conn.execute("INSERT INTO auth_mock_people(id,label,proof_hash,status) VALUES (%s,%s,%s,'active')",
+                             (uuid4(), alias, hashlib.sha256(code.encode()).hexdigest()))
+            self.codes[alias] = code
+        result = self.client.post("/auth/identity/mock", json={"proof_code": self.codes[alias]})
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["verification_ticket"]
+
+    def test_unseeded_person_cannot_issue_ticket(self):
+        result = self.client.post("/auth/identity/mock", json={"proof_code": secrets.token_urlsafe(32)})
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.json()["error"]["code"], "INVALID_MOCK_PROOF")
+        old_shape = self.client.post("/auth/identity/mock", json={"person_alias": "someone"})
+        self.assertEqual(old_shape.status_code, 422)
+
+    def test_mock_person_remains_unique_after_local_secret_change(self):
+        suffix = uuid4().hex
+        alias = f"fictional-stable-{suffix}"
+        first = self.client.post("/auth/local/signup", json={
+            "email": f"stable-{suffix}@example.test", "password": "stable-test-password-123",
+            "display_name": "가상 고정 인물", "preferred_mode": "customer", "verification_ticket": self.ticket(alias),
+        })
+        self.assertEqual(first.status_code, 201, first.text)
+        with patch.dict(os.environ, {"EATLOG_PERSON_KEY_SECRET": "another-long-local-secret-value-for-test"}):
+            duplicate = self.client.post("/auth/local/signup", json={
+                "email": f"changed-secret-{suffix}@example.test", "password": "stable-test-password-456",
+                "display_name": "가상 고정 인물", "preferred_mode": "customer", "verification_ticket": self.ticket(alias),
+            })
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        self.assertEqual(duplicate.json()["error"]["code"], "PERSON_ALREADY_REGISTERED")
 
     def test_account_uniqueness_session_and_store_access(self):
         suffix = uuid4().hex
