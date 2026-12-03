@@ -1,0 +1,32 @@
+import { createTheme } from '@mui/material/styles';
+
+const fontFamily = 'Arial, "Noto Sans KR", sans-serif';
+
+// Customer and CRM screens share brand color but use different surface styles.
+export const customerTheme = createTheme({
+  palette: {
+    primary: { main: '#275f4f' },
+    background: { default: '#ffffff', paper: '#ffffff' },
+    text: { primary: '#17231e', secondary: '#64716b' },
+  },
+  typography: { fontFamily },
+  shape: { borderRadius: 8 },
+  components: {
+    MuiCard: { styleOverrides: { root: { boxShadow: 'none', border: '1px solid #e5ebe7' } } },
+    MuiPaper: { styleOverrides: { root: { boxShadow: 'none' } } },
+    MuiButton: { defaultProps: { disableElevation: true } },
+  },
+});
+
+export const crmTheme = createTheme({
+  palette: {
+    primary: { main: '#275f4f' },
+    background: { default: '#f4f6f5', paper: '#ffffff' },
+    text: { primary: '#17231e', secondary: '#607069' },
+  },
+  typography: { fontFamily },
+  shape: { borderRadius: 12 },
+  components: {
+    MuiCard: { styleOverrides: { root: { border: '1px solid #e8eeea' } } },
+  },
+});

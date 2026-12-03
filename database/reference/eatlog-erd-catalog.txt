@@ -1,0 +1,1078 @@
+EatLog logical ERD v1.0
+기준: 방문 1건 = 한 일행의 한 차례 실제 이용
+DBMS·물리 제약 미정. 표의 필드·타입·분리는 구현 확정이 아닌 논리 초안이다.
+
+{"core_tables": 78, "proposed_tables": 5, "fk_relations": 196, "use_cases": 33, "proposals": 3}
+
+업무 무결성 규칙
+R01 방문 1건은 한 일행의 실제 이용. 식별 고객은 0명 이상 연결한다.
+R02 익명 방문을 위해 가짜 계정·가짜 고객을 만들지 않으며 신규 개인·개인 재방문율에 포함하지 않는다.
+R03 계정·매장 고객·멤버십은 서로 다른 개념. 고객 기능과 매장 직원 역할은 동시에 가능하다.
+R04 예약·웨이팅·방문은 구분. 취소·노쇼는 실제 방문이 아니고, 출처가 같으면 중복 방문을 방지한다.
+R05 매장 귀속 FK는 연결된 모든 기록의 store_id가 일치해야 한다. 논리 모델의 단일 FK만으로 이 조건이 자동 강제되지는 않는다.
+R06 같은 자리의 유효 시간 중복과 부모 테이블/자식 좌석 중복은 예약 확정 트랜잭션에서 차단한다. 사용할 DBMS에 맞춘 물리 제약은 후속 설계다.
+R07 계정 연결은 신원 확인 후 수행. 전화번호 일치만으로 회원·과거 주문을 자동 병합하지 않는다.
+R08 개인 이용 메뉴는 명시적 귀속 근거가 있는 주문 항목만 연결한다. 메뉴명·가격·혜택은 당시 스냅샷을 보존한다.
+R09 반복 POS 가져오기는 외부 매장 경로·종류·식별자로 같은 내부 기록에 매핑하며 원본 버전·오류를 남긴다.
+R10 홍보 수신·회원 가입·거래 알림을 구분한다. 발송 직전 최신 수신 상태와 대상·혜택·문구를 재확인한다.
+R11 공개 답변·첨부·처리 결과와 내부 메모를 분리한다. 매장 직원 권한과 고객 본인 범위를 적용한다.
+R12 통계는 사실 기록과 지표 정의에서 계산한다. 노쇼 분모·유예시간·취소 제외·매출 취소 반영 정책은 미정이다.
+R13 AI 실행은 본인/매장 범위, 동일 매개변수 확인, 실행 시 재검증·멱등 처리를 전제로 실제 결과에 연결한다.
+R14 CSV·엑셀은 기간·필터·항목·기준 시점을 기록하고 생성·다운로드 권한을 확인한다.
+R15 핵심 기록의 보존·비식별·연락처 암호화·보관 기간·물리 삭제 정책은 후속 확정한다.
+R16 고객 앱 직접 주문·결제와 외부 별도 회원 솔루션 연동은 확정 범위가 아니다.
+R17 즐겨찾기·리뷰·알레르기/제외 재료는 x_ 확장 후보로 표시하며 구현 확정으로 취급하지 않는다.
+
+검토 사항
+테이블 전체/개별 좌석, 합석·자리 조합, 배치도 변경과 기존 예약 유지 정책
+즉시 확정/매장 승인, 임시 자리 보류·만료·예약 변경·취소·노쇼 유예 정책
+POS 업체·실데이터 방식·과거 기록·취소/환불 해석·단체 주문의 개인 귀속
+전화번호 확인 방식·번호 변경/재할당·멤버십 탈퇴/재가입·계정 연결/해제
+쿠폰 중복·횟수·환불 후 복원·적립 취소·행사 시간 조건·홍보 채널
+직원 초대/합류·매장별 역할과 다운로드/발송 권한
+지표 분모·보고 시점·원본 수정 후 재계산·추천 신호와 평가 기준
+AI 모델·프레임워크·저장 범위·승인 만료·도구 실행 방식
+즐겨찾기·리뷰·제외 재료 제안 채택 여부 및 세부 정책
+물리 DBMS·타입·인덱스·복합 FK·행 수준 접근·동시성·보존 정책
+
+기능-엔터티 대응
+A01 : accounts, auth_identities, account_profiles, identity_verifications
+A02 : accounts, store_staff, stores
+A03 : account_profiles, notification_settings, notifications
+C01 : stores, operating_hours, operating_exceptions
+C02 : stores, food_categories, store_food_categories, menu_items, behavior_events
+C03 : behavior_events, food_preferences, visit_time_preferences, recommendation_runs, recommendation_items, visits, sales_order_items, item_customer_attributions, promotions
+C04 : stores, store_images, menu_items, operating_hours, operating_exceptions, operating_policies
+C05 : reservations, seating_resources, floor_plan_versions, floor_plan_placements, seat_allocations, seating_blocks, service_requests
+C06 : reservations, reservation_events, notifications
+C07 : waitlist_entries, waitlist_events, notifications, notification_deliveries
+C08 : visits, visit_customers, sales_orders, sales_order_items, item_customer_attributions
+C09 : promotions, coupon_templates, issued_coupons, coupon_redemptions
+C10 : store_customers, store_memberships, membership_events, membership_policies, identity_verifications, customer_account_links
+C11 : food_preferences, visit_time_preferences, customer_consents, notification_settings
+C12 : complaints, complaint_messages, complaint_events, complaint_actions, complaint_attachments
+C13 : ai_sessions, ai_messages, ai_runs, ai_tool_actions, ai_action_confirmations
+M01 : stores, store_images, menu_items, operating_hours, operating_exceptions
+M02 : seating_resources, floor_plan_versions, floor_plan_placements
+M03 : operating_policies, seating_blocks
+M04 : reservations, reservation_events, seat_allocations, visits, visit_events
+M05 : waitlist_entries, waitlist_events, seat_allocations, visits, notifications, notification_deliveries
+M06 : visits, sales_orders, sales_order_items, payments, payment_adjustments
+M07 : membership_policies, store_memberships, membership_events, store_customers, points_ledger
+M08 : visits, sales_orders, sales_order_items, payments
+M09 : store_customers, visit_customers, visits, item_customer_attributions, service_requests, customer_notes
+M10 : campaign_visit_attributions, customer_segments, segment_customers, promotions, promotion_menu_items, coupon_templates, issued_coupons, coupon_redemptions, campaigns, campaign_recipients, customer_consents, notifications, notification_deliveries
+M11 : complaints, complaint_events, complaint_messages, complaint_actions, complaint_attachments, store_staff
+M12 : customer_segments, segment_customers, customer_actions, visits, visit_customers
+M13 : report_metric_results, campaign_visit_attributions, visits, visit_customers, sales_orders, payments, payment_adjustments, campaign_recipients, coupon_redemptions, metric_definitions, report_runs
+M14 : report_metric_results, reservations, reservation_events, operating_policies, metric_definitions, report_runs
+M15 : report_metric_results, export_jobs, report_runs, media_assets, store_staff, audit_events
+M16 : ai_sessions, ai_messages, ai_runs, ai_tool_actions, ai_action_confirmations, customer_actions, campaigns, complaint_messages, export_jobs
+M17 : pos_integrations, import_batches, import_records, pos_record_links, sales_orders, payments, payment_adjustments
+CX01 : x_favorites
+CX02 : x_reviews, x_review_revisions
+CX03 : x_dietary_items, x_user_dietary_preferences
+
+엔터티 사전
+
+accounts — 서비스 계정 [core]
+  PK id uuid NOT NULL
+     status varchar(120) NOT NULL
+     preferred_mode varchar(120) NOT NULL
+     display_name varchar(120) NOT NULL
+     last_login_at timestamp NULL
+     created_at timestamp NOT NULL
+
+auth_identities — 로그인 인증 수단 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+     provider varchar(120) NOT NULL
+     provider_subject varchar(120) NOT NULL
+     credential_hash text NULL
+     verified_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(provider, provider_subject)
+  RULE 인증 제공자·식별자는 로그인 수단이며 전화번호를 계정 PK로 사용하지 않는다.
+
+account_profiles — 계정 프로필 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+     contact_phone_cipher text NULL
+     contact_phone_hash varchar(120) NULL
+     phone_verified_at timestamp NULL
+     preferred_region varchar(120) NULL
+  FK avatar_asset_id uuid NULL -> media_assets.id
+     created_at timestamp NOT NULL
+  UNIQUE(account_id)
+
+store_staff — 매장 소속·역할 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK account_id uuid NOT NULL -> accounts.id
+     role_code varchar(120) NOT NULL
+     permissions json NOT NULL
+     status varchar(120) NOT NULL
+     joined_at timestamp NOT NULL
+     ended_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, account_id)
+  RULE 한 계정은 여러 매장에 소속 가능. 고객 이용과 매장 역할은 독립이다.
+
+store_customers — 매장별 식별 고객 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK current_account_id uuid NULL -> accounts.id
+     display_name varchar(120) NULL
+     phone_cipher text NULL
+     phone_lookup_hash varchar(120) NULL
+     phone_verified_at timestamp NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, current_account_id)
+  RULE 서비스 계정 연결과 멤버십 가입은 각각 선택. 익명 방문마다 이 행을 생성하지 않는다.
+  RULE 전화번호 해시의 활성 고객 중복 정책·번호 재할당 처리는 후속 결정. 전화번호는 PK가 아니다.
+
+identity_verifications — 전화번호·본인 확인 기록 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NULL -> accounts.id
+  FK store_customer_id uuid NULL -> store_customers.id
+     purpose varchar(120) NOT NULL
+     verified_contact_hash varchar(120) NOT NULL
+     status varchar(120) NOT NULL
+     verified_at timestamp NULL
+     expires_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 계정 또는 매장 고객 중 최소 하나가 확인 대상. 서비스 계정 연결은 양쪽 신원 확인이 필요하다.
+
+customer_account_links — 계정·매장 고객 연결 이력 [core]
+  PK id uuid NOT NULL
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK account_id uuid NOT NULL -> accounts.id
+  FK verification_id uuid NOT NULL -> identity_verifications.id
+     status varchar(120) NOT NULL
+     linked_at timestamp NOT NULL
+     unlinked_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 동시에 유효한 연결은 고객당 한 계정. 연결 시 고객·계정·인증 대상 일치 및 현재 연결 FK를 함께 갱신한다.
+
+membership_policies — 선택형 매장 멤버십 정책 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     enabled boolean NOT NULL
+     enrollment_benefit json NOT NULL
+     points_rule json NOT NULL
+     version int NOT NULL
+     effective_from timestamp NOT NULL
+     effective_to timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, version)
+
+store_memberships — 매장 멤버십 가입 [core]
+  PK id uuid NOT NULL
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK policy_id uuid NOT NULL -> membership_policies.id
+     status varchar(120) NOT NULL
+     joined_at timestamp NOT NULL
+     ended_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_customer_id)
+  RULE 가입은 해당 매장의 정책 활성화와 고객 선택에 따른다. 재가입 이력은 membership_events에 남긴다.
+
+membership_events — 가입·탈퇴·상태 이력 [core]
+  PK id uuid NOT NULL
+  FK membership_id uuid NOT NULL -> store_memberships.id
+  FK actor_account_id uuid NULL -> accounts.id
+     event_type varchar(120) NOT NULL
+     from_status varchar(120) NULL
+     to_status varchar(120) NOT NULL
+     occurred_at timestamp NOT NULL
+     details json NULL
+     created_at timestamp NOT NULL
+
+customer_consents — 매장별 홍보 수신 이력 [core]
+  PK id uuid NOT NULL
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+     channel varchar(120) NOT NULL
+     purpose varchar(120) NOT NULL
+     decision varchar(120) NOT NULL
+     policy_version varchar(120) NOT NULL
+     effective_at timestamp NOT NULL
+  FK recorded_by_account_id uuid NULL -> accounts.id
+     created_at timestamp NOT NULL
+  RULE 가입과 홍보 수신은 별개. 발송 시 최신 유효 선택을 다시 확인하고 과거 이력은 보존한다.
+
+notification_settings — 계정 알림 설정 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+     channel varchar(120) NOT NULL
+     notification_kind varchar(120) NOT NULL
+     enabled boolean NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(account_id, channel, notification_kind)
+
+food_preferences — 고객 음식 취향 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+  FK food_category_id uuid NOT NULL -> food_categories.id
+     preference_code varchar(120) NOT NULL
+     strength int NULL
+     created_at timestamp NOT NULL
+  UNIQUE(account_id, food_category_id)
+
+visit_time_preferences — 고객 방문 시간 선호 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+     weekday int NULL
+     start_minute int NOT NULL
+     end_minute int NOT NULL
+     created_at timestamp NOT NULL
+  RULE 시간은 하루 기준 분 단위. 범위·자정 경계 정책을 검토한다.
+
+media_assets — 사진·첨부·생성 파일 [core]
+  PK id uuid NOT NULL
+  FK owner_account_id uuid NULL -> accounts.id
+  FK store_id uuid NULL -> stores.id
+     storage_key text NOT NULL
+     mime_type varchar(120) NOT NULL
+     byte_size bigint NOT NULL
+     original_name varchar(120) NOT NULL
+     expires_at timestamp NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+
+stores — 매장 [core]
+  PK id uuid NOT NULL
+     name varchar(120) NOT NULL
+     introduction text NULL
+     address text NOT NULL
+     latitude decimal(10,7) NULL
+     longitude decimal(10,7) NULL
+     timezone varchar(120) NOT NULL
+     contact_phone varchar(120) NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+
+store_images — 매장 사진 연결 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK asset_id uuid NOT NULL -> media_assets.id
+     display_order int NOT NULL
+     created_at timestamp NOT NULL
+
+food_categories — 공통 음식 분류 [core]
+  PK id uuid NOT NULL
+     name varchar(120) NOT NULL
+  FK parent_id uuid NULL -> food_categories.id
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+
+store_food_categories — 매장 음식 분류 연결 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK food_category_id uuid NOT NULL -> food_categories.id
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, food_category_id)
+
+menu_items — 매장 메뉴 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK food_category_id uuid NULL -> food_categories.id
+  FK image_asset_id uuid NULL -> media_assets.id
+     name varchar(120) NOT NULL
+     description text NULL
+     current_price decimal(12,2) NOT NULL
+     currency varchar(120) NOT NULL
+     is_active boolean NOT NULL
+     created_at timestamp NOT NULL
+
+operating_hours — 정기 영업·브레이크 구간 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     weekday int NOT NULL
+     period_kind varchar(120) NOT NULL
+     starts_at time NOT NULL
+     ends_at time NOT NULL
+     crosses_midnight boolean NOT NULL
+     created_at timestamp NOT NULL
+
+operating_exceptions — 휴무·특별 영업일 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     service_date date NOT NULL
+     is_closed boolean NOT NULL
+     starts_at time NULL
+     ends_at time NULL
+     note text NULL
+     created_at timestamp NOT NULL
+
+operating_policies — 예약·대기 운영 정책 버전 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     version int NOT NULL
+     reservation_enabled boolean NOT NULL
+     waitlist_enabled boolean NOT NULL
+     confirmation_mode varchar(120) NOT NULL
+     booking_unit varchar(120) NOT NULL
+     slot_minutes int NULL
+     occupancy_minutes int NULL
+     no_show_grace_minutes int NULL
+     cancellation_rule json NULL
+     effective_from timestamp NOT NULL
+     effective_to timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, version)
+  RULE 확정 방식·예약 단위·노쇼 유예값은 미정이다. 과거 예약은 적용 정책 버전을 참조한다.
+
+seating_resources — 테이블·예약 자리 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK parent_resource_id uuid NULL -> seating_resources.id
+     resource_kind varchar(120) NOT NULL
+     label varchar(120) NOT NULL
+     min_capacity int NOT NULL
+     max_capacity int NOT NULL
+     features json NULL
+     is_active boolean NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, label)
+  RULE 기본 테이블 단위. 개별 좌석을 채택하면 자식 SEAT 자원을 사용한다. 부모와 자식의 중복 점유 방지 규칙이 필요하다.
+
+floor_plan_versions — 매장 배치도 버전 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     version int NOT NULL
+     status varchar(120) NOT NULL
+     canvas_width int NOT NULL
+     canvas_height int NOT NULL
+     effective_from timestamp NULL
+     effective_to timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, version)
+
+floor_plan_placements — 배치도 내 자리 위치 [core]
+  PK id uuid NOT NULL
+  FK floor_plan_id uuid NOT NULL -> floor_plan_versions.id
+  FK resource_id uuid NOT NULL -> seating_resources.id
+     x decimal(10,2) NOT NULL
+     y decimal(10,2) NOT NULL
+     width decimal(10,2) NOT NULL
+     height decimal(10,2) NOT NULL
+     rotation decimal(7,2) NOT NULL
+     shape_code varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(floor_plan_id, resource_id)
+  RULE 배치도 버전과 자리는 같은 매장. 위치가 바뀌어도 자리 ID는 유지한다.
+
+seating_blocks — 시간대별 예약 제한 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK resource_id uuid NULL -> seating_resources.id
+     starts_at timestamp NOT NULL
+     ends_at timestamp NOT NULL
+     reason text NOT NULL
+  FK created_by_account_id uuid NULL -> accounts.id
+     created_at timestamp NOT NULL
+  RULE 자리가 null이면 매장 전체 제한. 시작은 종료보다 앞서야 한다.
+
+reservations — 예약 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK store_customer_id uuid NULL -> store_customers.id
+  FK booked_by_account_id uuid NULL -> accounts.id
+  FK recorded_by_account_id uuid NULL -> accounts.id
+  FK policy_id uuid NOT NULL -> operating_policies.id
+     party_size int NOT NULL
+     scheduled_start timestamp NOT NULL
+     scheduled_end timestamp NOT NULL
+     contact_name_snapshot varchar(120) NULL
+     contact_phone_snapshot text NULL
+     status varchar(120) NOT NULL
+     cancelled_at timestamp NULL
+     no_show_assessed_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 미방문·취소 예약에는 방문을 생성하지 않는다. 대표 고객은 실제 일행 전원을 뜻하지 않는다.
+
+reservation_events — 예약 상태·변경 이력 [core]
+  PK id uuid NOT NULL
+  FK reservation_id uuid NOT NULL -> reservations.id
+  FK actor_account_id uuid NULL -> accounts.id
+     event_type varchar(120) NOT NULL
+     from_status varchar(120) NULL
+     to_status varchar(120) NOT NULL
+     changed_fields json NULL
+     reason text NULL
+     occurred_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+
+waitlist_entries — 웨이팅 신청 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK store_customer_id uuid NULL -> store_customers.id
+  FK requested_by_account_id uuid NULL -> accounts.id
+  FK policy_id uuid NOT NULL -> operating_policies.id
+     service_date date NOT NULL
+     queue_number int NOT NULL
+     party_size int NOT NULL
+     requested_resource_kind varchar(120) NULL
+     contact_snapshot text NULL
+     status varchar(120) NOT NULL
+     registered_at timestamp NOT NULL
+     called_at timestamp NULL
+     admitted_at timestamp NULL
+     cancelled_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(store_id, service_date, queue_number)
+  RULE 대기 순서는 신청·호출 상태와 운영 기준으로 계산한다. 대기 취소는 예약 노쇼로 집계하지 않는다.
+
+waitlist_events — 대기 상태·호출 이력 [core]
+  PK id uuid NOT NULL
+  FK waitlist_entry_id uuid NOT NULL -> waitlist_entries.id
+  FK actor_account_id uuid NULL -> accounts.id
+     event_type varchar(120) NOT NULL
+     from_status varchar(120) NULL
+     to_status varchar(120) NOT NULL
+     occurred_at timestamp NOT NULL
+     note text NULL
+     created_at timestamp NOT NULL
+
+visits — 일행 단위 실제 방문 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK reservation_id uuid NULL -> reservations.id
+  FK waitlist_entry_id uuid NULL -> waitlist_entries.id
+     party_size int NOT NULL
+     entry_channel varchar(120) NOT NULL
+     arrived_at timestamp NOT NULL
+     completed_at timestamp NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(reservation_id)
+  UNIQUE(waitlist_entry_id)
+  RULE 방문 1건은 한 일행의 한 차례 실제 이용. 예약/대기 FK는 둘 중 최대 하나. 둘 다 null이면 현장 방문이다.
+  RULE 출처가 달라도 동일한 실제 이용은 한 방문으로 연결한다. 익명 방문도 존재한다.
+
+visit_customers — 방문·식별 고객 연결 [core]
+  PK id uuid NOT NULL
+  FK visit_id uuid NOT NULL -> visits.id
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+     party_role varchar(120) NOT NULL
+  FK confirmed_by_account_id uuid NULL -> accounts.id
+     confirmed_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(visit_id, store_customer_id)
+  RULE 방문당 0명 이상의 식별 고객. 미식별 인원을 고객 행으로 만들지 않는다. PRIMARY 여부와 결제자·섭취자 여부는 동일하지 않다.
+
+visit_events — 입장·이용 상태 이력 [core]
+  PK id uuid NOT NULL
+  FK visit_id uuid NOT NULL -> visits.id
+  FK actor_account_id uuid NULL -> accounts.id
+     event_type varchar(120) NOT NULL
+     from_status varchar(120) NULL
+     to_status varchar(120) NOT NULL
+     occurred_at timestamp NOT NULL
+     note text NULL
+     created_at timestamp NOT NULL
+
+seat_allocations — 시간별 자리 배정·점유 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK resource_id uuid NOT NULL -> seating_resources.id
+  FK floor_plan_id uuid NOT NULL -> floor_plan_versions.id
+  FK reservation_id uuid NULL -> reservations.id
+  FK visit_id uuid NULL -> visits.id
+     starts_at timestamp NOT NULL
+     ends_at timestamp NOT NULL
+     occupied_at timestamp NULL
+     released_at timestamp NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE 예약 또는 방문 중 최소 하나 필요. 예약 방문이면 같은 배정에 둘 다 연결 가능하다.
+  RULE 같은 매장·일관된 예약/방문 관계, 유효 시간 겹침 방지, 부모·자식 자원 충돌 방지를 트랜잭션·DBMS 제약으로 구현한다.
+
+service_requests — 예약·대기·방문 요청 사항 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK store_customer_id uuid NULL -> store_customers.id
+  FK reservation_id uuid NULL -> reservations.id
+  FK waitlist_entry_id uuid NULL -> waitlist_entries.id
+  FK visit_id uuid NULL -> visits.id
+  FK submitted_by_account_id uuid NULL -> accounts.id
+     body text NOT NULL
+     status varchar(120) NOT NULL
+     fulfilled_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 예약·대기·방문 중 한 원래 대상에 귀속. 실제 방문으로의 추적은 해당 관계를 사용한다.
+
+customer_notes — 매장 내부 고객 응대 메모 [core]
+  PK id uuid NOT NULL
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK visit_id uuid NULL -> visits.id
+  FK author_account_id uuid NOT NULL -> accounts.id
+     body text NOT NULL
+     updated_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 고객 공개 요청 사항·답변과 분리한다. 해당 매장 직원만 허용된 범위에서 조회한다.
+
+sales_orders — 매장 주문 기록 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK visit_id uuid NULL -> visits.id
+     origin varchar(120) NOT NULL
+     ordered_at timestamp NOT NULL
+     status varchar(120) NOT NULL
+     currency varchar(120) NOT NULL
+     gross_amount decimal(12,2) NOT NULL
+     discount_amount decimal(12,2) NOT NULL
+     net_amount decimal(12,2) NOT NULL
+     created_at timestamp NOT NULL
+  RULE POS·입력 주문을 저장한다. 고객 앱 직접 주문·결제 도입을 확정한 의미는 아니다. 과거 POS 기록은 방문을 억지 생성하지 않아도 수용한다.
+
+sales_order_items — 주문 메뉴·가격 스냅샷 [core]
+  PK id uuid NOT NULL
+  FK order_id uuid NOT NULL -> sales_orders.id
+  FK menu_item_id uuid NULL -> menu_items.id
+     name_snapshot varchar(120) NOT NULL
+     quantity decimal(10,3) NOT NULL
+     unit_price decimal(12,2) NOT NULL
+     discount_amount decimal(12,2) NOT NULL
+     line_amount decimal(12,2) NOT NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE 현재 메뉴명·가격 변경과 독립적으로 주문 당시 값을 보존한다.
+
+item_customer_attributions — 개인별 이용 메뉴 연결 [core]
+  PK id uuid NOT NULL
+  FK order_item_id uuid NOT NULL -> sales_order_items.id
+  FK visit_customer_id uuid NOT NULL -> visit_customers.id
+     attributed_quantity decimal(10,3) NULL
+     attribution_kind varchar(120) NOT NULL
+  FK confirmed_by_account_id uuid NULL -> accounts.id
+     confirmed_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(order_item_id, visit_customer_id)
+  RULE 같은 방문의 주문·식별 고객만 연결한다. 명시적 근거가 있을 때 연결하며 일행 주문 전체를 대표 개인에게 자동 귀속하지 않는다.
+
+payments — 결제 기록 [core]
+  PK id uuid NOT NULL
+  FK order_id uuid NOT NULL -> sales_orders.id
+     amount decimal(12,2) NOT NULL
+     currency varchar(120) NOT NULL
+     method_code varchar(120) NOT NULL
+     status varchar(120) NOT NULL
+     paid_at timestamp NOT NULL
+     provider_reference varchar(120) NULL
+     created_at timestamp NOT NULL
+  RULE 분할 결제를 표현할 수 있다. 결제 제공업체 처리 기능이 아니라 확보된 결제 내역이다.
+
+payment_adjustments — 결제 취소·환불 기록 [core]
+  PK id uuid NOT NULL
+  FK payment_id uuid NOT NULL -> payments.id
+     kind varchar(120) NOT NULL
+     amount decimal(12,2) NOT NULL
+     reason text NULL
+     occurred_at timestamp NOT NULL
+  FK recorded_by_account_id uuid NULL -> accounts.id
+     provider_reference varchar(120) NULL
+     created_at timestamp NOT NULL
+  RULE 취소와 환불의 금액 집계 의미·중복 차감 방지·원 결제 한도 검증은 물리 설계에서 구현한다.
+
+pos_integrations — 매장 POS 기록 경로 설정 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     provider_code varchar(120) NOT NULL
+     import_method varchar(120) NOT NULL
+     external_store_key varchar(120) NULL
+     enabled boolean NOT NULL
+     configuration_ref text NULL
+     created_at timestamp NOT NULL
+  RULE API·파일·수동 입력 중 방식과 업체는 미정. 비밀 키 자체를 이 문서에 저장하지 않는다.
+
+import_batches — 기록 가져오기 작업 [core]
+  PK id uuid NOT NULL
+  FK integration_id uuid NOT NULL -> pos_integrations.id
+  FK requested_by_account_id uuid NULL -> accounts.id
+  FK source_asset_id uuid NULL -> media_assets.id
+     period_start timestamp NULL
+     period_end timestamp NULL
+     status varchar(120) NOT NULL
+     total_count int NOT NULL
+     success_count int NOT NULL
+     error_count int NOT NULL
+     completed_at timestamp NULL
+     created_at timestamp NOT NULL
+
+import_records — 가져오기 원본·오류 [core]
+  PK id uuid NOT NULL
+  FK batch_id uuid NOT NULL -> import_batches.id
+     external_kind varchar(120) NOT NULL
+     external_id varchar(120) NOT NULL
+     source_revision varchar(120) NULL
+     payload_hash varchar(120) NOT NULL
+     raw_payload json NULL
+     status varchar(120) NOT NULL
+     error_detail text NULL
+     processed_at timestamp NULL
+     created_at timestamp NOT NULL
+
+pos_record_links — 외부 식별자·내부 기록 연결 [core]
+  PK id uuid NOT NULL
+  FK integration_id uuid NOT NULL -> pos_integrations.id
+     external_kind varchar(120) NOT NULL
+     external_id varchar(120) NOT NULL
+  FK order_id uuid NULL -> sales_orders.id
+  FK payment_id uuid NULL -> payments.id
+  FK adjustment_id uuid NULL -> payment_adjustments.id
+  FK last_import_record_id uuid NOT NULL -> import_records.id
+     source_revision varchar(120) NULL
+     created_at timestamp NOT NULL
+  UNIQUE(integration_id, external_kind, external_id)
+  RULE order/payment/adjustment FK 중 종류에 맞는 정확히 하나. 모든 대상은 해당 POS 경로의 매장과 일치한다.
+  RULE 반복 가져오기는 같은 내부 기록으로 연결하고 원본 변경 버전을 비교한다.
+
+behavior_events — 클릭·검색·노출 행동 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NULL -> accounts.id
+     session_key varchar(120) NOT NULL
+     event_kind varchar(120) NOT NULL
+  FK store_id uuid NULL -> stores.id
+  FK menu_item_id uuid NULL -> menu_items.id
+     query_text text NULL
+     occurred_at timestamp NOT NULL
+     context json NULL
+     created_at timestamp NOT NULL
+  RULE 클릭·노출·방문은 다른 신호다. 필드의 store/menu는 실제 대상이며 추천 학습용 관측 범위를 구분한다.
+
+recommendation_runs — 개인화 추천 생성 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NULL -> accounts.id
+     session_key varchar(120) NOT NULL
+     region_context json NULL
+     algorithm_version varchar(120) NOT NULL
+     context json NOT NULL
+     generated_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+
+recommendation_items — 추천 후보·노출·선택 [core]
+  PK id uuid NOT NULL
+  FK recommendation_run_id uuid NOT NULL -> recommendation_runs.id
+  FK store_id uuid NOT NULL -> stores.id
+  FK menu_item_id uuid NULL -> menu_items.id
+  FK promotion_id uuid NULL -> promotions.id
+     rank int NOT NULL
+     score decimal(12,6) NULL
+     reason text NULL
+     shown_at timestamp NULL
+     clicked_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(recommendation_run_id, rank)
+
+customer_segments — 매장 고객군 정의 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     name varchar(120) NOT NULL
+     rules json NOT NULL
+     version int NOT NULL
+     is_active boolean NOT NULL
+  FK created_by_account_id uuid NULL -> accounts.id
+     created_at timestamp NOT NULL
+
+segment_customers — 고객군 평가 결과 [core]
+  PK id uuid NOT NULL
+  FK segment_id uuid NOT NULL -> customer_segments.id
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+     evaluated_at timestamp NOT NULL
+     evidence json NULL
+     created_at timestamp NOT NULL
+  UNIQUE(segment_id, store_customer_id)
+
+customer_actions — 다음 고객관리 행동 [core]
+  PK id uuid NOT NULL
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK segment_id uuid NULL -> customer_segments.id
+  FK generated_by_run_id uuid NULL -> ai_runs.id
+     action_kind varchar(120) NOT NULL
+     reason text NOT NULL
+     evidence json NOT NULL
+     status varchar(120) NOT NULL
+  FK assigned_account_id uuid NULL -> accounts.id
+     completed_at timestamp NULL
+     created_at timestamp NOT NULL
+
+promotions — 이벤트·시간대 혜택 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+     title varchar(120) NOT NULL
+     description text NOT NULL
+     starts_at timestamp NOT NULL
+     ends_at timestamp NOT NULL
+     eligible_windows json NULL
+     conditions json NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE 요일·시간대·대상 조건의 세부 구조는 정책 확정 후 정규화한다.
+
+promotion_menu_items — 행사 적용 메뉴 [core]
+  PK id uuid NOT NULL
+  FK promotion_id uuid NOT NULL -> promotions.id
+  FK menu_item_id uuid NOT NULL -> menu_items.id
+     created_at timestamp NOT NULL
+  UNIQUE(promotion_id, menu_item_id)
+
+coupon_templates — 쿠폰 발급 정책 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK promotion_id uuid NULL -> promotions.id
+     name varchar(120) NOT NULL
+     benefit_kind varchar(120) NOT NULL
+     benefit_value decimal(12,2) NOT NULL
+     max_discount decimal(12,2) NULL
+     min_spend decimal(12,2) NULL
+     validity_rule json NOT NULL
+     eligible_windows json NULL
+     max_uses int NOT NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+
+campaigns — 홍보 캠페인·초안 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK promotion_id uuid NULL -> promotions.id
+  FK coupon_template_id uuid NULL -> coupon_templates.id
+  FK created_by_account_id uuid NOT NULL -> accounts.id
+  FK approved_by_account_id uuid NULL -> accounts.id
+  FK generated_by_run_id uuid NULL -> ai_runs.id
+     channel varchar(120) NOT NULL
+     title varchar(120) NOT NULL
+     body_snapshot text NOT NULL
+     target_rule_snapshot json NOT NULL
+     status varchar(120) NOT NULL
+     scheduled_at timestamp NULL
+     approved_at timestamp NULL
+     created_at timestamp NOT NULL
+
+campaign_recipients — 캠페인 대상·반응 [core]
+  PK id uuid NOT NULL
+  FK campaign_id uuid NOT NULL -> campaigns.id
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK consent_id uuid NULL -> customer_consents.id
+     destination_snapshot text NULL
+     status varchar(120) NOT NULL
+     targeted_at timestamp NOT NULL
+     responded_at timestamp NULL
+     created_at timestamp NOT NULL
+  UNIQUE(campaign_id, store_customer_id)
+  RULE 발송 직전 최신 수신 선택을 검증한다. 대상·발송 후 방문은 관측/귀속 규칙이며 인과 효과로 단정하지 않는다.
+
+campaign_visit_attributions — 홍보 대상·관측 방문 연결 [core]
+  PK id uuid NOT NULL
+  FK campaign_recipient_id uuid NOT NULL -> campaign_recipients.id
+  FK visit_id uuid NOT NULL -> visits.id
+     attribution_rule_version varchar(120) NOT NULL
+     observed_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(campaign_recipient_id, visit_id)
+  RULE 같은 매장의 식별된 대상·방문만 연결. 관측 창·중복 귀속 기준은 미정이며 캠페인의 인과 효과로 단정하지 않는다.
+
+issued_coupons — 고객별 쿠폰 발급 [core]
+  PK id uuid NOT NULL
+  FK coupon_template_id uuid NOT NULL -> coupon_templates.id
+  FK store_customer_id uuid NOT NULL -> store_customers.id
+  FK campaign_recipient_id uuid NULL -> campaign_recipients.id
+     code varchar(120) NOT NULL
+     issued_at timestamp NOT NULL
+     valid_from timestamp NOT NULL
+     expires_at timestamp NOT NULL
+     benefit_snapshot json NOT NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  UNIQUE(code)
+
+coupon_redemptions — 쿠폰 사용·취소 [core]
+  PK id uuid NOT NULL
+  FK issued_coupon_id uuid NOT NULL -> issued_coupons.id
+  FK visit_id uuid NULL -> visits.id
+  FK order_id uuid NULL -> sales_orders.id
+  FK recorded_by_account_id uuid NULL -> accounts.id
+     used_at timestamp NOT NULL
+     discount_amount decimal(12,2) NOT NULL
+     status varchar(120) NOT NULL
+     reversed_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 최소 방문 또는 주문과 연결. 매장·소유 고객·유효 기간·사용 횟수·반복 사용을 검증한다.
+
+points_ledger — 적립·사용·취소 원장 [core]
+  PK id uuid NOT NULL
+  FK membership_id uuid NOT NULL -> store_memberships.id
+  FK order_id uuid NULL -> sales_orders.id
+  FK payment_id uuid NULL -> payments.id
+  FK reversal_of_id uuid NULL -> points_ledger.id
+     points_delta bigint NOT NULL
+     reason_code varchar(120) NOT NULL
+     policy_snapshot json NULL
+     occurred_at timestamp NOT NULL
+  FK recorded_by_account_id uuid NULL -> accounts.id
+     created_at timestamp NOT NULL
+  RULE 잔액만 덮어쓰지 않고 부호 있는 거래를 누적한다. 중복 적립·사용·취소와 동시 사용을 방지한다.
+
+complaints — 불편 사항 접수·담당 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK store_customer_id uuid NULL -> store_customers.id
+  FK submitted_by_account_id uuid NULL -> accounts.id
+  FK visit_id uuid NULL -> visits.id
+  FK assigned_staff_id uuid NULL -> store_staff.id
+     subject varchar(120) NOT NULL
+     body text NOT NULL
+     status varchar(120) NOT NULL
+     resolved_at timestamp NULL
+     created_at timestamp NOT NULL
+
+complaint_events — 담당·처리 상태 이력 [core]
+  PK id uuid NOT NULL
+  FK complaint_id uuid NOT NULL -> complaints.id
+  FK actor_account_id uuid NULL -> accounts.id
+  FK assigned_staff_id uuid NULL -> store_staff.id
+     event_type varchar(120) NOT NULL
+     from_status varchar(120) NULL
+     to_status varchar(120) NULL
+     occurred_at timestamp NOT NULL
+     detail json NULL
+     created_at timestamp NOT NULL
+
+complaint_messages — 내부 메모·공개 답변 [core]
+  PK id uuid NOT NULL
+  FK complaint_id uuid NOT NULL -> complaints.id
+  FK author_account_id uuid NULL -> accounts.id
+     visibility varchar(120) NOT NULL
+     message_kind varchar(120) NOT NULL
+     body text NOT NULL
+  FK generated_by_run_id uuid NULL -> ai_runs.id
+     published_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE visibility=INTERNAL/PUBLIC. 고객에게 공개 메시지·허용된 상태·결과만 제공한다. AI 초안은 공개 전 담당자가 확인한다.
+
+complaint_actions — 실제 조치·결과 기록 [core]
+  PK id uuid NOT NULL
+  FK complaint_id uuid NOT NULL -> complaints.id
+  FK performed_by_account_id uuid NOT NULL -> accounts.id
+     action_body text NOT NULL
+     result_body text NULL
+     occurred_at timestamp NOT NULL
+     completed_at timestamp NULL
+     created_at timestamp NOT NULL
+
+complaint_attachments — 불편 접수 첨부 [core]
+  PK id uuid NOT NULL
+  FK complaint_id uuid NOT NULL -> complaints.id
+  FK message_id uuid NULL -> complaint_messages.id
+  FK asset_id uuid NOT NULL -> media_assets.id
+     visibility varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE 메시지가 있으면 같은 접수에 속한다. 첨부의 공개 범위는 원 메시지보다 넓을 수 없다.
+
+notifications — 고객·매장 알림 [core]
+  PK id uuid NOT NULL
+  FK recipient_account_id uuid NULL -> accounts.id
+  FK store_customer_id uuid NULL -> store_customers.id
+  FK store_id uuid NULL -> stores.id
+     recipient_contact_snapshot text NULL
+  FK campaign_recipient_id uuid NULL -> campaign_recipients.id
+  FK reservation_id uuid NULL -> reservations.id
+  FK waitlist_entry_id uuid NULL -> waitlist_entries.id
+  FK complaint_id uuid NULL -> complaints.id
+     notification_kind varchar(120) NOT NULL
+     title varchar(120) NOT NULL
+     body_snapshot text NOT NULL
+     read_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 예약·호출 등 거래 알림과 홍보 목적을 구분한다. 계정/매장 고객/연락처 중 수신 가능한 대상 필요.
+
+notification_deliveries — 채널별 발송·재시도 [core]
+  PK id uuid NOT NULL
+  FK notification_id uuid NOT NULL -> notifications.id
+     channel varchar(120) NOT NULL
+     attempt_number int NOT NULL
+     provider_reference varchar(120) NULL
+     status varchar(120) NOT NULL
+     sent_at timestamp NULL
+     delivered_at timestamp NULL
+     error_detail text NULL
+     created_at timestamp NOT NULL
+  UNIQUE(notification_id, channel, attempt_number)
+
+metric_definitions — 분석 지표·집계 기준 버전 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NULL -> stores.id
+     metric_code varchar(120) NOT NULL
+     version int NOT NULL
+     definition json NOT NULL
+     effective_from timestamp NOT NULL
+     effective_to timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 노쇼 분모·기간·취소 제외·재방문 식별 범위를 정의한다. 매장 공통 기본과 매장별 기준을 구분한다.
+
+report_runs — 분석 조회·보고 스냅샷 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK requested_by_account_id uuid NOT NULL -> accounts.id
+     period_start timestamp NOT NULL
+     period_end timestamp NOT NULL
+     filters json NOT NULL
+     definition_snapshot json NOT NULL
+     as_of timestamp NOT NULL
+     source_watermark json NULL
+  FK result_asset_id uuid NULL -> media_assets.id
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE 운영 지표는 원본에서 계산한다. 이 표의 영구 보관은 보고 재현 필요에 따른 구현 선택이다.
+
+report_metric_results — 보고 지표 버전·결과 [core]
+  PK id uuid NOT NULL
+  FK report_run_id uuid NOT NULL -> report_runs.id
+  FK metric_definition_id uuid NOT NULL -> metric_definitions.id
+     dimensions json NOT NULL
+     result_value json NOT NULL
+     measured_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+  RULE 보고 한 건의 여러 지표·차원 결과와 적용한 정의 버전을 명시한다.
+
+export_jobs — CSV·엑셀 내보내기 [core]
+  PK id uuid NOT NULL
+  FK store_id uuid NOT NULL -> stores.id
+  FK requested_by_account_id uuid NOT NULL -> accounts.id
+  FK report_run_id uuid NULL -> report_runs.id
+     format_code varchar(120) NOT NULL
+     period_start timestamp NOT NULL
+     period_end timestamp NOT NULL
+     filters json NOT NULL
+     selected_columns json NOT NULL
+     as_of timestamp NOT NULL
+     status varchar(120) NOT NULL
+  FK output_asset_id uuid NULL -> media_assets.id
+     completed_at timestamp NULL
+     expires_at timestamp NULL
+     error_detail text NULL
+     created_at timestamp NOT NULL
+  RULE 화면의 기간·조건과 출력 일치. 생성/다운로드 시 권한 및 매장 범위를 검사한다.
+
+ai_sessions — 역할별 AI 대화 [core]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+  FK store_id uuid NULL -> stores.id
+     assistant_mode varchar(120) NOT NULL
+     status varchar(120) NOT NULL
+     created_at timestamp NOT NULL
+  RULE CUSTOMER 모드의 기본 범위는 본인, MERCHANT 모드는 store_id와 유효 매장 소속이 필수다.
+
+ai_messages — 대화 메시지 [core]
+  PK id uuid NOT NULL
+  FK session_id uuid NOT NULL -> ai_sessions.id
+     role_code varchar(120) NOT NULL
+     body text NOT NULL
+     attachments json NULL
+     sent_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+
+ai_runs — 요청 해석·작업 실행 [core]
+  PK id uuid NOT NULL
+  FK session_id uuid NOT NULL -> ai_sessions.id
+  FK initiating_message_id uuid NOT NULL -> ai_messages.id
+     intent_code varchar(120) NOT NULL
+     model_identifier varchar(120) NULL
+     prompt_version varchar(120) NULL
+     status varchar(120) NOT NULL
+     started_at timestamp NOT NULL
+     finished_at timestamp NULL
+     error_detail text NULL
+     created_at timestamp NOT NULL
+  RULE 실행에 사용한 모델·요청·실제 결과를 추적한다. 매장 분석 수치는 서비스 집계 결과를 사용한다.
+
+ai_tool_actions — 도구 호출·실행 결과 [core]
+  PK id uuid NOT NULL
+  FK run_id uuid NOT NULL -> ai_runs.id
+     action_kind varchar(120) NOT NULL
+     tool_name varchar(120) NOT NULL
+     parameters json NOT NULL
+     parameter_hash varchar(120) NOT NULL
+     requires_confirmation boolean NOT NULL
+     idempotency_key varchar(120) NOT NULL
+     status varchar(120) NOT NULL
+     result json NULL
+     target_type varchar(120) NULL
+     target_reference varchar(120) NULL
+     executed_at timestamp NULL
+     error_detail text NULL
+     created_at timestamp NOT NULL
+  UNIQUE(idempotency_key)
+  RULE target_reference는 감사용 식별 문자열이며 FK가 아니다. 업무 원본은 도구가 실제 생성·변경한 기록이다.
+  RULE 예약 변경·발송·쿠폰·공개 답변은 승인된 매개변수와 실행 시 권한·가용성 재검증이 필요하다.
+
+ai_action_confirmations — 사용자 실행 확인 [core]
+  PK id uuid NOT NULL
+  FK tool_action_id uuid NOT NULL -> ai_tool_actions.id
+  FK account_id uuid NOT NULL -> accounts.id
+     decision varchar(120) NOT NULL
+     parameter_hash varchar(120) NOT NULL
+     confirmed_at timestamp NOT NULL
+     expires_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 해당 도구의 동일 매개변수에 대한 유효 확인만 인정. 초안 수정 후 재확인이 필요하다.
+
+audit_events — 권한·중요 변경 감사 [core]
+  PK id uuid NOT NULL
+  FK actor_account_id uuid NULL -> accounts.id
+  FK store_id uuid NULL -> stores.id
+     action_code varchar(120) NOT NULL
+     target_type varchar(120) NOT NULL
+     target_reference varchar(120) NOT NULL
+     request_key varchar(120) NULL
+     before_after json NULL
+     occurred_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+  RULE 대상 식별은 감사용 문자열이며 FK가 아니다. 시스템 행위는 actor가 null일 수 있다.
+
+x_favorites — [검토] 관심 매장 [proposed]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+  FK store_id uuid NOT NULL -> stores.id
+     created_at timestamp NOT NULL
+  UNIQUE(account_id, store_id)
+
+x_reviews — [검토] 방문 리뷰 [proposed]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+  FK store_id uuid NOT NULL -> stores.id
+  FK visit_id uuid NULL -> visits.id
+     rating int NULL
+     body text NOT NULL
+     visibility_status varchar(120) NOT NULL
+     updated_at timestamp NULL
+     created_at timestamp NOT NULL
+  RULE 방문 인증·작성 가능 횟수·수정·노출 정책이 확정되지 않았다.
+
+x_review_revisions — [검토] 리뷰 수정 이력 [proposed]
+  PK id uuid NOT NULL
+  FK review_id uuid NOT NULL -> x_reviews.id
+  FK edited_by_account_id uuid NOT NULL -> accounts.id
+     rating int NULL
+     body_snapshot text NOT NULL
+     visibility_status varchar(120) NOT NULL
+     changed_at timestamp NOT NULL
+     created_at timestamp NOT NULL
+
+x_dietary_items — [검토] 알레르기·제외 재료 항목 [proposed]
+  PK id uuid NOT NULL
+     label varchar(120) NOT NULL
+     kind varchar(120) NOT NULL
+     code varchar(120) NULL
+     created_at timestamp NOT NULL
+
+x_user_dietary_preferences — [검토] 개인 제외 재료 설정 [proposed]
+  PK id uuid NOT NULL
+  FK account_id uuid NOT NULL -> accounts.id
+  FK dietary_item_id uuid NOT NULL -> x_dietary_items.id
+     share_with_store boolean NOT NULL
+     note text NULL
+     created_at timestamp NOT NULL
+  UNIQUE(account_id, dietary_item_id)
+  RULE 입력·추천 반영·매장 공유 정책은 미정. 메뉴의 안전성을 자동 확정하는 기능을 뜻하지 않는다.
