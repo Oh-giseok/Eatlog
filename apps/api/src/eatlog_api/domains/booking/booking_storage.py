@@ -1,0 +1,296 @@
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from psycopg import Connection, errors
+from psycopg.types.json import Jsonb
+
+from ... import auth
+from .customer_reservations import ReservationFloorPlan, ReservationRequest, TableSelection
+from .customer_waitlist import WaitlistRequest
+
+
+def load_registered_floor_plan(
+    conn: Connection, *, store_id: UUID, floor_plan_id: UUID,
+    starts_at: datetime, ends_at: datetime, party_size: int,
+) -> ReservationFloorPlan | None:
+    """Read a caller-selected public version and check persisted availability for a validated slot."""
+    plan = conn.execute(
+        """SELECT p.id, p.store_id, p.canvas_width, p.canvas_height
+           FROM floor_plan_versions p JOIN stores s ON s.id = p.store_id
+           WHERE p.id = %s AND p.store_id = %s AND s.status = 'active'""",
+        (floor_plan_id, store_id),
+    ).fetchone()
+    if plan is None:
+        return None
+    tables = conn.execute(
+        """
+        SELECT r.id AS table_id, r.label, r.max_capacity, p.x, p.y, p.width, p.height,
+               p.rotation, p.shape_code,
+               (%s BETWEEN r.min_capacity AND r.max_capacity)
+               AND NOT EXISTS (
+                   SELECT 1 FROM seat_allocations a JOIN seating_resources t ON t.id = a.resource_id
+                   WHERE a.store_id = r.store_id AND a.is_blocking
+                     AND a.starts_at < %s AND a.ends_at > %s
+                     AND (t.id = r.id OR t.parent_resource_id = r.id OR r.parent_resource_id = t.id)
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM seating_blocks b LEFT JOIN seating_resources t ON t.id = b.resource_id
+                   WHERE b.store_id = r.store_id AND b.starts_at < %s AND b.ends_at > %s
+                     AND (b.resource_id IS NULL OR t.id = r.id OR t.parent_resource_id = r.id
+                          OR r.parent_resource_id = t.id)
+               ) AS is_available
+        FROM floor_plan_placements p
+        JOIN seating_resources r ON (r.id, r.store_id) = (p.resource_id, p.store_id)
+        WHERE p.store_id = %s AND p.floor_plan_id = %s AND r.is_active AND r.resource_kind = 'table'
+        ORDER BY r.label, r.id
+        """,
+        (party_size, ends_at, starts_at, ends_at, starts_at, store_id, floor_plan_id),
+    ).fetchall()
+    return ReservationFloorPlan.model_validate({**plan, "tables": tables})
+
+
+@contextmanager
+def customer_booking_transaction(store_id: UUID) -> Iterator[Connection]:
+    """Use the migration's store lock before reading or updating booking rows."""
+    try:
+        with auth.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))", (store_id,))
+            yield conn
+    except errors.ExclusionViolation as exc:
+        raise HTTPException(409, detail="Table unavailable") from exc
+    except errors.UniqueViolation as exc:
+        if exc.diag.constraint_name != "waitlist_one_active_account_per_store_uq":
+            raise
+        raise HTTPException(409, detail="Active waitlist entry already exists") from exc
+
+
+def load_application_policy(conn: Connection, store_id: UUID, policy_id: UUID):
+    policy = conn.execute(
+        """SELECT p.reservation_enabled, p.waitlist_enabled, p.occupancy_minutes,
+                  t.requested_at
+           FROM operating_policies p JOIN stores s ON s.id = p.store_id
+           CROSS JOIN (SELECT statement_timestamp() AS requested_at) t
+           WHERE p.id = %s AND p.store_id = %s AND s.status = 'active'
+             AND p.effective_from <= t.requested_at
+             AND (p.effective_to IS NULL OR t.requested_at < p.effective_to)
+           FOR SHARE OF p, s""",
+        (policy_id, store_id),
+    ).fetchone()
+    if policy is None:
+        raise HTTPException(409, detail="Booking policy unavailable")
+    return policy
+
+
+def store_reservation_application(
+    *, account_id: UUID, request: ReservationRequest, policy_id: UUID, floor_plan_id: UUID,
+    confirmed_status: str, allocation_status: str, event_type: str,
+    validate_slot: Callable[[Connection, ReservationRequest, datetime], None],
+) -> UUID:
+    """Persist a confirmed reservation after the supplied slot validator accepts it under the store lock."""
+    with customer_booking_transaction(request.store_id) as conn:
+        policy = load_application_policy(conn, request.store_id, policy_id)
+        if not policy["reservation_enabled"] or policy["occupancy_minutes"] is None:
+            raise HTTPException(409, detail="Reservations unavailable")
+        ends_at = request.scheduled_start + timedelta(minutes=policy["occupancy_minutes"])
+        validate_slot(conn, request, ends_at)
+        plan = load_registered_floor_plan(
+            conn, store_id=request.store_id, floor_plan_id=floor_plan_id,
+            starts_at=request.scheduled_start, ends_at=ends_at, party_size=request.party_size,
+        )
+        if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
+            raise HTTPException(409, detail="Table unavailable")
+
+        reservation_id = uuid4()
+        conn.execute(
+            """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,
+                   scheduled_start,scheduled_end,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (reservation_id, request.store_id, account_id, policy_id, request.party_size,
+             request.scheduled_start, ends_at, confirmed_status),
+        )
+        conn.execute(
+            """INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,
+                   starts_at,ends_at,status) VALUES (gen_random_uuid(),%s,%s,%s,%s,%s,%s,%s)""",
+            (request.store_id, request.table_id, floor_plan_id, reservation_id,
+             request.scheduled_start, ends_at, allocation_status),
+        )
+        conn.execute(
+            """INSERT INTO reservation_events(id,reservation_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (gen_random_uuid(),%s,%s,%s,%s,%s)""",
+            (reservation_id, account_id, event_type, confirmed_status, policy["requested_at"]),
+        )
+    return reservation_id
+
+
+def store_waitlist_application(
+    *, account_id: UUID, request: WaitlistRequest, policy_id: UUID,
+    waiting_status: str, event_type: str,
+    eligible_service_date: Callable[[Connection, WaitlistRequest, datetime], date | None],
+) -> UUID:
+    """Persist an active entry only when the caller confirms eligibility and the operating day under the lock."""
+    with customer_booking_transaction(request.store_id) as conn:
+        policy = load_application_policy(conn, request.store_id, policy_id)
+        if not policy["waitlist_enabled"]:
+            raise HTTPException(409, detail="Waitlist unavailable")
+        requested_at = policy["requested_at"]
+        service_date = eligible_service_date(conn, request, requested_at)
+        if service_date is None:
+            raise HTTPException(409, detail="Waitlist entry is not eligible")
+
+        entry_id = uuid4()
+        conn.execute(
+            """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,
+                   queue_number,party_size,status,registered_at)
+               SELECT %s,%s,%s,%s,%s,coalesce(max(queue_number),0)+1,%s,%s,%s
+               FROM waitlist_entries WHERE store_id = %s AND service_date = %s""",
+            (entry_id, request.store_id, account_id, policy_id, service_date, request.party_size,
+             waiting_status, requested_at, request.store_id, service_date),
+        )
+        conn.execute(
+            """INSERT INTO waitlist_events(id,waitlist_entry_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (gen_random_uuid(),%s,%s,%s,%s,%s)""",
+            (entry_id, account_id, event_type, waiting_status, requested_at),
+        )
+    return entry_id
+
+
+def lock_owned_reservation(conn: Connection, store_id: UUID, account_id: UUID, reservation_id: UUID):
+    return conn.execute(
+        """SELECT r.*, EXISTS (SELECT 1 FROM visits v WHERE (v.reservation_id, v.store_id) = (r.id, r.store_id)) AS admitted
+           FROM reservations r WHERE r.id = %s AND r.store_id = %s AND r.booked_by_account_id = %s
+           FOR UPDATE OF r""",
+        (reservation_id, store_id, account_id),
+    ).fetchone()
+
+
+def lock_owned_waitlist_entry(conn: Connection, store_id: UUID, account_id: UUID, entry_id: UUID):
+    return conn.execute(
+        """SELECT w.*, EXISTS (SELECT 1 FROM visits v WHERE (v.waitlist_entry_id, v.store_id) = (w.id, w.store_id)) AS admitted
+           FROM waitlist_entries w WHERE w.id = %s AND w.store_id = %s AND w.requested_by_account_id = %s
+           FOR UPDATE OF w""",
+        (entry_id, store_id, account_id),
+    ).fetchone()
+
+
+def store_reservation_change(
+    *, store_id: UUID, account_id: UUID, reservation_id: UUID, floor_plan_id: UUID,
+    selection: TableSelection, allowed_statuses: frozenset[str], released_status: str, event_type: str,
+    validate_slot: Callable[[Connection, TableSelection, datetime], None] | None = None,
+) -> None:
+    """Replace a blocking reservation allocation using a caller-validated plan and slot."""
+    with customer_booking_transaction(store_id) as conn:
+        reservation = lock_owned_reservation(conn, store_id, account_id, reservation_id)
+        if reservation is None:
+            raise HTTPException(404, detail="Reservation not found")
+        if (reservation["admitted"] or reservation["no_show_assessed_at"] is not None
+                or reservation["cancelled_at"] is not None or reservation["status"] not in allowed_statuses):
+            raise HTTPException(409, detail="Reservation cannot be changed")
+        allocations = conn.execute(
+            """SELECT id, resource_id, floor_plan_id, status FROM seat_allocations
+               WHERE reservation_id = %s AND store_id = %s AND is_blocking AND visit_id IS NULL FOR UPDATE""",
+            (reservation_id, store_id),
+        ).fetchall()
+        if len(allocations) != 1:
+            raise HTTPException(409, detail="Reservation allocation unavailable")
+        previous = allocations[0]
+        if (previous["resource_id"] == selection.table_id and previous["floor_plan_id"] == floor_plan_id
+                and reservation["scheduled_start"] == selection.scheduled_start
+                and reservation["party_size"] == selection.party_size):
+            return
+        ends_at = selection.scheduled_start + (reservation["scheduled_end"] - reservation["scheduled_start"])
+        if validate_slot is not None:
+            validate_slot(conn, selection, ends_at)
+        conn.execute(
+            "UPDATE seat_allocations SET status = %s, is_blocking = false, released_at = now() WHERE id = %s",
+            (released_status, previous["id"]),
+        )
+        plan = load_registered_floor_plan(
+            conn, store_id=store_id, floor_plan_id=floor_plan_id, starts_at=selection.scheduled_start,
+            ends_at=ends_at, party_size=selection.party_size,
+        )
+        if plan is None or not any(t.table_id == selection.table_id and t.is_available for t in plan.tables):
+            raise HTTPException(409, detail="Table unavailable")
+        conn.execute(
+            """INSERT INTO seat_allocations
+                   (id, store_id, resource_id, floor_plan_id, reservation_id, starts_at, ends_at, status)
+               VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, %s)""",
+            (store_id, selection.table_id, floor_plan_id, reservation_id,
+             selection.scheduled_start, ends_at, previous["status"]),
+        )
+        conn.execute(
+            """UPDATE reservations SET scheduled_start = %s, scheduled_end = %s, party_size = %s
+               WHERE id = %s AND store_id = %s""",
+            (selection.scheduled_start, ends_at, selection.party_size, reservation_id, store_id),
+        )
+        changed_fields = {
+            "from": {"table_id": str(previous["resource_id"]),
+                     "scheduled_start": reservation["scheduled_start"].isoformat(),
+                     "party_size": reservation["party_size"]},
+            "to": selection.model_dump(mode="json"),
+        }
+        conn.execute(
+            """INSERT INTO reservation_events
+                   (id, reservation_id, actor_account_id, event_type, from_status, to_status, changed_fields, occurred_at)
+               VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, now())""",
+            (reservation_id, account_id, event_type, reservation["status"], reservation["status"], Jsonb(changed_fields)),
+        )
+
+
+def store_reservation_cancellation(
+    *, store_id: UUID, account_id: UUID, reservation_id: UUID,
+    allowed_statuses: frozenset[str], cancelled_status: str,
+    released_status: str, event_type: str,
+) -> None:
+    """Save a cancellation and release its blocking allocations atomically."""
+    with customer_booking_transaction(store_id) as conn:
+        reservation = lock_owned_reservation(conn, store_id, account_id, reservation_id)
+        if reservation is None:
+            raise HTTPException(404, detail="Reservation not found")
+        if reservation["cancelled_at"] is not None and reservation["status"] == cancelled_status:
+            return
+        if (reservation["admitted"] or reservation["no_show_assessed_at"] is not None
+                or reservation["cancelled_at"] is not None or reservation["status"] not in allowed_statuses):
+            raise HTTPException(409, detail="Reservation cannot be cancelled")
+        conn.execute(
+            """UPDATE seat_allocations SET status = %s, is_blocking = false, released_at = now()
+               WHERE store_id = %s AND reservation_id = %s AND is_blocking AND visit_id IS NULL""",
+            (released_status, store_id, reservation_id),
+        )
+        conn.execute(
+            """WITH cancelled AS (
+                   UPDATE reservations SET status = %s, cancelled_at = now()
+                   WHERE id = %s AND store_id = %s RETURNING cancelled_at
+               )
+               INSERT INTO reservation_events
+                   (id, reservation_id, actor_account_id, event_type, from_status, to_status, occurred_at)
+               SELECT gen_random_uuid(), %s, %s, %s, %s, %s, cancelled_at FROM cancelled""",
+            (cancelled_status, reservation_id, store_id, reservation_id,
+             account_id, event_type, reservation["status"], cancelled_status),
+        )
+
+
+def store_waitlist_cancellation(
+    *, store_id: UUID, account_id: UUID, entry_id: UUID,
+    allowed_statuses: frozenset[str], cancelled_status: str, event_type: str,
+) -> None:
+    """Apply a cancellation using caller-supplied shared status and event codes."""
+    with customer_booking_transaction(store_id) as conn:
+        entry = lock_owned_waitlist_entry(conn, store_id, account_id, entry_id)
+        if entry is None:
+            raise HTTPException(404, detail="Waitlist entry not found")
+        if entry["cancelled_at"] is not None and entry["status"] == cancelled_status:
+            return
+        if (entry["admitted"] or entry["admitted_at"] is not None
+                or entry["cancelled_at"] is not None or entry["status"] not in allowed_statuses):
+            raise HTTPException(409, detail="Waitlist entry cannot be cancelled")
+        conn.execute(
+            """WITH cancelled AS (
+                   UPDATE waitlist_entries SET status = %s, cancelled_at = now(), is_active = false
+                   WHERE id = %s AND store_id = %s RETURNING cancelled_at
+               )
+               INSERT INTO waitlist_events
+                   (id, waitlist_entry_id, actor_account_id, event_type, from_status, to_status, occurred_at)
+               SELECT gen_random_uuid(), %s, %s, %s, %s, %s, cancelled_at FROM cancelled""",
+            (cancelled_status, entry_id, store_id, entry_id, account_id, event_type, entry["status"], cancelled_status),
+        )

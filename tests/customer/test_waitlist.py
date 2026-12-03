@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from eatlog_api.domains.booking.customer_waitlist import (
     WaitlistStatus,
@@ -14,12 +15,20 @@ from eatlog_api.domains.booking.customer_waitlist import (
 
 
 class WaitlistEligibilityTests(unittest.TestCase):
+    def test_rejects_a_minimum_larger_than_maximum_capacity(self):
+        with self.assertRaises(ValidationError):
+            WaitlistTable(
+                capacity=2, min_capacity=3, occupied=False,
+                reserved=False, assigned_to_called_party=False,
+            )
+
     def test_only_a_free_fitting_table_prevents_waitlist_entry(self):
         free = WaitlistTable(capacity=4, occupied=False, reserved=False, assigned_to_called_party=False)
         small = free.model_copy(update={"capacity": 2})
         self.assertFalse(can_join_waitlist([free, small], 4))
         self.assertFalse(can_join_waitlist([], 4))
         self.assertTrue(can_join_waitlist([small], 4))
+        self.assertTrue(can_join_waitlist([free.model_copy(update={"min_capacity": 3})], 2))
         for excluded in ("occupied", "reserved", "assigned_to_called_party"):
             with self.subTest(excluded=excluded):
                 self.assertTrue(can_join_waitlist([small, free.model_copy(update={excluded: True})], 4))

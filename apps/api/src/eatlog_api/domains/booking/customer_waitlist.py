@@ -1,9 +1,9 @@
 from collections.abc import Callable, Sequence
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, NonNegativeInt, PositiveInt
+from pydantic import BaseModel, NonNegativeInt, PositiveInt, model_validator
 
 
 class WaitlistTable(BaseModel):
@@ -11,12 +11,19 @@ class WaitlistTable(BaseModel):
     occupied: bool
     reserved: bool
     assigned_to_called_party: bool
+    min_capacity: PositiveInt = 1
+
+    @model_validator(mode="after")
+    def validate_capacity_range(self) -> Self:
+        if self.min_capacity > self.capacity:
+            raise ValueError("Minimum capacity cannot exceed maximum capacity")
+        return self
 
 
 def can_join_waitlist(tables: Sequence[WaitlistTable], party_size: int) -> bool:
     """Evaluate a complete snapshot of registered tables against the C07 rule."""
     return party_size > 0 and bool(tables) and not any(
-        table.capacity >= party_size
+        table.min_capacity <= party_size <= table.capacity
         and not (table.occupied or table.reserved or table.assigned_to_called_party)
         for table in tables
     )
