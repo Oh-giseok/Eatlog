@@ -331,6 +331,30 @@ class BookingStorageTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE store_id = %s",
                                            (self.store,)).fetchone()["n"], 1)
 
+    def test_grace_longer_than_occupancy_keeps_seat_blocked_until_grace_deadline(self):
+        table = self.add_table("A", 1, 4)
+        self.conn.execute("UPDATE operating_policies SET no_show_grace_minutes=90 WHERE id=%s", (self.policy,))
+        request = ReservationRequest(store_id=self.store, table_id=table, scheduled_start=self.start, party_size=2)
+        reservation = store_reservation_application(
+            account_id=self.owner, request=request, policy_id=self.policy, floor_plan_id=self.plan,
+            confirmed_status="confirmed", allocation_status="allocated", event_type="reservation_created",
+            validate_slot=lambda *_: None,
+        )
+        row = self.conn.execute(
+            "SELECT r.scheduled_end,a.ends_at FROM reservations r JOIN seat_allocations a ON a.reservation_id=r.id WHERE r.id=%s",
+            (reservation,),
+        ).fetchone()
+        self.assertEqual(row["scheduled_end"], self.end)
+        self.assertEqual(row["ends_at"], self.start + timedelta(minutes=90))
+        later = request.model_copy(update={"scheduled_start": self.start + timedelta(minutes=70)})
+        with self.assertRaises(HTTPException) as conflict:
+            store_reservation_application(
+                account_id=self.other, request=later, policy_id=self.policy, floor_plan_id=self.plan,
+                confirmed_status="confirmed", allocation_status="allocated", event_type="reservation_created",
+                validate_slot=lambda *_: None,
+            )
+        self.assertEqual(conflict.exception.status_code, 409)
+
     def test_waitlist_application_saves_supplied_codes_and_serializes_queue_number(self):
         request = WaitlistRequest(store_id=self.store, party_size=2)
 

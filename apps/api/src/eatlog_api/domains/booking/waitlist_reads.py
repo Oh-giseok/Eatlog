@@ -9,7 +9,7 @@ from .reservation_reads import require_customer_account_id
 
 
 WAITLIST_FOR_ACCOUNT = """
-            SELECT w.id, w.store_id, w.status,
+            SELECT w.id, w.store_id, w.origin_reservation_id, w.status,
                    CASE WHEN w.is_active AND w.called_at IS NULL
                                   AND w.admitted_at IS NULL AND w.cancelled_at IS NULL
                         THEN 1 + queue.ahead END AS position,

@@ -1,0 +1,347 @@
+"""M05 store call, expiry and recovery for an existing waitlist entry."""
+
+from datetime import date, datetime, timedelta
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from psycopg import errors
+
+from eatlog_api import auth
+from eatlog_api.domains.booking import booking_schedule, booking_storage
+from eatlog_api.domains.store_crm_rules import (
+    SeatCandidate, TransitionOutcome, WaitingCandidate, WaitlistStatus,
+    choose_waiting_candidate, waitlist_transition,
+)
+from eatlog_api.domains.store_reservation_writes import admission_window_open, conflict, transaction
+
+
+router = APIRouter(prefix="/stores/{store_id}/waitlist", tags=["store-waitlist"])
+
+
+class CallRequest(BaseModel):
+    table_id: UUID
+
+
+class CallState(BaseModel):
+    entry_id: UUID
+    store_id: UUID
+    status: str
+    called_at: datetime | None
+    call_expires_at: datetime | None
+    table_id: UUID | None
+
+
+class RecoveryItem(BaseModel):
+    entry_id: UUID
+    requested_by_account_id: UUID
+    display_name: str | None
+    service_date: date
+    queue_number: int
+    party_size: int
+    called_at: datetime
+
+
+class WaitlistAdmission(BaseModel):
+    entry_id: UUID
+    store_id: UUID
+    status: str
+    visit_id: UUID
+    table_id: UUID
+
+
+def lock_entry(conn, store_id: UUID, entry_id: UUID):
+    row = conn.execute(
+        """SELECT w.*, p.waitlist_call_grace_minutes, p.occupancy_minutes
+           FROM waitlist_entries w JOIN operating_policies p
+             ON (p.id, p.store_id) = (w.policy_id, w.store_id)
+           WHERE w.id=%s AND w.store_id=%s FOR UPDATE OF w""",
+        (entry_id, store_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, detail={"code": "WAITLIST_ENTRY_NOT_FOUND"})
+    return row
+
+
+def blocking_allocation(conn, store_id: UUID, entry_id: UUID):
+    return conn.execute(
+        """SELECT id,resource_id,starts_at,ends_at,visit_id FROM seat_allocations
+           WHERE store_id=%s AND waitlist_entry_id=%s AND is_blocking FOR UPDATE""",
+        (store_id, entry_id),
+    ).fetchone()
+
+
+def state(row, table_id: UUID | None = None) -> CallState:
+    grace = row["waitlist_call_grace_minutes"]
+    return CallState(
+        entry_id=row["id"], store_id=row["store_id"], status=row["status"],
+        called_at=row["called_at"],
+        call_expires_at=(row["called_at"] + timedelta(minutes=grace)
+                         if row["status"] == WaitlistStatus.CALLED.value and row["called_at"] and grace is not None else None),
+        table_id=table_id,
+    )
+
+
+def require_call_policy(row) -> tuple[int, int]:
+    grace, occupancy = row["waitlist_call_grace_minutes"], row["occupancy_minutes"]
+    if grace is None or occupancy is None or grace <= 0 or occupancy <= 0:
+        raise conflict("WAITLIST_CALL_POLICY_INCOMPLETE")
+    return grace, occupancy
+
+
+def require_waiting_turn(conn, row, table_id: UUID, min_capacity: int, max_capacity: int) -> None:
+    queue = conn.execute(
+        """SELECT id,registered_at,party_size,queue_number FROM waitlist_entries
+           WHERE store_id=%s AND service_date=%s AND status='waiting' AND is_active
+           ORDER BY registered_at,queue_number,id""",
+        (row["store_id"], row["service_date"]),
+    ).fetchall()
+    seat = SeatCandidate(str(table_id), min_capacity, max_capacity, True)
+    chosen = choose_waiting_candidate(seat, (
+        WaitingCandidate(str(item["id"]), item["registered_at"], item["party_size"], True, item["queue_number"])
+        for item in queue
+    ))
+    if chosen is None or chosen.entry_id != str(row["id"]):
+        raise conflict("WAITLIST_TURN_NOT_READY")
+
+
+@router.get("/recovery", response_model=list[RecoveryItem])
+def list_recovery(
+    store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+) -> list[RecoveryItem]:
+    with transaction(store_id, account["id"]) as (conn, _):
+        rows = conn.execute(
+            """SELECT w.id AS entry_id,w.requested_by_account_id,a.display_name,
+                      w.service_date,w.queue_number,w.party_size,w.called_at
+               FROM waitlist_entries w JOIN accounts a ON a.id=w.requested_by_account_id
+               WHERE w.store_id=%s AND w.status='call_expired'
+               ORDER BY w.called_at DESC,w.id LIMIT 100""",
+            (store_id,),
+        ).fetchall()
+        return [RecoveryItem.model_validate(item) for item in rows]
+
+
+@router.post("/{entry_id}/call", response_model=CallState)
+def call_waitlist_entry(
+    store_id: UUID, entry_id: UUID, request: CallRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> CallState:
+    try:
+        with transaction(store_id, account["id"]) as (conn, now):
+            row = lock_entry(conn, store_id, entry_id)
+            if row["status"] == WaitlistStatus.CALLED.value:
+                grace, _ = require_call_policy(row)
+                if row["called_at"] is None or now >= row["called_at"] + timedelta(minutes=grace):
+                    raise conflict("WAITLIST_CALL_EXPIRED_PENDING")
+                allocation = blocking_allocation(conn, store_id, entry_id)
+                if allocation and allocation["resource_id"] == request.table_id:
+                    return state(row, request.table_id)
+                raise conflict("WAITLIST_ALREADY_CALLED")
+            first_call = row["status"] == WaitlistStatus.WAITING.value and row["is_active"]
+            recalled = row["status"] == WaitlistStatus.CALL_EXPIRED.value and not row["is_active"]
+            if not first_call and not recalled:
+                raise conflict("WAITLIST_STATE_CONFLICT")
+            if recalled and row["requested_by_account_id"] is None:
+                raise conflict("WAITLIST_RECOVERY_APP_ONLY")
+            if recalled and conn.execute(
+                """SELECT 1 FROM waitlist_entries WHERE store_id=%s AND requested_by_account_id=%s
+                   AND is_active AND id<>%s LIMIT 1""",
+                (store_id, row["requested_by_account_id"], entry_id),
+            ).fetchone():
+                raise conflict("WAITLIST_NEWER_ACTIVE_ENTRY")
+            grace, occupancy = require_call_policy(row)
+            end = now + timedelta(minutes=max(grace, occupancy))
+            if not admission_window_open(conn, store_id, now, end):
+                raise conflict("STORE_NOT_OPEN_FOR_CALL")
+            plan_id = booking_schedule.published_plan_id(conn, store_id, now)
+            plan = booking_storage.load_registered_floor_plan(
+                conn, store_id=store_id, floor_plan_id=plan_id,
+                starts_at=now, ends_at=end, party_size=row["party_size"],
+            )
+            candidate = next((table for table in plan.tables if table.table_id == request.table_id), None) if plan else None
+            if candidate is None or not candidate.is_available:
+                raise conflict("TABLE_UNAVAILABLE")
+            if first_call:
+                resource = conn.execute(
+                    "SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s",
+                    (request.table_id, store_id),
+                ).fetchone()
+                require_waiting_turn(conn, row, request.table_id, resource["min_capacity"], candidate.max_capacity)
+                decision = waitlist_transition(
+                    WaitlistStatus.WAITING, WaitlistStatus.CALLED,
+                    seat_available=True, next_in_queue=True,
+                )
+            else:
+                decision = waitlist_transition(
+                    WaitlistStatus.CALL_EXPIRED, WaitlistStatus.CALLED,
+                    seat_available=True, newer_waitlist_exists=False,
+                )
+            if decision.outcome is not TransitionOutcome.ALLOWED or not decision.reset_call_time:
+                raise conflict("WAITLIST_STATE_CONFLICT")
+            conn.execute(
+                """INSERT INTO seat_allocations
+                   (id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')""",
+                (uuid4(), store_id, request.table_id, plan_id, entry_id, now, end),
+            )
+            conn.execute(
+                """UPDATE waitlist_entries SET status='called',is_active=true,called_at=%s
+                   WHERE id=%s AND store_id=%s""",
+                (now, entry_id, store_id),
+            )
+            conn.execute(
+                """INSERT INTO waitlist_events
+                   (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at)
+                   VALUES (%s,%s,%s,%s,%s,'called',%s)""",
+                (uuid4(), entry_id, account["id"],
+                 "waitlist_recalled" if recalled else "waitlist_called", row["status"], now),
+            )
+            return state({**row, "status": "called", "called_at": now}, request.table_id)
+    except errors.UniqueViolation as exc:
+        if exc.diag.constraint_name in {
+            "waitlist_one_active_account_per_store_uq", "seat_allocations_one_blocking_waitlist_entry_uq",
+        }:
+            raise conflict("WAITLIST_ACTIVE_CONFLICT") from exc
+        raise
+
+
+@router.post("/{entry_id}/call-expire", response_model=CallState)
+def expire_waitlist_call(
+    store_id: UUID, entry_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> CallState:
+    with transaction(store_id, account["id"]) as (conn, now):
+        row = lock_entry(conn, store_id, entry_id)
+        if row["status"] == WaitlistStatus.CALL_EXPIRED.value:
+            return state(row)
+        if row["status"] != WaitlistStatus.CALLED.value or row["called_at"] is None:
+            raise conflict("WAITLIST_STATE_CONFLICT")
+        grace, _ = require_call_policy(row)
+        decision = waitlist_transition(
+            WaitlistStatus.CALLED, WaitlistStatus.CALL_EXPIRED,
+            grace_elapsed=now >= row["called_at"] + timedelta(minutes=grace),
+        )
+        if decision.outcome is not TransitionOutcome.ALLOWED or not decision.release_seat:
+            raise conflict("WAITLIST_CALL_GRACE_NOT_ELAPSED")
+        allocation = blocking_allocation(conn, store_id, entry_id)
+        if allocation is None:
+            raise conflict("WAITLIST_ALLOCATION_MISSING")
+        conn.execute(
+            """UPDATE seat_allocations SET status='released',is_blocking=false,released_at=%s
+               WHERE id=%s""", (now, allocation["id"]),
+        )
+        conn.execute(
+            """UPDATE waitlist_entries SET status='call_expired',is_active=false
+               WHERE id=%s AND store_id=%s""", (entry_id, store_id),
+        )
+        conn.execute(
+            """INSERT INTO waitlist_events
+               (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at)
+               VALUES (%s,%s,%s,'waitlist_call_expired','called','call_expired',%s)""",
+            (uuid4(), entry_id, account["id"], now),
+        )
+        return state({**row, "status": "call_expired"})
+
+
+@router.post("/{entry_id}/admit", response_model=WaitlistAdmission)
+def admit_waitlist_entry(
+    store_id: UUID, entry_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> WaitlistAdmission:
+    """Confirm a called party's actual arrival using its existing held table."""
+    with transaction(store_id, account["id"]) as (conn, now):
+        row = lock_entry(conn, store_id, entry_id)
+        if row["status"] == WaitlistStatus.ADMITTED.value:
+            visit = conn.execute(
+                "SELECT id FROM visits WHERE store_id=%s AND waitlist_entry_id=%s",
+                (store_id, entry_id),
+            ).fetchone()
+            allocation = conn.execute(
+                """SELECT resource_id FROM seat_allocations
+                   WHERE store_id=%s AND waitlist_entry_id=%s AND visit_id=%s""",
+                (store_id, entry_id, visit["id"] if visit else None),
+            ).fetchone()
+            if visit is None or allocation is None:
+                raise conflict("WAITLIST_ADMISSION_INCOMPLETE")
+            return WaitlistAdmission(
+                entry_id=entry_id, store_id=store_id, status="admitted",
+                visit_id=visit["id"], table_id=allocation["resource_id"],
+            )
+        if row["status"] != WaitlistStatus.CALLED.value or not row["is_active"] or row["called_at"] is None:
+            raise conflict("WAITLIST_NOT_CALLED")
+        grace, _ = require_call_policy(row)
+        if now >= row["called_at"] + timedelta(minutes=grace):
+            raise conflict("WAITLIST_CALL_EXPIRED_PENDING")
+        allocation = blocking_allocation(conn, store_id, entry_id)
+        if allocation is None or allocation["visit_id"] is not None:
+            raise conflict("WAITLIST_ALLOCATION_MISSING")
+        if not allocation["starts_at"] <= now < allocation["ends_at"]:
+            raise conflict("WAITLIST_ALLOCATION_WINDOW_CLOSED")
+        decision = waitlist_transition(
+            WaitlistStatus.CALLED, WaitlistStatus.ADMITTED, admission_confirmed=True,
+        )
+        if decision.outcome is not TransitionOutcome.ALLOWED or not decision.create_visit:
+            raise conflict("WAITLIST_STATE_CONFLICT")
+
+        # A service account is not itself a store customer. Attribute the visit
+        # only to an already confirmed store customer for this store/account.
+        customer_id = row["store_customer_id"]
+        if customer_id is not None:
+            customer = conn.execute(
+                """SELECT id,current_account_id FROM store_customers
+                   WHERE id=%s AND store_id=%s AND status='active' FOR SHARE""",
+                (customer_id, store_id),
+            ).fetchone()
+            if customer is None or (row["requested_by_account_id"] is not None
+                                    and customer["current_account_id"] not in (None, row["requested_by_account_id"])):
+                raise conflict("WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
+        elif row["requested_by_account_id"] is not None:
+            customer = conn.execute(
+                """SELECT id FROM store_customers WHERE store_id=%s AND current_account_id=%s
+                   AND status='active' FOR SHARE""",
+                (store_id, row["requested_by_account_id"]),
+            ).fetchone()
+            customer_id = customer["id"] if customer else None
+
+        visit_id = uuid4()
+        conn.execute(
+            """INSERT INTO visits
+               (id,store_id,waitlist_entry_id,party_size,entry_channel,arrived_at,status)
+               VALUES (%s,%s,%s,%s,'waitlist',%s,'arrived')""",
+            (visit_id, store_id, entry_id, row["party_size"], now),
+        )
+        conn.execute(
+            """UPDATE seat_allocations SET visit_id=%s,occupied_at=%s,
+                      ends_at='infinity',status='occupied'
+               WHERE id=%s AND store_id=%s""",
+            (visit_id, now, allocation["id"], store_id),
+        )
+        if customer_id is not None:
+            conn.execute(
+                """INSERT INTO visit_customers
+                   (id,store_id,visit_id,store_customer_id,party_role,confirmed_by_account_id,confirmed_at)
+                   VALUES (%s,%s,%s,%s,'primary',%s,%s)""",
+                (uuid4(), store_id, visit_id, customer_id, account["id"], now),
+            )
+        conn.execute(
+            """UPDATE waitlist_entries SET status='admitted',is_active=false,admitted_at=%s
+               WHERE id=%s AND store_id=%s""",
+            (now, entry_id, store_id),
+        )
+        conn.execute(
+            """INSERT INTO waitlist_events
+               (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at)
+               VALUES (%s,%s,%s,'waitlist_admitted','called','admitted',%s)""",
+            (uuid4(), entry_id, account["id"], now),
+        )
+        conn.execute(
+            """INSERT INTO visit_events
+               (id,visit_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (%s,%s,%s,'waitlist_arrived','arrived',%s)""",
+            (uuid4(), visit_id, account["id"], now),
+        )
+        return WaitlistAdmission(
+            entry_id=entry_id, store_id=store_id, status="admitted",
+            visit_id=visit_id, table_id=allocation["resource_id"],
+        )
