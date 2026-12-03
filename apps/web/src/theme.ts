@@ -1,6 +1,6 @@
 import { createTheme } from '@mui/material/styles';
 
-const fontFamily = 'Arial, "Noto Sans KR", sans-serif';
+const fontFamily = '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
 
 // Customer and CRM screens share brand color but use different surface styles.
 export const customerTheme = createTheme({
@@ -12,6 +12,7 @@ export const customerTheme = createTheme({
   typography: { fontFamily },
   shape: { borderRadius: 8 },
   components: {
+    MuiButtonBase: { defaultProps: { disableRipple: true } },
     MuiCard: { styleOverrides: { root: { boxShadow: 'none', border: '1px solid #e5ebe7' } } },
     MuiPaper: { styleOverrides: { root: { boxShadow: 'none' } } },
     MuiButton: { defaultProps: { disableElevation: true } },
@@ -27,6 +28,7 @@ export const crmTheme = createTheme({
   typography: { fontFamily },
   shape: { borderRadius: 12 },
   components: {
+    MuiButtonBase: { defaultProps: { disableRipple: true } },
     MuiCard: { styleOverrides: { root: { border: '1px solid #e8eeea' } } },
   },
 });
