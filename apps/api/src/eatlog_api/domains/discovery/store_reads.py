@@ -1,0 +1,104 @@
+from uuid import UUID
+
+from fastapi import APIRouter
+
+from ... import auth
+from .store_detail import HoursException, StoreDetail, create_store_detail_router
+from .store_discovery import DiscoverStores, StoreDiscoveryQuery, create_store_discovery_router
+from .store_search import StoreSearch, StoreSearchResult, create_store_search_router
+
+
+def search_stores(keyword: str) -> list[StoreSearchResult]:
+    """Search published catalog entries by literal store or menu name."""
+    with auth.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.address
+            FROM stores AS s
+            WHERE s.status = 'active'
+              AND (
+                  strpos(lower(s.name), lower(%s)) > 0
+                  OR EXISTS (
+                      SELECT 1 FROM menu_items AS m
+                      WHERE m.store_id = s.id AND m.is_active
+                        AND strpos(lower(m.name), lower(%s)) > 0
+                  )
+              )
+            ORDER BY s.name, s.id
+            """,
+            (keyword, keyword),
+        ).fetchall()
+    return [StoreSearchResult.model_validate(row) for row in rows]
+
+
+def get_store_search() -> StoreSearch:
+    return search_stores
+
+
+def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
+    with auth.connection() as conn:
+        if location.region is not None:
+            rows = conn.execute(
+                """SELECT id, name, address FROM stores
+                   WHERE status = 'active' AND strpos(address, %s) > 0
+                   ORDER BY name, id""",
+                (location.region,),
+            ).fetchall()
+        else:
+            # The cosine of angular distance orders points from nearest to farthest.
+            rows = conn.execute(
+                """WITH nearby AS (
+                       SELECT id, name, address, sin(radians(%s)) * sin(radians(latitude))
+                         + cos(radians(%s)) * cos(radians(latitude))
+                           * cos(radians(longitude - %s)) AS closeness
+                       FROM stores WHERE status = 'active' AND latitude IS NOT NULL AND longitude IS NOT NULL
+                   )
+                   SELECT id, name, address FROM nearby
+                   WHERE closeness >= cos(5.0 / 6371.0088)
+                   ORDER BY closeness DESC, id""",
+                (location.latitude, location.latitude, location.longitude),
+            ).fetchall()
+    return [StoreSearchResult.model_validate(row) for row in rows]
+
+
+def get_discover_stores() -> DiscoverStores:
+    return discover_stores
+
+
+def load_store_detail(store_id: UUID) -> StoreDetail | None:
+    with auth.connection() as conn:
+        store = conn.execute(
+            """SELECT id, name, introduction, address, latitude, longitude, timezone
+               FROM stores WHERE id = %s AND status = 'active'""", (store_id,),
+        ).fetchone()
+        if store is None:
+            return None
+        menu = conn.execute(
+            """SELECT id, name, description, current_price AS price, currency
+               FROM menu_items WHERE store_id = %s AND is_active ORDER BY name, id""", (store_id,),
+        ).fetchall()
+        hours = conn.execute(
+            """SELECT weekday, period_kind AS kind, starts_at, ends_at, crosses_midnight
+               FROM operating_hours WHERE store_id = %s ORDER BY weekday, starts_at, id""", (store_id,),
+        ).fetchall()
+        exceptions = conn.execute(
+            """SELECT service_date, is_closed, starts_at, ends_at FROM operating_exceptions
+               WHERE store_id = %s ORDER BY service_date, starts_at, id""", (store_id,),
+        ).fetchall()
+    return StoreDetail.model_validate({
+        **store, "menu": menu, "weekly_hours": hours, "image_urls": [],
+        "hours_exceptions": [HoursException.model_validate({
+            "service_date": row["service_date"],
+            "is_closed": row["is_closed"],
+            "periods": [{
+                "kind": "override", "starts_at": row["starts_at"], "ends_at": row["ends_at"],
+                "crosses_midnight": row["ends_at"] < row["starts_at"],
+            }] if row["starts_at"] is not None else [],
+        }) for row in exceptions],
+    })
+
+
+router = APIRouter()
+router.include_router(create_store_search_router(get_store_search))
+router.include_router(create_store_discovery_router(get_discover_stores))
+router.include_router(create_store_detail_router(load_store_detail))

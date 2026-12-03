@@ -1,0 +1,424 @@
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
+from uuid import uuid4
+
+import psycopg
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from psycopg import sql
+from psycopg.rows import dict_row
+
+from eatlog_api import auth
+from eatlog_api.domains.booking.booking_schedule import eligible_waitlist_day
+from eatlog_api.domains.booking.booking_storage import (
+    customer_booking_transaction,
+    load_registered_floor_plan,
+    store_reservation_application,
+    store_reservation_cancellation,
+    store_reservation_change,
+    store_waitlist_cancellation,
+    store_waitlist_application,
+)
+from eatlog_api.domains.booking.customer_reservations import ReservationRequest, TableSelection
+from eatlog_api.domains.booking.customer_waitlist import WaitlistRequest
+from eatlog_api.domains.booking.booking_writes import (
+    BookingWriteContract,
+    ReservationTarget,
+    get_booking_write_contract,
+)
+from eatlog_api.main import app
+
+
+def admin_cleanup(dsn, schema):
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+class BookingStorageTests(unittest.TestCase):
+    def setUp(self):
+        dsn = os.environ.get("EATLOG_TEST_DATABASE_URL")
+        if not dsn:
+            self.skipTest("EATLOG_TEST_DATABASE_URL is not set")
+        self.dsn = dsn
+        self.conn = psycopg.connect(dsn, row_factory=dict_row)
+        self.addCleanup(self.conn.close)
+        self.addCleanup(self.conn.rollback)
+        self.enterContext(patch.object(auth, "connection", side_effect=lambda: nullcontext(self.conn)))
+        self.store, self.owner, self.other, self.policy, self.plan = (uuid4() for _ in range(5))
+        self.start = datetime(2026, 12, 4, 9, tzinfo=UTC)
+        self.end = self.start + timedelta(hours=1)
+        self.conn.execute(
+            "INSERT INTO stores(id,name,address,timezone,status) VALUES (%s,'Test','Test','Asia/Seoul','active')",
+            (self.store,),
+        )
+        for account_id in (self.owner, self.other):
+            self.conn.execute(
+                "INSERT INTO accounts(id,display_name,status,preferred_mode) VALUES (%s,'Test','active','customer')",
+                (account_id,),
+            )
+        self.conn.execute(
+            """INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,
+                   confirmation_mode,booking_unit,effective_from,occupancy_minutes)
+               VALUES (%s,%s,1,true,true,'test-mode','table',now(),60)""", (self.policy, self.store),
+        )
+        self.conn.execute(
+            """INSERT INTO floor_plan_versions(id,store_id,version,status,canvas_width,canvas_height)
+               VALUES (%s,%s,1,'test-selected',100,100)""", (self.plan, self.store),
+        )
+
+    def add_table(self, label, min_capacity, max_capacity):
+        table = uuid4()
+        self.conn.execute(
+            """INSERT INTO seating_resources(id,store_id,resource_kind,label,min_capacity,max_capacity)
+               VALUES (%s,%s,'table',%s,%s,%s)""", (table, self.store, label, min_capacity, max_capacity),
+        )
+        self.conn.execute(
+            """INSERT INTO floor_plan_placements(id,store_id,floor_plan_id,resource_id,x,y,width,height,rotation,shape_code)
+               VALUES (%s,%s,%s,%s,0,0,10,10,0,'test-shape')""", (uuid4(), self.store, self.plan, table),
+        )
+        return table
+
+    def add_reservation(self):
+        reservation = uuid4()
+        self.conn.execute(
+            """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,scheduled_start,
+                   scheduled_end,status) VALUES (%s,%s,%s,%s,2,%s,%s,'test-booked')""",
+            (reservation, self.store, self.owner, self.policy, self.start, self.end),
+        )
+        return reservation
+
+    def add_allocation(self, conn, reservation, table):
+        conn.execute(
+            """INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'test-blocking')""",
+            (uuid4(), self.store, table, self.plan, reservation, self.start, self.end),
+        )
+
+    def test_production_schedule_uses_published_plan_and_overnight_service_date(self):
+        table = self.add_table("A", 1, 4)
+        self.conn.execute("UPDATE floor_plan_versions SET status='published', effective_from=%s WHERE id=%s",
+                          (self.start - timedelta(days=1), self.plan))
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=30 WHERE id=%s", (self.policy,))
+        for kind, opens, closes, overnight in (("open", "18:00", "02:00", True),
+                                               ("break", "20:00", "21:00", False)):
+            self.conn.execute(
+                """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                   VALUES (%s,%s,4,%s,%s,%s,%s)""", (uuid4(), self.store, kind, opens, closes, overnight),
+            )
+        at = self.start + timedelta(hours=7)  # 01:00 Saturday in the store's timezone.
+        request = WaitlistRequest(store_id=self.store, party_size=5)
+        self.assertEqual(eligible_waitlist_day(self.conn, request, at), self.start.date())
+        self.assertIsNone(eligible_waitlist_day(self.conn, request.model_copy(update={"party_size": 2}), at))
+        token = uuid4().hex
+        self.conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+                          (auth.digest(token), self.owner))
+        client = self.enterContext(TestClient(app))
+        client.cookies.set(auth.COOKIE, token)
+        reservation_url = "/customer/me/reservations"
+        floor_plan_url = f"/customer/stores/{self.store}/reservation-floor-plan"
+        params = {"scheduled_start": at.isoformat(), "party_size": 2}
+        floor_plan = client.get(floor_plan_url, params=params)
+        self.assertEqual(floor_plan.status_code, 200, floor_plan.text)
+        self.assertEqual(floor_plan.json()["id"], str(self.plan))
+        self.assertTrue(floor_plan.json()["tables"][0]["is_available"])
+
+        payload = {"store_id": str(self.store), "table_id": str(table), **params}
+        for bad_time in (self.start + timedelta(hours=1, minutes=30), at + timedelta(minutes=10),
+                         at + timedelta(minutes=30)):
+            self.assertEqual(client.post(reservation_url, json={**payload, "scheduled_start": bad_time.isoformat()}).status_code, 409)
+        result = client.post(reservation_url, json=payload)
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual(result.json()["status"], "confirmed")
+        event = self.conn.execute("SELECT event_type FROM reservation_events WHERE reservation_id=%s",
+                                  (result.json()["id"],)).fetchone()
+        self.assertEqual(event["event_type"], "reservation_created")
+        self.conn.execute(
+            "INSERT INTO operating_exceptions(id,store_id,service_date,is_closed) VALUES (%s,%s,%s,true)",
+            (uuid4(), self.store, self.start.date()),
+        )
+        self.assertIsNone(eligible_waitlist_day(self.conn, request, at))
+
+    def test_http_writes_require_contract_and_apply_confirmed_transitions(self):
+        first, second = self.add_table("A", 1, 4), self.add_table("B", 1, 4)
+        token = uuid4().hex
+        self.conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+                          (auth.digest(token), self.owner))
+        client = self.enterContext(TestClient(app))
+        client.cookies.set(auth.COOKIE, token)
+        reservations = "/customer/me/reservations"
+        waiting = "/customer/me/waitlist"
+        payload = {"store_id": str(self.store), "table_id": str(first),
+                   "scheduled_start": self.start.isoformat(), "party_size": 2}
+        with patch.dict(app.dependency_overrides, {get_booking_write_contract: BookingWriteContract}):
+            unavailable = client.post(reservations, json=payload)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertEqual(unavailable.json()["error"]["code"], "BOOKING_WRITE_CONTRACT_MISSING")
+        self.assertIn("reservation_created_event", unavailable.json()["error"]["message"])
+        self.assertIn("allocated_status", unavailable.json()["error"]["message"])
+        self.assertNotIn("waitlist_created_event", unavailable.json()["error"]["message"])
+        contract = BookingWriteContract(
+            reservation_created_event="test-create", reservation_changed_event="test-change",
+            reservation_cancelled_event="test-cancel-reservation", waitlist_created_event="test-join",
+            waitlist_cancelled_event="test-cancel-waitlist", allocated_status="test-held", released_status="test-released",
+            resolve_target=lambda request, original: ReservationTarget(self.policy, self.plan, lambda *_: None),
+            eligible_service_date=lambda *_: self.start.date(),
+        )
+        self.enterContext(patch.dict(app.dependency_overrides, {get_booking_write_contract: lambda: contract}))
+        created = client.post(reservations, json=payload)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "confirmed")
+        self.assertEqual(client.post(reservations, json=payload).status_code, 409)
+        reservation_url = f"{reservations}/{created.json()['id']}"
+        self.assertEqual(client.patch(reservation_url, json={**payload, "table_id": str(second)}).status_code, 200)
+        expired = self.conn.execute("UPDATE reservations SET status='grace_expired' WHERE id=%s RETURNING id",
+                                    (created.json()["id"],)).fetchone()
+        self.assertIsNotNone(expired)
+        self.assertEqual(client.patch(reservation_url, json=payload).status_code, 409)
+        self.assertEqual(client.post(reservation_url + "/cancel").json()["status"], "cancelled")
+        self.assertEqual(client.patch(reservation_url, json=payload).status_code, 409)
+
+        waitlist_payload = {"store_id": str(self.store), "party_size": 2}
+        joined = client.post(waiting, json=waitlist_payload)
+        self.assertEqual(joined.status_code, 201, joined.text)
+        self.assertEqual(joined.json()["status"], "waiting")
+        self.assertEqual(client.post(waiting, json=waitlist_payload).status_code, 409)
+        self.conn.execute("UPDATE waitlist_entries SET status='call_expired', is_active=false WHERE id=%s",
+                          (joined.json()["id"],))
+        newer = client.post(waiting, json=waitlist_payload)
+        self.assertEqual(newer.status_code, 201, newer.text)
+        cancel_only = BookingWriteContract(waitlist_cancelled_event="test-cancel-waitlist")
+        with patch.dict(app.dependency_overrides, {get_booking_write_contract: lambda: cancel_only}):
+            blocked = client.post(waiting, json=waitlist_payload)
+            self.assertEqual(blocked.status_code, 503)
+            self.assertIn("eligible_service_date", blocked.json()["error"]["message"])
+            cancelled = client.post(f"{waiting}/{newer.json()['id']}/cancel")
+            self.assertEqual(cancelled.status_code, 200, cancelled.text)
+            self.assertEqual(cancelled.json()["status"], "cancelled")
+
+    def test_concurrent_http_waitlist_requests_save_one_active_entry(self):
+        schema = "customer_write_test_" + uuid4().hex
+        identifier = sql.Identifier(schema)
+        with psycopg.connect(self.dsn, autocommit=True) as admin:
+            admin.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+            self.addCleanup(admin_cleanup, self.dsn, schema)
+        options = f"-c search_path={schema},public"
+
+        def connect():
+            return psycopg.connect(self.dsn, options=options, row_factory=dict_row)
+
+        store, account, policy, plan, table = (uuid4() for _ in range(5))
+        token = uuid4().hex
+        with connect() as conn:
+            migrations = Path(__file__).resolve().parents[2] / "database" / "migrations"
+            for migration in sorted(migrations.glob("[0-9]*.sql")):
+                conn.execute(migration.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO stores(id,name,address,timezone,status) VALUES (%s,'Test','Test','UTC','active')", (store,))
+            conn.execute("INSERT INTO accounts(id,display_name,status,preferred_mode) VALUES (%s,'Test','active','customer')", (account,))
+            conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+                         (auth.digest(token), account))
+            conn.execute(
+                """INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,
+                       confirmation_mode,booking_unit,effective_from,occupancy_minutes)
+                   VALUES (%s,%s,1,true,true,'test-mode','table',now(),60)""", (policy, store),
+            )
+            conn.execute(
+                "INSERT INTO floor_plan_versions(id,store_id,version,status,canvas_width,canvas_height) VALUES (%s,%s,1,'test',100,100)",
+                (plan, store),
+            )
+            conn.execute(
+                "INSERT INTO seating_resources(id,store_id,resource_kind,label,min_capacity,max_capacity) VALUES (%s,%s,'table','A',1,4)",
+                (table, store),
+            )
+            conn.execute(
+                """INSERT INTO floor_plan_placements(id,store_id,floor_plan_id,resource_id,x,y,width,height,rotation,shape_code)
+                   VALUES (%s,%s,%s,%s,0,0,10,10,0,'test')""", (uuid4(), store, plan, table),
+            )
+        contract = BookingWriteContract(
+            reservation_created_event="test-create", reservation_changed_event="test-change",
+            reservation_cancelled_event="test-cancel", waitlist_created_event="test-join",
+            waitlist_cancelled_event="test-cancel", allocated_status="test-held", released_status="test-released",
+            resolve_target=lambda *_: ReservationTarget(policy, plan, lambda *_: None),
+            eligible_service_date=lambda *_: self.start.date(),
+        )
+        barrier = Barrier(2)
+
+        def send(url, payload):
+            with TestClient(app) as client:
+                client.cookies.set(auth.COOKIE, token)
+                barrier.wait(timeout=5)
+                return client.post(url, json=payload).status_code
+
+        with patch.object(auth, "connection", side_effect=connect), patch.dict(
+            app.dependency_overrides, {get_booking_write_contract: lambda: contract},
+        ), ThreadPoolExecutor(max_workers=2) as pool:
+            waitlist = {"store_id": str(store), "party_size": 2}
+            booking = {**waitlist, "table_id": str(table), "scheduled_start": self.start.isoformat()}
+            self.assertCountEqual(pool.map(lambda _: send("/customer/me/waitlist", waitlist), range(2)), [201, 409])
+            self.assertCountEqual(pool.map(lambda _: send("/customer/me/reservations", booking), range(2)), [201, 409])
+        with connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM waitlist_entries WHERE is_active").fetchone()["n"], 1)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM waitlist_events").fetchone()["n"], 1)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM reservations").fetchone()["n"], 1)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE is_blocking").fetchone()["n"], 1)
+
+    def test_floor_plan_applies_capacity_occupancy_and_blocked_windows(self):
+        free = self.add_table("Free", 2, 4)
+        small = self.add_table("Small", 1, 1)
+        large = self.add_table("Large", 3, 6)
+        occupied = self.add_table("Occupied", 1, 4)
+        blocked = self.add_table("Blocked", 1, 4)
+        self.add_allocation(self.conn, self.add_reservation(), occupied)
+        self.conn.execute(
+            "INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason) VALUES (%s,%s,%s,%s,%s,'test')",
+            (uuid4(), self.store, blocked, self.start, self.end),
+        )
+        plan = load_registered_floor_plan(self.conn, store_id=self.store, floor_plan_id=self.plan,
+                                          starts_at=self.start, ends_at=self.end, party_size=2)
+        self.assertEqual({table.table_id for table in plan.tables if table.is_available}, {free})
+        self.assertEqual({table.table_id for table in plan.tables}, {free, small, large, occupied, blocked})
+        next_plan = load_registered_floor_plan(self.conn, store_id=self.store, floor_plan_id=self.plan,
+                                               starts_at=self.end, ends_at=self.end + timedelta(hours=1), party_size=2)
+        self.assertEqual({table.table_id for table in next_plan.tables if table.is_available}, {free, occupied, blocked})
+
+    def test_conflicting_allocation_rolls_back_the_whole_write(self):
+        table = self.add_table("A", 1, 4)
+        self.add_allocation(self.conn, self.add_reservation(), table)
+        with self.assertRaises(HTTPException) as conflict:
+            with customer_booking_transaction(self.store) as conn:
+                attempted = self.add_reservation()
+                self.add_allocation(conn, attempted, table)
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertIsNone(self.conn.execute("SELECT id FROM reservations WHERE id = %s", (attempted,)).fetchone())
+
+    def test_reservation_application_saves_policy_seat_and_supplied_codes(self):
+        table = self.add_table("A", 1, 4)
+        request = ReservationRequest(store_id=self.store, table_id=table, scheduled_start=self.start, party_size=2)
+
+        def validate_slot(conn, selection, ends_at):
+            self.assertIs(conn, self.conn)
+            self.assertEqual(selection, request)
+            self.assertEqual(ends_at, self.end)
+
+        params = dict(request=request, policy_id=self.policy, floor_plan_id=self.plan,
+                      confirmed_status="test-confirmed", allocation_status="test-held", event_type="test-booked",
+                      validate_slot=validate_slot)
+        reservation = store_reservation_application(account_id=self.owner, **params)
+        row = self.conn.execute(
+            """SELECT r.policy_id, r.booked_by_account_id, r.scheduled_end, r.status,
+                      a.resource_id, a.status AS allocation_status, e.event_type, e.from_status, e.to_status
+               FROM reservations r JOIN seat_allocations a ON a.reservation_id = r.id
+               JOIN reservation_events e ON e.reservation_id = r.id WHERE r.id = %s""", (reservation,),
+        ).fetchone()
+        self.assertEqual(row, {"policy_id": self.policy, "booked_by_account_id": self.owner,
+                              "scheduled_end": self.end, "status": "test-confirmed", "resource_id": table,
+                              "allocation_status": "test-held", "event_type": "test-booked",
+                              "from_status": None, "to_status": "test-confirmed"})
+        with self.assertRaises(HTTPException) as conflict:
+            store_reservation_application(account_id=self.other, **params)
+        self.assertEqual(conflict.exception.status_code, 409)
+        params.update(request=request.model_copy(update={"scheduled_start": self.end}), event_type="x" * 121,
+                      validate_slot=lambda conn, selection, ends_at: None)
+        with self.assertRaises(psycopg.errors.StringDataRightTruncation):
+            store_reservation_application(account_id=self.other, **params)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM reservations WHERE store_id = %s",
+                                           (self.store,)).fetchone()["n"], 1)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE store_id = %s",
+                                           (self.store,)).fetchone()["n"], 1)
+
+    def test_waitlist_application_saves_supplied_codes_and_serializes_queue_number(self):
+        request = WaitlistRequest(store_id=self.store, party_size=2)
+
+        def eligible_day(conn, payload, requested_at):
+            self.assertIs(conn, self.conn)
+            self.assertEqual(payload, request)
+            self.assertIsNotNone(requested_at.utcoffset())
+            return self.start.date()
+
+        params = dict(request=request, policy_id=self.policy, waiting_status="test-waiting",
+                      event_type="test-joined", eligible_service_date=eligible_day)
+        first = store_waitlist_application(account_id=self.owner, **params)
+        with self.assertRaises(HTTPException) as conflict:
+            store_waitlist_application(account_id=self.owner, **params)
+        self.assertEqual(conflict.exception.status_code, 409)
+        second = store_waitlist_application(account_id=self.other, **params)
+        rows = self.conn.execute(
+            """SELECT w.id,w.queue_number,w.policy_id,w.service_date,w.is_active,w.status,e.event_type,e.from_status,e.to_status
+               FROM waitlist_entries w JOIN waitlist_events e ON e.waitlist_entry_id=w.id
+               WHERE w.store_id=%s ORDER BY w.queue_number""", (self.store,),
+        ).fetchall()
+        self.assertEqual([(row["id"], row["queue_number"]) for row in rows], [(first, 1), (second, 2)])
+        for row in rows:
+            self.assertEqual(row["policy_id"], self.policy)
+            self.assertEqual(row["service_date"], self.start.date())
+            self.assertTrue(row["is_active"])
+            self.assertEqual((row["status"], row["from_status"], row["to_status"], row["event_type"]),
+                             ("test-waiting", None, "test-waiting", "test-joined"))
+
+    def test_cancellation_releases_allocation_and_does_not_duplicate_event(self):
+        reservation = self.add_reservation()
+        self.add_allocation(self.conn, reservation, self.add_table("A", 1, 4))
+        params = dict(store_id=self.store, reservation_id=reservation, allowed_statuses=frozenset({"test-booked"}),
+                      cancelled_status="test-cancelled", released_status="test-released", event_type="test-cancel")
+        with self.assertRaises(HTTPException) as unauthorized:
+            store_reservation_cancellation(account_id=self.other, **params)
+        self.assertEqual(unauthorized.exception.status_code, 404)
+        for _ in range(2):
+            store_reservation_cancellation(account_id=self.owner, **params)
+        allocation = self.conn.execute(
+            "SELECT is_blocking, released_at FROM seat_allocations WHERE reservation_id = %s", (reservation,),
+        ).fetchone()
+        self.assertFalse(allocation["is_blocking"])
+        self.assertIsNotNone(allocation["released_at"])
+        event = self.conn.execute("SELECT count(*) AS count FROM reservation_events WHERE reservation_id = %s",
+                                  (reservation,)).fetchone()
+        self.assertEqual(event["count"], 1)
+
+    def test_reservation_change_keeps_original_allocation_on_conflict(self):
+        original = self.add_table("Original", 1, 4)
+        occupied = self.add_table("Occupied", 1, 4)
+        free = self.add_table("Free", 1, 4)
+        reservation = self.add_reservation()
+        self.add_allocation(self.conn, reservation, original)
+        self.add_allocation(self.conn, self.add_reservation(), occupied)
+        params = dict(store_id=self.store, account_id=self.owner, reservation_id=reservation, floor_plan_id=self.plan,
+                      allowed_statuses=frozenset({"test-booked"}), released_status="test-released", event_type="test-change")
+        with self.assertRaises(HTTPException) as conflict:
+            store_reservation_change(selection=TableSelection(table_id=occupied, scheduled_start=self.start, party_size=2), **params)
+        self.assertEqual(conflict.exception.status_code, 409)
+        query = "SELECT resource_id FROM seat_allocations WHERE reservation_id = %s AND is_blocking"
+        self.assertEqual(self.conn.execute(query, (reservation,)).fetchone()["resource_id"], original)
+
+        store_reservation_change(selection=TableSelection(table_id=free, scheduled_start=self.start, party_size=3), **params)
+        self.assertEqual(self.conn.execute(query, (reservation,)).fetchone()["resource_id"], free)
+        row = self.conn.execute("SELECT policy_id, party_size, status FROM reservations WHERE id = %s", (reservation,)).fetchone()
+        self.assertEqual(row, {"policy_id": self.policy, "party_size": 3, "status": "test-booked"})
+
+    def test_waitlist_cancellation_turns_off_active_flag_and_checks_duplicate(self):
+        def insert_entry(entry_id, number):
+            self.conn.execute(
+                """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,
+                       queue_number,party_size,status,registered_at)
+                   VALUES (%s,%s,%s,%s,current_date,%s,2,'test-queued',now())""",
+                (entry_id, self.store, self.owner, self.policy, number),
+            )
+
+        entry = uuid4()
+        insert_entry(entry, 1)
+        with self.assertRaises(HTTPException) as conflict:
+            with customer_booking_transaction(self.store):
+                insert_entry(uuid4(), 2)
+        self.assertEqual(conflict.exception.status_code, 409)
+        for _ in range(2):
+            store_waitlist_cancellation(store_id=self.store, account_id=self.owner, entry_id=entry,
+                                        allowed_statuses=frozenset({"test-queued"}),
+                                        cancelled_status="test-cancelled", event_type="test-cancel")
+        self.assertFalse(self.conn.execute("SELECT is_active FROM waitlist_entries WHERE id = %s", (entry,)).fetchone()["is_active"])
+        self.assertEqual(self.conn.execute("SELECT count(*) AS count FROM waitlist_events WHERE waitlist_entry_id = %s",
+                                           (entry,)).fetchone()["count"], 1)
+        insert_entry(uuid4(), 2)
