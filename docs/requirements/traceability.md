@@ -6,8 +6,8 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
-| A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 가상 인물의 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 로컬 PostgreSQL에서 중복·동시 가입 검증 통과; 외부 OAuth 왕복·프론트 연동 미완료 |
-| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 로컬 PostgreSQL 권한 검증 통과; 프론트 화면·실 운영 권한 통합 미완료 |
+| A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 웹에서 로컬 가입·로그인·세션 확인·로그아웃을 API에 연결. Chrome headless에서 로그인·재접속·로그아웃과 mock 중복 가입 안내 확인; 외부 OAuth 왕복은 미검증 |
+| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 웹에서 비로그인 CRM 진입 차단과 매장 소속 기반 CRM 진입을 연결하고 Chrome headless에서 확인. 복수 매장 선택·실 운영 권한 통합은 미구현 |
 | A03 | 계정·알림 설정 | 공통 계정·모드 | accounts | account_profiles, notification_settings, notifications | 미구현 |
 | C01 | 주변 음식점 탐색 | 고객 메인 UI 시안 · 마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
 | C02 | 음식점·메뉴 검색 | 고객 화면·마이페이지 | discovery | stores, food_categories, store_food_categories, menu_items, behavior_events | 미구현 |
@@ -47,3 +47,5 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 
 
 2026-12-03 고객 UI 시안: A01 로그인·가입 화면과 C01 고객 메인 화면을 apps/web/src/customer-pages.tsx에 구성한다. A01은 서버 인증 API가 일부 구현되어 있으나 프론트 화면·API 연동은 미완료이므로 기존 부분 구현 상태를 유지한다. C01은 예시 화면만 있으며 탐색 API와 실제 매장 데이터가 연결되지 않아 미구현으로 유지한다.
+
+2026-12-03 A01~A02 연동: `apps/web/src/auth-client.ts`·`main.tsx`에서 인증 세션·매장 소속을 확인하고, `customer-pages.tsx` 가입·로그인 요청 및 `work-pages.tsx` 모드 진입·로그아웃을 연결했다. `npm.cmd run build`, 로컬 Vite 프록시 경유 인증 API, `tests/integration_auth.py` 5건을 검증했다. Chrome headless에서 비로그인 CRM 직접 진입 차단, 고객 로그인·새로고침·로그아웃, 매장 로그인·CRM 진입, mock 코드 입력 시 기가입 안내를 확인했다. C05~C07·M04~M05 화면의 예약·웨이팅 데이터는 여전히 시안이며 완료 화면이 DB 저장을 뜻하지 않는다.

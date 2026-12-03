@@ -1,6 +1,6 @@
 # EatLog 개발 환경
 
-EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예약·웨이팅·혜택 이용을 한 서비스에 묶는 팀 프로젝트입니다. 한 계정에서 고객 모드와 권한이 있는 매장 모드를 전환합니다. 이 저장소는 **개발 시작용 구조와 문서**를 제공합니다. 현재 실행 가능한 업무 기능은 없으며 API `/health`와 MUI 구성 요소 미리보기만 있습니다. MVP 범위와 운영 정책은 아직 결정되지 않았습니다.
+EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예약·웨이팅·혜택 이용을 한 서비스에 묶는 팀 프로젝트입니다. 한 계정에서 고객 모드와 권한이 있는 매장 모드를 전환합니다. 로컬 가입·로그인과 예약·웨이팅·방문·가상 POS의 백엔드 일부가 구현되어 있습니다. 웹은 인증 흐름을 API에 연결했으며 예약·CRM 데이터 화면은 아직 시안입니다. MVP 범위와 운영 정책은 아직 결정되지 않았습니다.
 
 ## 시작하기 (VS Code / PowerShell)
 
@@ -12,10 +12,11 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
    ```powershell
    Set-Location apps/api
    uv sync --locked
+   Get-Content ../../.env | ForEach-Object { if ($_ -match '^([A-Z][A-Z0-9_]*)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
    uv run uvicorn eatlog_api.main:app --reload --port 8000
    ```
 
-   `http://127.0.0.1:8000/health`에서 프로세스 상태를 확인합니다. `/docs`는 현재 정의된 API만 보여 줍니다.
+   로컬 `.env`에는 `DATABASE_URL`, 32자 이상 무작위 `EATLOG_PERSON_KEY_SECRET`, 개발용 가입 시 `EATLOG_AUTH_DEV_MODE=1`, HTTP 테스트용 `EATLOG_COOKIE_SECURE=0`을 설정합니다. 실제 값과 `.private/mock-auth-fixtures.json`은 커밋하지 않습니다. `http://127.0.0.1:8000/health`에서 프로세스 상태를 확인합니다. `/docs`는 현재 정의된 API만 보여 줍니다.
 
 3. 별도 웹 터미널:
 
@@ -25,7 +26,7 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
    npm.cmd run dev
    ```
 
-   `http://127.0.0.1:5173`에서 테마 미리보기를 봅니다.
+   `http://127.0.0.1:5173`에서 로그인 화면을 봅니다. 웹 개발 서버는 `/api` 요청을 로컬 API의 8000번 포트로 전달합니다. 비로그인 상태에서는 고객·CRM 화면을 열지 않습니다.
 
 4. 인증 API와 DB를 실행할 때 루트의 `docker compose up -d postgres`를 실행하고 `.env.example`을 참고해 환경 변수를 설정합니다. 인증 마이그레이션·가상 계정 시드 실행 순서는 [인증 구현 현황](docs/architecture/auth-implementation.md)에 있습니다. 예시 DB 비밀번호는 로컬 개발용입니다.
 
