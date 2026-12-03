@@ -1,0 +1,108 @@
+from datetime import datetime, timedelta
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from ... import auth
+from . import booking_schedule as schedule
+from .booking_storage import load_registered_floor_plan
+from .customer_reservations import (
+    BookingPolicy,
+    FloorPlanLookup,
+    ReservationFloorPlan,
+    ReservationLookup,
+    ReservationSummary,
+    create_booking_policy_router,
+    create_reservation_floor_plan_router,
+    create_reservation_history_router,
+)
+
+
+RESERVATIONS_FOR_ACCOUNT = """
+    SELECT r.id, r.store_id, s.name AS store_name, r.scheduled_start,
+           r.scheduled_end, r.party_size, r.status
+    FROM reservations AS r
+    JOIN stores AS s ON s.id = r.store_id
+    WHERE r.booked_by_account_id = %s
+"""
+
+
+def require_customer_account_id(account: Annotated[dict, Depends(auth.current_account)]) -> UUID:
+    return account["id"]
+
+
+def list_customer_reservations(account_id: UUID) -> list[ReservationSummary]:
+    with auth.connection() as conn:
+        rows = conn.execute(
+            RESERVATIONS_FOR_ACCOUNT + " ORDER BY r.scheduled_start DESC, r.id",
+            (account_id,),
+        ).fetchall()
+    return [ReservationSummary.model_validate(row) for row in rows]
+
+
+def get_reservation_lookup() -> ReservationLookup:
+    return list_customer_reservations
+
+
+def load_booking_policy(store_id: UUID) -> BookingPolicy:
+    with auth.connection() as conn:
+        policies = conn.execute(
+            """SELECT p.occupancy_minutes AS reservation_duration_minutes,
+                      p.slot_minutes AS reservation_interval_minutes,
+                      p.no_show_grace_minutes AS reservation_grace_minutes,
+                      p.waitlist_call_grace_minutes
+               FROM operating_policies AS p JOIN stores AS s ON s.id = p.store_id
+               WHERE p.store_id = %s AND s.status = 'active'
+                 AND p.effective_from <= now() AND (p.effective_to IS NULL OR p.effective_to > now())
+               LIMIT 2""",
+            (store_id,),
+        ).fetchall()
+    if not policies:
+        raise HTTPException(404, detail="Booking policy not found")
+    if len(policies) != 1 or None in policies[0].values():
+        raise HTTPException(409, detail="Booking policy is incomplete or ambiguous")
+    return BookingPolicy.model_validate(policies[0])
+
+
+router = APIRouter()
+router.include_router(create_reservation_history_router(require_customer_account_id, get_reservation_lookup))
+router.include_router(create_booking_policy_router(load_booking_policy))
+
+
+def load_reservation_floor_plan(store_id: UUID, start: datetime, party_size: int) -> ReservationFloorPlan | None:
+    with auth.connection() as conn:
+        policy_id = schedule.active_policy_id(conn, store_id)
+        policy = conn.execute(
+            "SELECT occupancy_minutes, reservation_enabled FROM operating_policies WHERE store_id=%s AND id=%s",
+            (store_id, policy_id),
+        ).fetchone()
+        if not policy or not policy["reservation_enabled"] or policy["occupancy_minutes"] is None:
+            raise HTTPException(409, detail="Reservations unavailable")
+        plan_id = schedule.published_plan_id(conn, store_id, start)
+        end = start + timedelta(minutes=policy["occupancy_minutes"])
+        schedule.validate_reservation_slot(conn, store_id, policy_id, plan_id, start, end)
+        return load_registered_floor_plan(conn, store_id=store_id, floor_plan_id=plan_id,
+                                          starts_at=start, ends_at=end, party_size=party_size)
+
+
+def get_reservation_floor_plan_lookup() -> FloorPlanLookup:
+    return load_reservation_floor_plan
+
+
+router.include_router(create_reservation_floor_plan_router(get_reservation_floor_plan_lookup))
+
+
+@router.get("/customer/me/reservations/{reservation_id}", tags=["customer-reservations"])
+def get_own_reservation(
+    reservation_id: UUID,
+    account_id: Annotated[UUID, Depends(require_customer_account_id)],
+) -> ReservationSummary:
+    with auth.connection() as conn:
+        row = conn.execute(
+            RESERVATIONS_FOR_ACCOUNT + " AND r.id = %s",
+            (account_id, reservation_id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, detail="Reservation not found")
+    return ReservationSummary.model_validate(row)

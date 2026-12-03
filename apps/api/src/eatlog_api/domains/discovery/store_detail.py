@@ -30,6 +30,7 @@ class WeeklyHours(HoursPeriod):
 class HoursException(BaseModel):
     service_date: date
     periods: list[HoursPeriod]
+    is_closed: bool | None = None
 
 
 class StoreDetail(BaseModel):

@@ -8,6 +8,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .auth import router as auth_router
+from .domains.booking.booking_writes import router as customer_booking_writes_router
+from .domains.booking.reservation_reads import router as customer_reservations_router
+from .domains.booking.waitlist_reads import router as customer_waitlist_router
+from .domains.customer_crm.visit_reads import router as customer_visits_router
+from .domains.discovery.store_reads import router as customer_stores_router
 from .social import router as social_router
 
 app = FastAPI(title="EatLog API", version="0.1.0")
@@ -17,11 +22,16 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=web_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
 )
 app.include_router(auth_router)
 app.include_router(social_router)
+app.include_router(customer_stores_router)
+app.include_router(customer_reservations_router)
+app.include_router(customer_waitlist_router)
+app.include_router(customer_booking_writes_router)
+app.include_router(customer_visits_router)
 
 
 @app.middleware("http")
