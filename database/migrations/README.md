@@ -1,3 +1,3 @@
 # 물리 마이그레이션
 
-아직 없습니다. 예약 단위·동시성, 매장 범위 복합 제약, 보존 정책 등 미결정 사항을 합의한 뒤 PostgreSQL DDL과 마이그레이션 도구를 선택합니다. 논리 ERD의 83개 엔터티를 자동으로 테이블화하지 않습니다.
+`0001_auth.sql`은 A01~A02의 최소 PostgreSQL 물리 스키마입니다. 저장소 루트에서 `DATABASE_URL`을 설정한 뒤 `uv run --project apps/api python scripts/migrate_auth.py`로 적용합니다. `schema_migrations`에 적용 이력을 기록합니다. 2026-12-03 로컬 PostgreSQL 17의 개발/테스트 DB에 적용했습니다. 예약 단위·동시 점유·매장 범위 제약 등은 후속 업무 단계에서 합의합니다. 논리 ERD의 전체 엔터티를 자동으로 테이블화하지 않습니다.
