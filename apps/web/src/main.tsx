@@ -145,7 +145,7 @@ function App() {
       <CssBaseline />
       <GlobalStyles styles={{
         '.customer-screen.MuiBox-root': { boxShadow: '0 0 20px #0000000d' },
-        'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundColor: 'transparent !important', backgroundImage: 'none !important' },
+        'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },
       }} />
       <Box sx={{ minHeight: '100dvh', width: '100%', bgcolor: '#fff' }}>
         {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : crm && selectedStore ? (

@@ -4,6 +4,7 @@ import {
   InputAdornment, Paper, Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
+import { CrmPosPages } from './crm-pos-pages';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
@@ -99,28 +100,9 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
   const [toast, setToast] = React.useState('');
   const [chatOpen, setChatOpen] = React.useState(false);
   const [chatInput, setChatInput] = React.useState('');
-  const [chatMessages, setChatMessages] = React.useState([{ from: 'assistant', text: '안녕하세요, EatLog 매장 AI입니다. 예약·웨이팅 현황이나 고객관리 데이터를 물어보세요.' }]);
-  const metrics = [['오늘 예약', '18건', '+12%'], ['현재 웨이팅', '3팀', '평균 18분'], ['오늘 방문', '42팀', '재방문 16팀'], ['오늘 매출', '₩1,284,000', '전주 대비 +8%']];
-  const customers = [['김민준', '단골 · 12회', '2026.11.28', '초밥 세트'], ['박서연', '재방문 고객 · 5회', '2026.11.24', '사시미 모듬'], ['이도윤', '첫 방문 · 1회', '2026.11.19', '런치 세트']];
-  const lists: Record<string, string[]> = {
-    '예약·좌석': ['18:00 김민준 · 2명 · B2 · 예약 접수', '18:30 박서연 · 4명 · A3 · 예약 확정', '19:00 이도윤 · 3명 · 좌석 배정 필요'],
-    웨이팅: ['W-012 최민지 · 3명 · 호출 대기', 'W-013 정우진 · 2명 · 대기 중', 'W-014 한지수 · 4명 · 대기 중'],
-    '방문·주문': ['V-1204 김민준 · 2명 · 주문 3건 · 결제 완료', 'V-1203 익명 방문 · 4명 · 주문 5건 · 결제 완료', 'V-1202 박서연 · 4명 · 주문 2건 · 결제 대기'],
-    '고객 CRM': customers.map((c) => `${c[0]} · ${c[1]} · 최근 방문 ${c[2]} · 선호 ${c[3]}`),
-    '이벤트·쿠폰': ['평일 재방문 쿠폰 · 발급 42 · 사용 18', '런치 세트 프로모션 · 발송 예약', '신규 고객 웰컴 혜택 · 운영 중'],
-    '불편 접수': ['접수 #CS-031 · 예약 변경 문의 · 답변 대기', '접수 #CS-029 · 대기 호출 문의 · 처리 완료'],
-    '분석 리포트': ['매출 추이 · 이번 주 ₩8,420,000 · 전주 대비 +8%', '고객 재방문율 · 38% · 전월 대비 +4%', '예약 노쇼율 · 3.2% · 지난달 4.1%'],
-    '매장 설정': ['매장 정보 · 영업시간 · 메뉴 관리', '좌석 배치도 · 운영 기준', '직원 권한 · 알림 설정'],
-    'AI 어시스턴트': ['오늘 매장 운영 요약을 확인해 보세요.', '이번 주 재방문 고객 추이를 알려줘', '방문 간격이 길어진 단골 고객을 찾아줘'],
-  };
+  const [chatMessages] = React.useState<{ from: 'user' | 'assistant'; text: string }[]>([]);
   const isDashboard = active === '대시보드';
-  const sendChat = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const message = chatInput.trim();
-    if (!message) return;
-    setChatMessages((current) => [...current, { from: 'user', text: message }, { from: 'assistant', text: '현재는 챗봇 화면 예시입니다. 매장 AI API가 연결되면 실제 운영 데이터에 기반해 답변합니다.' }]);
-    setChatInput('');
-  };
+  const sendChat = (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); };
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: '#f4f6f5', display: 'flex' }}>
       <Paper square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, borderRight: '1px solid #e8eeea', display: { xs: 'none', md: 'block' } }}>
@@ -136,30 +118,33 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
         </Stack>
         {isDashboard ? (
           <>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2.5 }}>{metrics.map((metric) => <Card key={metric[0]} sx={{ flex: 1 }}><CardContent><Typography color="text.secondary">{metric[0]}</Typography><Typography variant="h4" fontWeight={900} sx={{ my: 1 }}>{metric[1]}</Typography><Chip size="small" color="success" label={metric[2]} /></CardContent></Card>)}</Stack>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2.5 }}>{['오늘 예약', '현재 웨이팅', '오늘 방문', '오늘 매출'].map((label) => <Card key={label} sx={{ flex: 1 }}><CardContent><Typography color="text.secondary">{label}</Typography><Typography variant="h4" fontWeight={900} sx={{ my: 1 }}>—</Typography><Chip size="small" label="실제 데이터 연결 전" /></CardContent></Card>)}</Stack>
             <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800}>매출 · 방문 추이</Typography><Box sx={{ height: 220, display: 'flex', alignItems: 'end', gap: 2, px: 2, pt: 3 }}>{[42, 58, 48, 72, 64, 88, 76].map((height, i) => <Box key={i} sx={{ flex: 1, height: `${height}%`, bgcolor: i === 5 ? green : '#b8d1c4', borderRadius: '6px 6px 0 0', position: 'relative' }}><Typography variant="caption" sx={{ position: 'absolute', bottom: -24, left: '50%', transform: 'translateX(-50%)' }}>{['월', '화', '수', '목', '금', '토', '일'][i]}</Typography></Box>)}</Box></CardContent></Card>
-              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>오늘 예약 현황</Typography>{['17:30 예약 접수 · 2명', '18:00 예약 확정 · 4명', '18:30 좌석 배정 · 3명', '19:00 예약 접수 · 2명'].map((item) => <Typography key={item} sx={{ py: 1, borderBottom: '1px solid #edf0ee' }}>{item}</Typography>)}</CardContent></Card>
+              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800}>매출 · 방문 추이</Typography><Box sx={{ height: 220, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>분석 API 연결 후 표시됩니다.</Box></CardContent></Card>
+              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>오늘 예약 현황</Typography><Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>예약 데이터가 없습니다.</Box></CardContent></Card>
             </Stack>
-            <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>다음 고객관리 행동</Typography><Alert severity="info">최근 30일 방문이 뜸해진 단골 8명에게 평일 저녁 혜택을 제안해 보세요.</Alert></CardContent></Card>
+            <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>다음 고객관리 행동</Typography><Alert severity="info">고객 방문 기록이 쌓이면 이 영역에서 확인할 수 있습니다.</Alert></CardContent></Card>
           </>
+        ) : active === '방문·주문' || active === '고객 CRM' ? (
+          <CrmPosPages active={active} store={store} />
         ) : (
           <>
             <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 2 }}>{['전체', '진행 중', '완료'].map((label) => <Tab key={label} label={label} />)}</Tabs>
             <Stack direction="row" spacing={1} sx={{ mb: 2 }}><TextField size="small" placeholder="이름·예약번호 검색" /><Button variant="outlined">기간 선택</Button><Button variant="outlined">필터</Button></Stack>
             <Card><CardContent>
-              <Stack direction="row" justifyContent="space-between" sx={{ mb: 1 }}><Typography fontWeight={800}>{active} 목록</Typography><Button variant="contained" onClick={() => setToast(`${active} 추가 입력 화면을 열었습니다.`)}>+ 추가</Button></Stack>
-              {(lists[active] || ['운영 데이터를 불러오면 여기에 표시됩니다.']).map((row, i) => <Stack key={row} direction="row" justifyContent="space-between" alignItems="center" sx={{ py: 1.5, borderTop: '1px solid #edf0ee', gap: 1 }}><Typography variant="body2">{row}</Typography><Stack direction="row" spacing={0.5}><Chip size="small" label={i === 0 ? '확인 필요' : '정상'} /><Button size="small" onClick={() => setToast('상세 정보를 열었습니다.')}>상세</Button></Stack></Stack>)}
+              <Typography fontWeight={800} sx={{ mb: 1 }}>{active} 목록</Typography>
+              <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center', textAlign: 'center', color: 'text.secondary', borderTop: '1px solid #edf0ee' }}>
+                <Typography variant="body2">{active} 데이터가 없습니다.<br />업무 API가 연결되면 실제 매장 정보를 표시합니다.</Typography>
+              </Box>
             </CardContent></Card>
-            {active === '고객 CRM' && <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>고객 방문 이력</Typography>{customers.map((customer) => <Typography key={customer[0]} sx={{ py: 0.75 }}>{customer.join('　·　')}</Typography>)}</CardContent></Card>}
           </>
         )}
         {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', bottom: 20, right: 20, zIndex: 20 }}>{toast}</Alert>}
       </Box>
       {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={8} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 92, width: { xs: 'calc(100vw - 24px)', sm: 380 }, height: 500, maxHeight: 'calc(100dvh - 120px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: 3 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.5, bgcolor: green, color: '#fff' }}><Box><Typography fontWeight={800}>EatLog 매장 AI</Typography><Typography variant="caption" sx={{ opacity: .8 }}>운영 브리핑 · 고객관리 도우미</Typography></Box><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22 }}>×</IconButton></Stack>
-        <Stack spacing={1.25} sx={{ flex: 1, overflowY: 'auto', p: 1.5, bgcolor: '#f7f9f8' }}>{chatMessages.map((item, index) => <Box key={`${item.from}-${index}`} sx={{ alignSelf: item.from === 'user' ? 'flex-end' : 'flex-start', maxWidth: '88%', p: 1.25, borderRadius: 2, bgcolor: item.from === 'user' ? green : '#fff', color: item.from === 'user' ? '#fff' : 'text.primary', boxShadow: item.from === 'assistant' ? 1 : 0 }}><Typography variant="body2">{item.text}</Typography></Box>)}</Stack>
-        <Box component="form" onSubmit={sendChat} sx={{ display: 'flex', gap: 1, p: 1.25, borderTop: '1px solid #e8eeea' }}><TextField fullWidth size="small" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="매장 운영에 대해 질문하세요" inputProps={{ 'aria-label': '챗봇 메시지 입력' }} /><Button type="submit" variant="contained">전송</Button></Box>
+        <Stack spacing={1.25} sx={{ flex: 1, overflowY: 'auto', p: 1.5, bgcolor: '#f7f9f8' }}>{chatMessages.length ? chatMessages.map((item, index) => <Box key={`${item.from}-${index}`} sx={{ alignSelf: item.from === 'user' ? 'flex-end' : 'flex-start', maxWidth: '88%', p: 1.25, borderRadius: 2, bgcolor: item.from === 'user' ? green : '#fff', color: item.from === 'user' ? '#fff' : 'text.primary' }}><Typography variant="body2">{item.text}</Typography></Box>) : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', textAlign: 'center', color: 'text.secondary' }}><Typography variant="body2">매장 AI API 연결 전입니다.<br />연결되면 운영 데이터 기반으로 답변합니다.</Typography></Box>}</Stack>
+        <Box component="form" onSubmit={sendChat} sx={{ display: 'flex', gap: 1, p: 1.25, borderTop: '1px solid #e8eeea' }}><TextField fullWidth size="small" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="매장 AI API 연결 전" inputProps={{ 'aria-label': '챗봇 메시지 입력' }} disabled /><Button type="submit" variant="contained" disabled>전송</Button></Box>
       </Paper>}
       <IconButton aria-label={chatOpen ? '챗봇 닫기' : '매장 AI 챗봇 열기'} onClick={() => setChatOpen((open) => !open)} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 24, width: 56, height: 56, borderRadius: '50%', bgcolor: green, color: '#fff', boxShadow: 4, '&:hover': { bgcolor: green } }}>
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.2A7.5 7.5 0 1 1 20 11.5Z" /><path d="M8 11h.01M12 11h.01M16 11h.01" /></svg>
