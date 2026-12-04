@@ -526,7 +526,7 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
   );
 }
 
-export function CustomerPages({ page, onPageChange, onAuthenticated, user, stores, onEnterStore, onSelectStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onLogout: () => Promise<void> }) {
+export function CustomerPages({ page, onPageChange, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
   const simplePages = ['home', 'login', 'signup'];
   const workPage = page as WorkPage;
@@ -535,7 +535,7 @@ export function CustomerPages({ page, onPageChange, onAuthenticated, user, store
       {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} />}
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
-      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onLogout={onLogout} />}
+      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}
       <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice('')} message={notice} />
     </>
   );

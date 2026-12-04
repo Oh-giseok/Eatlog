@@ -53,7 +53,7 @@ def load_booking_policy(store_id: UUID) -> BookingPolicy:
                       p.no_show_grace_minutes AS reservation_grace_minutes,
                       p.waitlist_call_grace_minutes
                FROM operating_policies AS p JOIN stores AS s ON s.id = p.store_id
-               WHERE p.store_id = %s AND s.status = 'active'
+               WHERE p.store_id = %s AND s.status = 'active' AND s.is_published
                  AND p.effective_from <= now() AND (p.effective_to IS NULL OR p.effective_to > now())
                LIMIT 2""",
             (store_id,),
@@ -72,6 +72,11 @@ router.include_router(create_booking_policy_router(load_booking_policy))
 
 def load_reservation_floor_plan(store_id: UUID, start: datetime, party_size: int) -> ReservationFloorPlan | None:
     with auth.connection() as conn:
+        visible = conn.execute(
+            "SELECT 1 FROM stores WHERE id=%s AND status='active' AND is_published", (store_id,),
+        ).fetchone()
+        if visible is None:
+            return None
         policy_id = schedule.active_policy_id(conn, store_id)
         policy = conn.execute(
             "SELECT occupancy_minutes, no_show_grace_minutes, reservation_enabled FROM operating_policies WHERE store_id=%s AND id=%s",

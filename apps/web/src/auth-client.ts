@@ -41,6 +41,7 @@ export function authErrorMessage(code: string): string {
     LOCAL_IDENTITY_EXISTS: '이미 가입된 이메일입니다. 로그인해 주세요.',
     ACCOUNT_INACTIVE: '사용할 수 없는 계정입니다.',
     STORE_ACCESS_DENIED: '이 매장에 접근할 권한이 없습니다.',
+    IDEMPOTENCY_CONFLICT: '같은 등록 요청으로 다른 매장 정보를 보낼 수 없습니다. 다시 확인해 주세요.',
     NOT_FOUND: '해당 인증 기능을 사용할 수 없습니다. 개발 설정을 확인해 주세요.',
     CSRF_REJECTED: '요청 출처가 허용되지 않았습니다.',
     PERSON_KEY_SECRET_NOT_CONFIGURED: '개발용 인증 설정이 필요합니다.',
@@ -58,6 +59,7 @@ export function authErrorMessage(code: string): string {
 
 export const getCurrentUser = () => request<CurrentUser>('/auth/me');
 export const checkStoreAccess = (storeId: string) => request<{ store_id: string; role_code: string }>(`/auth/stores/${encodeURIComponent(storeId)}/access`);
+export const registerStore = (data: { name: string; address: string }, key: string) => request<{ store_id: string; name: string; role_code: 'owner' }>('/stores', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data) });
 export const loginLocal = (email: string, password: string) => request<{ account_id: string }>('/auth/local/login', { method: 'POST', body: JSON.stringify({ email, password }) });
 export const verifyMockPerson = (proof_code: string) => request<{ verification_ticket: string; expires_in_seconds: number }>('/auth/identity/mock', { method: 'POST', body: JSON.stringify({ proof_code }) });
 export const signupLocal = (data: { email: string; password: string; display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/local/signup', { method: 'POST', body: JSON.stringify(data) });

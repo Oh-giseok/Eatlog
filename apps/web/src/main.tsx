@@ -5,7 +5,7 @@ import { Box, CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
 import { CustomerPage, CustomerPages } from './customer-pages';
 import { CrmWorkspace } from './work-pages';
 import { crmTheme, customerTheme } from './theme';
-import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, StoreAccess } from './auth-client';
+import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, registerStore, StoreAccess } from './auth-client';
 
 function App() {
   const [page, setPage] = React.useState<CustomerPage>('login');
@@ -124,6 +124,14 @@ function App() {
       writeCustomerRoute('store-select');
     } catch { setUser(null); writeCustomerRoute('login'); }
   };
+  const createStoreAndEnter = async (name: string, address: string, key: string) => {
+    const created = await registerStore({ name, address }, key);
+    const fresh = await getCurrentUser(); setUser(fresh);
+    const store = findStore(fresh, created.store_id);
+    if (!store || store.role_code !== 'owner') throw new AuthApiError(403, 'STORE_ACCESS_DENIED', '등록된 매장 소속을 확인하지 못했습니다.');
+    await checkStoreAccess(store.store_id);
+    openCrmForStore(store);
+  };
   const logout = async () => {
     try { await logoutLocal(); } finally { setUser(null); setSelectedStore(null); writeCustomerRoute('login'); }
   };
@@ -141,7 +149,7 @@ function App() {
         ) : (
           <ThemeProvider theme={customerTheme}>
             {authNotice && <Box sx={{ maxWidth: 480, mx: 'auto', px: 2, pt: 1 }} role="alert">{authNotice}</Box>}
-            <CustomerPages page={page} onPageChange={changePage} onAuthenticated={authenticated} user={user} stores={user?.available_stores || []} onEnterStore={enterStoreMode} onSelectStore={selectStore} onLogout={logout} />
+            <CustomerPages page={page} onPageChange={changePage} onAuthenticated={authenticated} user={user} stores={user?.available_stores || []} onEnterStore={enterStoreMode} onSelectStore={selectStore} onRegisterStore={createStoreAndEnter} onLogout={logout} />
           </ThemeProvider>
         )}
       </Box>

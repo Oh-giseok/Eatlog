@@ -9,7 +9,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
 | A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | auth, social | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 웹 시작 화면의 카카오·네이버·구글 버튼을 같은 너비의 세로형 브랜드 버튼과 한글 문구로 구성하고 각 `/auth/{provider}/start`에 연결. 소셜 첫 가입·명시적 연결·세션 API와 개발용 로컬 이전 경로를 제공. [V01](verification-scenarios.md)의 가짜 제공자 통합 테스트와 Kakao 신규 가입 1건을 확인. Google·Naver 실제 왕복과 Kakao 재로그인은 미검증 |
-| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | auth | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 웹에서 비로그인 CRM 진입 차단, 매장 소속 기반 CRM 진입, 복수 매장 선택 화면을 연결. 매장 미소속 시 등록 화면은 로컬 UI이며 저장 API 미구현. 실 운영 권한 통합도 미구현 |
+| A02 | 고객·매장 모드 전환 | 공통 계정·모드 → 매장 등록·선택 → CRM | auth, store_onboarding | accounts, stores, store_staff, store_registration_requests | 부분 구현: 신규 계정 매장 등록과 owner 소속 원자적 저장, `/auth/me` 재조회·접근 검사 후 CRM 진입 및 비공개 경계 검증. 직원 합류·공개 전환은 미구현. [사양](../architecture/store-onboarding-crm-contract.md), V20 |
 | A03 | 계정·알림 설정 | 공통 계정·모드 | accounts | account_profiles, notification_settings, notifications | 미구현 |
 | C01 | 주변 음식점 탐색 | 고객 메인 UI 시안 · 마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
 | C02 | 음식점·메뉴 검색 | 고객 화면·마이페이지 | discovery | stores, food_categories, store_food_categories, menu_items, behavior_events | 미구현 |
@@ -24,7 +24,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | C11 | 관심사·홍보 수신 설정 | 고객 화면·마이페이지 | customer_crm | food_preferences, visit_time_preferences, customer_consents, notification_settings | 미구현 |
 | C12 | 불편 접수·처리 결과 확인 | 고객 화면·마이페이지 | support | complaints, complaint_messages, complaint_events, complaint_actions, complaint_attachments | 미구현 |
 | C13 | 고객 AI 이용 | 고객 화면·마이페이지 | ai | ai_sessions, ai_messages, ai_runs, ai_tool_actions, ai_action_confirmations | 미구현 |
-| M01 | 매장 정보·메뉴 관리 | 매장 화면·대시보드 | catalog | stores, store_images, menu_items, operating_hours, operating_exceptions | 미구현 |
+| M01 | 매장 정보·메뉴 관리 | 매장 등록 화면·CRM 대시보드 | store_onboarding, catalog 제안 | stores, store_staff, store_registration_requests, store_images, menu_items, operating_hours, operating_exceptions | 부분 구현: 매장 등록 저장과 CRM 진입 완료. 메뉴·영업시간 관리 및 대시보드 실제 지표·목록은 미구현. [사양](../architecture/store-onboarding-crm-contract.md) |
 | M02 | 테이블·좌석 배치도 구성 | 매장 화면·대시보드 | catalog | seating_resources, floor_plan_versions, floor_plan_placements | 미구현 |
 | M03 | 예약·웨이팅 운영 기준 설정 | 매장 화면·대시보드 | catalog | operating_policies, seating_blocks | 미구현 |
 | M04 | 예약·좌석·방문 상태 관리 | 매장 화면·대시보드 | booking, store_reservation_writes, store_waitlist_calls, store_visit_writes | reservations, reservation_events, seat_allocations, visits, visit_events | 부분 구현: 예약 유예·입장·수동 노쇼, 웨이팅 입장과 현장 착석·퇴장 API. 화면 연동 미구현. [예약 API](../architecture/store-reservation-arrival-api.md), [웨이팅 API](../architecture/store-waitlist-call-api.md), [현장 방문 계약](../architecture/rewait-walkin-pos-api.md) |

@@ -71,4 +71,10 @@
 
 각 작업은 [CONTRIBUTING 작업 카드](../../CONTRIBUTING.md)에 유즈케이스 ID, 화면·API·데이터, 권한/예외, 완료 조건을 적고 시작한다. 구현 완료는 UI부터 API·DB 결과까지 확인한 뒤 [검증 시나리오](../requirements/verification-scenarios.md)와 [추적표](../requirements/traceability.md)에 반영한다. 화면 틀·실험·모의 응답은 기능 완료로 표시하지 않는다.
 
+## 2026-12-04 다음 병합 관문: 신규 매장 등록 → CRM 진입
+
+구현 갱신: 동규가 `0009_store_onboarding.sql`, `POST /stores`, 매장 등록 화면과 CRM 진입, 신규 매장의 고객용 비공개 경계를 연결했다. 기존 테스트 DB의 0009 적용과 새 스키마의 전체 마이그레이션, V20 API 흐름 및 웹 빌드를 확인했다. 다음 단계는 CRM 실제 지표·목록 API와 화면 데이터 연결이다. 병합본을 받은 팀원은 자기 DB에 마이그레이션을 적용한다.
+
+구현 전에는 소셜 가입 계정에 매장 소속이 없고 등록 화면도 저장하지 않았다. 이번 변경은 [A02·M01 등록→진입 사양](../architecture/store-onboarding-crm-contract.md)에 따라 매장 등록·owner 소속 생성·소속 재조회·접근 검사·CRM 진입과 고객용 비공개 경계를 한 묶음으로 구현한다. [V20](../requirements/verification-scenarios.md)을 기존 테스트 DB와 새 스키마에서 검증했다. 실제 CRM 지표·목록 API와 화면의 고정 예시값 교체는 다음 단계다.
+
 참고: [사용자 흐름](../flows/overview.md), [모듈 지도](../architecture/module-map.md), [권한 원칙](../architecture/access-control.md), [Notion 유즈케이스](https://app.notion.com/p/42ae13efd56881b3a8f0e5180ea23319), [Notion ERD](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf).
