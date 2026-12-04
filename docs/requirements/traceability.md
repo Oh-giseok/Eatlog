@@ -1,5 +1,7 @@
 # 유즈케이스 추적표
 
+**2026-12-04 CRM·POS 인계(구현 전 계약):** 1번 와이어프레임 CM15·B04·B07·B35 흐름의 C08·M04·M06~M09·M17을 [공통 계약](../architecture/crm-pos-handoff-contract-2026-12-04.md)에 연결한다. 예약 입장 `store_reservation_writes`·고객 이력 `customer_crm`·매장 방문/주문/결제 `store_visit_writes`와 `store_customers`·`visits`·`visit_customers`·`menu_items`·`sales_orders`·`payments`·`store_staff`를 [V21](verification-scenarios.md)에 함께 대조한다. 고객 귀속 결제의 물리 DB와 역할별 권한은 후속 설계이며 위 유즈케이스의 완료를 뜻하지 않는다.
+
 **2026-12-04 A01~A02 변경:** Google·Naver·Kakao 가입·로그인만 목표로 하고 mock 동일인 확인은 유지한다. 세 제공자 시작·콜백·가입·연결 API와 공통 시작·첫 가입·기존 계정 연결 화면은 연결했으며 전환은 **부분 구현**이다. Kakao 신규 가입 1건을 개발 DB에서 확인했고 Google·Naver 실제 왕복과 기존 로컬 계정 3개의 연결은 남았다. [단계별 사양서](../architecture/social-only-auth-transition.md)에 따라 A01 화면, `auth`·`social` API, `accounts`·`auth_identities`·`account_person_keys`·`auth_sessions`·`store_staff`, [V01](verification-scenarios.md)을 함께 검증한다.
 
 [Notion 유즈케이스](https://app.notion.com/p/42ae13efd56881b3a8f0e5180ea23319)의 ID·이름을 보존하고 [논리 ERD 기능–엔터티 대응표](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)를 연결했습니다. 화면 칸은 [고객 화면](https://app.notion.com/p/42ae13efd568802b8615db080887f46e)과 [매장 화면](https://app.notion.com/p/42ae13efd56880c1bf07e10bb4a2c523)에 대한 **영역 수준 안내**입니다. API 모듈 칸은 도메인 분류이며 실제 라우트·DB 연결 여부는 구현 상태와 계약 문서를 확인합니다. 검증 시나리오는 [시나리오 목록](verification-scenarios.md)을 참조합니다.

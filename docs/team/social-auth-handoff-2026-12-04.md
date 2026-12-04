@@ -47,6 +47,26 @@ Get-Content .env | ForEach-Object { if ($_ -match '^([A-Z][A-Z0-9_]*)=(.*)$') { 
 | Naver | `http://localhost:8000/auth/naver/callback` | [네이버 로그인 개발가이드](https://developers.naver.com/docs/login/devguide) |
 | Kakao | `http://localhost:8000/auth/kakao/callback` | [카카오 로그인 설정](https://developers.kakao.com/docs/ko/kakaologin/prerequisite) |
 
+### Google 설정
+
+1. [Google Cloud의 웹 서버 OAuth 안내](https://developers.google.com/identity/protocols/oauth2/web-server)에 따라 프로젝트의 **Google Auth Platform → Clients**에서 유형이 **웹 애플리케이션**인 OAuth 클라이언트를 만든다. 동의 화면의 앱 정보도 설정한다.
+2. **승인된 리디렉션 URI**에 `http://localhost:8000/auth/google/callback`을 등록한다. 이 프로젝트는 서버가 인가 코드를 교환하므로 브라우저 화면 주소 `5173`을 콜백으로 등록하지 않는다. 콘솔에서 테스트 사용자 설정을 요구한다면 시험할 Google 계정을 등록한다.
+3. 발급된 **Client ID**를 `EATLOG_GOOGLE_CLIENT_ID`, **Client Secret**을 `EATLOG_GOOGLE_CLIENT_SECRET`에 넣는다. Secret이 다시 보이지 않으면 해당 클라이언트의 공식 콘솔에서 새 자격증명을 발급받는다. `.env`만 수정하고 API 서버를 다시 실행한다.
+
+### Naver 설정
+
+1. [네이버 로그인 개발가이드](https://developers.naver.com/docs/login/devguide)에 따라 네이버 개발자센터에서 **애플리케이션을 등록**하고 네이버 로그인 API를 사용하도록 설정한다.
+2. 웹 서비스 설정의 **Callback URL**에 `http://localhost:8000/auth/naver/callback`을 등록한다. 서비스 URL은 팀원의 로컬 웹 주소와 일치하도록 콘솔 안내에 따라 설정한다. Client ID·Secret과 Callback URL은 **같은 애플리케이션**의 값이어야 한다.
+3. **내 애플리케이션**에서 확인한 Client ID를 `EATLOG_NAVER_CLIENT_ID`, Client Secret을 `EATLOG_NAVER_CLIENT_SECRET`에 넣는다. `.env` 수정 후 API 서버를 다시 실행한다.
+
+### Kakao 설정
+
+1. [카카오 로그인 설정 안내](https://developers.kakao.com/docs/ko/kakaologin/prerequisite)에 따라 카카오디벨로퍼스 앱을 만들고 **카카오 로그인 사용 설정을 ON**으로 둔다.
+2. **앱 → 플랫폼 키 → REST API 키**에서 REST API 키를 확인하고, 그 키의 **리다이렉트 URI**에 `http://localhost:8000/auth/kakao/callback`을 등록한다. 같은 REST API 키의 **클라이언트 시크릿** 설정값도 확인한다. 카카오는 REST API 키에 시크릿 기능이 기본 활성화되어 토큰 교환에 시크릿이 필요할 수 있다.
+3. REST API 키를 `EATLOG_KAKAO_CLIENT_ID`, 클라이언트 시크릿을 `EATLOG_KAKAO_CLIENT_SECRET`에 넣는다. EatLog 백엔드는 세 제공자 모두 두 값이 있어야 시작하므로, 카카오 콘솔에서 시크릿 기능을 끄더라도 현재 코드에는 빈 Secret을 사용할 수 없다. `.env` 수정 후 API 서버를 다시 실행한다.
+
+세 제공자의 Client ID는 개인 로그인 아이디가 아니라 **개발 앱 식별자**다. 각자 자기 개발 앱의 자격증명만 로컬 `.env`에 넣고 Git·카톡에 실제 값을 올리지 않는다. 설정을 마치면 `http://localhost:5173/`에서 해당 버튼을 누르고, 제공자 로그인/동의 → `8000` 콜백 → EatLog 화면 복귀를 확인한다. 리다이렉트 오류가 나면 주소의 `http`, `localhost`, `8000`, 경로, 끝 슬래시가 등록값과 정확히 같은지 확인한다.
+
 `EATLOG_API_PUBLIC_URL=http://localhost:8000`, `EATLOG_WEB_AUTH_URL=http://localhost:5173/?page=login`으로 둔다. **8000은 제공자가 인증 결과를 보내는 API 콜백, 5173은 브라우저의 EatLog 화면**이다. 같은 PC의 브라우저에서 `http://localhost:5173/`으로 접속한다. 휴대전화나 다른 PC의 `localhost`는 개발 PC를 가리키지 않는다.
 
 ```powershell
