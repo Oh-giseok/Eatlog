@@ -5,6 +5,8 @@ import {
 } from '@mui/material';
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
+import { CrmBookingPages } from './crm-booking-pages';
+import { CustomerBookingFlow } from './customer-booking-flow';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
@@ -57,6 +59,9 @@ function CustomerContent({ page, go, user, stores, onEnterStore, onSelectStore, 
     catch (error) { setNotice(error instanceof Error ? error.message : '매장 등록을 완료하지 못했습니다. 다시 시도해 주세요.'); }
     finally { setRegistering(false); }
   };
+  if (['search', 'detail', 'reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'].includes(page)) {
+    return <CustomerBookingFlow page={page} go={go} />;
+  }
   const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '강남일식당', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
   const formField = (label: string, placeholder: string, multiline = false) => <TextField fullWidth label={label} placeholder={placeholder} multiline={multiline} minRows={multiline ? 3 : undefined} size="small" sx={{ mb: 1.5 }} />;
@@ -108,16 +113,20 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
       <Paper square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, borderRight: '1px solid #e8eeea', display: { xs: 'none', md: 'block' } }}>
         <Typography fontSize={22} fontWeight={900} color={green} sx={{ mb: 3 }}>EatLog <Typography component="span" color="text.secondary" fontSize={13}>CRM</Typography></Typography>
         <Button fullWidth sx={{ justifyContent: 'flex-start', mb: 2 }} onClick={onExit}>← 고객 화면</Button>
-        <Stack spacing={0.5}>{crmNav.map((label) => <Button key={label} onClick={() => setActive(label)} variant={active === label ? 'contained' : 'text'} sx={{ justifyContent: 'flex-start' }}>{label}</Button>)}</Stack>
+        <Stack spacing={0.5}>{crmNav.map((label) => <Button key={label} onClick={() => setActive(label)} variant={active === label ? 'contained' : 'text'} sx={{ justifyContent: 'flex-start' }}>{label === '방문·주문' ? '가상 POS · 방문/주문' : label}</Button>)}</Stack>
         <Box sx={{ position: 'absolute', bottom: 18, left: 18 }}><Typography variant="caption" color="text.secondary">{store.name} · {store.role_code}</Typography></Box>
       </Paper>
       <Box sx={{ ml: { xs: 0, md: '230px' }, width: '100%', p: { xs: 2, md: 4 }, maxWidth: 1440, mx: { xs: 0, md: 'auto' } }}>
+        <Stack component="nav" aria-label="매장 CRM 메뉴" direction="row" spacing={1} sx={{ display: { xs: 'flex', md: 'none' }, overflowX: 'auto', pb: 1.5, mb: 1.5 }}>
+          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => setActive(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label === '방문·주문' ? '가상 POS' : label}</Button>)}
+        </Stack>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
-          <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active}</Typography><Typography variant="body2" color="text.secondary">{store.name} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
+          <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active === '방문·주문' ? '가상 POS · 방문/주문' : active}</Typography><Typography variant="body2" color="text.secondary">{store.name} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
           <Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => setToast('최신 매장 정보를 불러왔습니다.')}>새로고침</Button><Button variant="contained" onClick={() => setToast('내보내기 파일을 준비했습니다.')}>내보내기</Button></Stack>
         </Stack>
         {isDashboard ? (
           <>
+            <Button variant="contained" onClick={() => setActive('방문·주문')} sx={{ mb: 2 }}>가상 POS 열기</Button>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2.5 }}>{['오늘 예약', '현재 웨이팅', '오늘 방문', '오늘 매출'].map((label) => <Card key={label} sx={{ flex: 1 }}><CardContent><Typography color="text.secondary">{label}</Typography><Typography variant="h4" fontWeight={900} sx={{ my: 1 }}>—</Typography><Chip size="small" label="실제 데이터 연결 전" /></CardContent></Card>)}</Stack>
             <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
               <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800}>매출 · 방문 추이</Typography><Box sx={{ height: 220, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>분석 API 연결 후 표시됩니다.</Box></CardContent></Card>
@@ -125,6 +134,8 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
             </Stack>
             <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>다음 고객관리 행동</Typography><Alert severity="info">고객 방문 기록이 쌓이면 이 영역에서 확인할 수 있습니다.</Alert></CardContent></Card>
           </>
+        ) : active === '예약·좌석' || active === '웨이팅' ? (
+          <CrmBookingPages kind={active} store={store} onOpenPos={() => setActive('방문·주문')} />
         ) : active === '방문·주문' || active === '고객 CRM' ? (
           <CrmPosPages active={active} store={store} />
         ) : (

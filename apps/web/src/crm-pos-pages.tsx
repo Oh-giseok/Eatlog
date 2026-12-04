@@ -13,6 +13,7 @@ type CrmVisit = { visit: Visit; customers: VisitCustomer[]; orders: { id: string
 type PosVisit = { visit: { visit_id: string; store_id: string; status: string; table_id: string; verified_store_customer_id?: string | null }; orders: PosOrder[] };
 type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: { id: string; amount: string; currency: string; method_code: string; status: string; paid_at: string }[] };
 type MenuLine = { menu_item_id: string; quantity: string };
+type PosTable = { table_id: string; label: string; min_capacity: number; max_capacity: number };
 
 class CrmApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -74,7 +75,7 @@ const currency = (amount: string | number, unit: string) => `${new Intl.NumberFo
 const makeKey = () => crypto.randomUUID();
 
 export function CrmPosPages({ active, store }: { active: string; store: StoreAccess }) {
-  const [demoMode, setDemoMode] = React.useState(true);
+  const [demoMode, setDemoMode] = React.useState(false);
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [selectedVisitId, setSelectedVisitId] = React.useState('');
   const [crmVisit, setCrmVisit] = React.useState<CrmVisit | null>(null);
@@ -82,7 +83,10 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
   const [customers, setCustomers] = React.useState<Customer[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = React.useState('');
   const [notes, setNotes] = React.useState<Note[]>([]);
-  const [reservationId, setReservationId] = React.useState('');
+  const [posTables, setPosTables] = React.useState<PosTable[]>([]);
+  const [walkInTable, setWalkInTable] = React.useState('');
+  const [walkInParty, setWalkInParty] = React.useState(2);
+  const walkInKey = React.useRef(makeKey());
   const [noteDraft, setNoteDraft] = React.useState('');
   const [lines, setLines] = React.useState<MenuLine[]>([{ menu_item_id: '', quantity: '1' }]);
   const [paymentAmounts, setPaymentAmounts] = React.useState<Record<string, string>>({});
@@ -121,9 +125,26 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
 
   React.useEffect(() => {
     setError(''); setNotice('');
-    if (active === '방문·주문') void loadVisits();
+    if (active === '방문·주문') {
+      void loadVisits();
+      void api<PosTable[]>(`/stores/${pathId(store.store_id)}/visits/tables`).then(setPosTables).catch(() => setPosTables([]));
+    }
     if (active === '고객 CRM') void loadCustomers();
   }, [active, loadVisits, loadCustomers]);
+
+  const createWalkIn = async () => {
+    if (!walkInTable || walkInParty < 1) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const visit = await api<{ visit_id: string }>(`/stores/${pathId(store.store_id)}/visits/walk-in`, {
+        method: 'POST', body: JSON.stringify({ source_key: walkInKey.current, table_id: walkInTable, party_size: walkInParty }),
+      });
+      walkInKey.current = makeKey(); setWalkInTable('');
+      await loadVisits(); setSelectedVisitId(visit.visit_id);
+      setNotice('현장 방문을 등록했습니다. 같은 테이블의 예약은 차단됩니다.');
+    } catch (cause) { setError(errorText(cause, 'seating.manage')); }
+    finally { setBusy(false); }
+  };
 
   React.useEffect(() => {
     if (active !== '방문·주문' || !selectedVisitId) { setCrmVisit(null); setPosVisit(null); return; }
@@ -154,19 +175,6 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
   }, [store.store_id]);
 
   React.useEffect(() => { if (active === '고객 CRM' && selectedCustomerId) void loadNotes(selectedCustomerId); }, [active, selectedCustomerId, loadNotes]);
-
-  const admitReservation = async () => {
-    const id = reservationId.trim();
-    if (!id) { setError('방문 처리할 예약 ID를 입력해 주세요.'); return; }
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const result = await api<{ reservation_id: string; visit_id: string; status: string }>(`/stores/${pathId(store.store_id)}/reservations/${pathId(id)}/admit`, { method: 'POST', body: JSON.stringify({}) });
-      if (!result.visit_id) throw new Error('입장은 처리됐지만 방문 ID가 응답에 없습니다. 예약 상태를 새로고침해 확인해 주세요.');
-      setNotice(`입장을 확인했습니다. 방문 ${result.visit_id}`); setReservationId('');
-      setSelectedVisitId(result.visit_id); await loadVisits(); setSelectedVisitId(result.visit_id);
-    } catch (cause) { setError(errorText(cause, 'reservations.manage')); }
-    finally { setBusy(false); }
-  };
 
   const createOrder = async () => {
     if (!selectedVisitId) return;
@@ -259,9 +267,16 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
       <Card variant="outlined" sx={{ borderColor: '#d8e1e1' }}><CardContent>
         <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }} gap={1.5}>
           <Box><Typography variant="h6" fontWeight={800}>01　테이블 · 방문 선택</Typography><Typography variant="body2" color="text.secondary">실제 입장 처리된 방문을 선택해야 주문과 결제를 기록할 수 있습니다.</Typography></Box>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ minWidth: { md: 460 } }}><TextField fullWidth size="small" label="예약 ID로 방문 확인" value={reservationId} onChange={(event) => setReservationId(event.target.value)} /><Button variant="contained" disabled={busy} onClick={() => void admitReservation()} sx={{ bgcolor: '#087f78', whiteSpace: 'nowrap', '&:hover, &:active': { bgcolor: '#087f78' } }}>방문 확인</Button><Button variant="outlined" disabled={loading} onClick={() => void loadVisits()} sx={{ whiteSpace: 'nowrap' }}>새로고침</Button></Stack>
+          <Button variant="outlined" disabled={loading} onClick={() => void loadVisits()}>새로고침</Button>
         </Stack>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>예약 목록 조회 API는 아직 연결되지 않아 예약 ID를 직접 입력합니다. 예약이 없으면 매장 배치도에 테이블을 설정한 뒤 현장 방문으로 등록해야 합니다.</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>예약·좌석 또는 웨이팅에서 입장 처리한 방문이 여기에 표시됩니다.</Typography>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 2 }}>
+          <TextField select size="small" label="현장 방문 테이블" value={walkInTable} onChange={event => setWalkInTable(event.target.value)} sx={{ minWidth: 170 }}>
+            {posTables.filter(table => walkInParty >= table.min_capacity && walkInParty <= table.max_capacity).map(table => <MenuItem key={table.table_id} value={table.table_id}>{table.label} · {table.max_capacity}인</MenuItem>)}
+          </TextField>
+          <TextField size="small" type="number" label="인원" value={walkInParty} onChange={event => setWalkInParty(Number(event.target.value))} inputProps={{ min: 1 }} sx={{ width: 100 }} />
+          <Button variant="contained" disabled={busy || !walkInTable || walkInParty < 1} onClick={() => void createWalkIn()}>현장 착석 등록</Button>
+        </Stack>
       </CardContent></Card>
       {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#eef7f6', borderColor: '#cbe3df' }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center"><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#087f78', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posVisit?.visit?.table_id ? `테이블 ${posVisit.visit.table_id}` : '방문'} · {posVisit?.visit?.status === 'arrived' ? '이용 중' : posVisit?.visit?.status || '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary">{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · {selectedVisitId}</Typography></Stack><Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack>

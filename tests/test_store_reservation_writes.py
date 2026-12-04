@@ -83,6 +83,59 @@ class StoreReservationWriteTests(unittest.TestCase):
         )
         self.client.cookies.set(auth.COOKIE, token)
 
+    def test_app_reservation_appears_in_store_queue_before_pos_visit(self):
+        reservation_id, _ = self.add_reservation(minutes_late=-30)
+        result = self.client.get(f"/stores/{self.store}/reservations")
+        self.assertEqual(result.status_code, 200, result.text)
+        row = next(item for item in result.json() if item["reservation_id"] == str(reservation_id))
+        self.assertEqual(row["booked_by_account_id"], str(self.customer))
+        self.assertEqual(row["table_id"], str(self.table))
+        self.assertIsNone(row["visit_id"])
+
+    def test_customer_api_booking_is_visible_to_store_without_pos_visit(self):
+        self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))
+        self.conn.execute(
+            "UPDATE operating_policies SET slot_minutes=15,no_show_grace_minutes=10 WHERE id=%s",
+            (self.policy,),
+        )
+        self.sign_in(self.customer)
+        booked = self.client.post("/customer/me/reservations", json={
+            "store_id": str(self.store), "table_id": str(self.table),
+            "scheduled_start": (self.now + timedelta(minutes=30)).isoformat(), "party_size": 2,
+        })
+        self.assertEqual(booked.status_code, 201, booked.text)
+        reservation_id = booked.json()["id"]
+        self.sign_in(self.owner)
+        queue = self.client.get(f"/stores/{self.store}/reservations")
+        self.assertEqual(queue.status_code, 200, queue.text)
+        item = next(row for row in queue.json() if row["reservation_id"] == reservation_id)
+        self.assertEqual(item["booked_by_account_id"], str(self.customer))
+        self.assertIsNone(item["visit_id"])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM visits WHERE reservation_id=%s", (reservation_id,),
+        ).fetchone()["n"], 0)
+
+    def test_phone_reservation_retry_keeps_one_booking_without_fake_customer(self):
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=15 WHERE id=%s", (self.policy,))
+        key = str(uuid4())
+        body = {"request_key": key, "contact_name": "전화 고객", "contact_phone": "010-1234-5678",
+                "table_id": str(self.table), "scheduled_start": (self.now + timedelta(minutes=30)).isoformat(),
+                "party_size": 2}
+        first = self.client.post(f"/stores/{self.store}/reservations", json=body)
+        self.assertEqual(first.status_code, 201, first.text)
+        second = self.client.post(f"/stores/{self.store}/reservations", json=body)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(first.json()["reservation_id"], second.json()["reservation_id"])
+        stored = self.conn.execute(
+            "SELECT booked_by_account_id,store_customer_id,contact_name_snapshot FROM reservations WHERE id=%s",
+            (first.json()["reservation_id"],),
+        ).fetchone()
+        self.assertIsNone(stored["booked_by_account_id"])
+        self.assertIsNone(stored["store_customer_id"])
+        self.assertEqual(stored["contact_name_snapshot"], "전화 고객")
+        changed = self.client.post(f"/stores/{self.store}/reservations", json={**body, "contact_name": "다른 사람"})
+        self.assertEqual(changed.status_code, 409, changed.text)
+
     def add_reservation(self, minutes_late=20):
         reservation_id = uuid4()
         start = self.now - timedelta(minutes=minutes_late)

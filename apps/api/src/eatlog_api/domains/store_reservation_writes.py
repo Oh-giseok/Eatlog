@@ -6,10 +6,10 @@ allocation, visit and event changes are checked and saved in one transaction.
 
 from datetime import datetime, timedelta
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, PositiveInt
 from psycopg import errors
 
 from eatlog_api import auth
@@ -35,6 +35,126 @@ class ReservationState(BaseModel):
     store_id: UUID
     status: str
     visit_id: UUID | None = None
+
+
+class PhoneReservationRequest(BaseModel):
+    request_key: UUID
+    contact_name: str = Field(min_length=1, max_length=120)
+    contact_phone: str = Field(min_length=5, max_length=40)
+    table_id: UUID
+    scheduled_start: AwareDatetime
+    party_size: PositiveInt
+
+
+@router.get("/tables")
+def list_store_booking_tables(
+    store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+) -> list[dict]:
+    with transaction(store_id, account["id"]) as (conn, _):
+        return [dict(row) for row in conn.execute(
+            """SELECT id AS table_id,label,min_capacity,max_capacity
+               FROM seating_resources WHERE store_id=%s AND is_active AND resource_kind='table'
+               ORDER BY label""", (store_id,),
+        ).fetchall()]
+
+
+@router.get("")
+def list_store_reservations(
+    store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+) -> list[dict]:
+    """App and phone bookings share one staff-visible queue; visits appear only after admission."""
+    with transaction(store_id, account["id"]) as (conn, _):
+        rows = conn.execute(
+            """SELECT r.id AS reservation_id,r.store_id,r.status,r.party_size,
+                      r.scheduled_start,r.scheduled_end,r.booked_by_account_id,
+                      r.contact_name_snapshot,r.contact_phone_snapshot,
+                      a.display_name AS account_name,seat.resource_id AS table_id,
+                      resource.label AS table_label,v.id AS visit_id
+               FROM reservations r
+               LEFT JOIN accounts a ON a.id=r.booked_by_account_id
+               LEFT JOIN LATERAL (
+                   SELECT resource_id FROM seat_allocations
+                   WHERE store_id=r.store_id AND reservation_id=r.id
+                   ORDER BY is_blocking DESC,starts_at DESC LIMIT 1
+               ) seat ON true
+               LEFT JOIN seating_resources resource ON resource.id=seat.resource_id
+               LEFT JOIN visits v ON v.store_id=r.store_id AND v.reservation_id=r.id
+               WHERE r.store_id=%s AND r.scheduled_start >= now() - interval '7 days'
+               ORDER BY r.scheduled_start,r.id LIMIT 200""",
+            (store_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+@router.post("", status_code=201, response_model=ReservationState)
+def create_phone_reservation(
+    store_id: UUID, request: PhoneReservationRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> ReservationState:
+    """Staff-entered phone booking; its stable request key makes retries safe."""
+    if not request.contact_name.strip() or not request.contact_phone.strip():
+        raise HTTPException(422, detail={"code": "RESERVATION_CONTACT_REQUIRED"})
+    reservation_id = uuid5(NAMESPACE_URL, f"eatlog:phone-reservation:{store_id}:{request.request_key}")
+    with transaction(store_id, account["id"]) as (conn, now):
+        old = conn.execute(
+            """SELECT r.*,sa.resource_id FROM reservations r
+               LEFT JOIN seat_allocations sa ON sa.store_id=r.store_id AND sa.reservation_id=r.id
+               WHERE r.id=%s AND r.store_id=%s ORDER BY sa.is_blocking DESC LIMIT 1""",
+            (reservation_id, store_id),
+        ).fetchone()
+        if old:
+            if (old["contact_name_snapshot"] != request.contact_name.strip()
+                    or old["contact_phone_snapshot"] != request.contact_phone.strip()
+                    or old["scheduled_start"] != request.scheduled_start
+                    or old["party_size"] != request.party_size
+                    or old["resource_id"] != request.table_id):
+                raise conflict("RESERVATION_REQUEST_KEY_CONFLICT")
+            return response(conn, old)
+        policy_id = booking_schedule.active_policy_id(conn, store_id)
+        policy = conn.execute(
+            """SELECT reservation_enabled,occupancy_minutes,no_show_grace_minutes
+               FROM operating_policies WHERE id=%s AND store_id=%s""", (policy_id, store_id),
+        ).fetchone()
+        if not policy["reservation_enabled"] or not policy["occupancy_minutes"]:
+            raise conflict("RESERVATIONS_UNAVAILABLE")
+        if request.scheduled_start <= now:
+            raise conflict("RESERVATION_TIME_PASSED")
+        end = request.scheduled_start + timedelta(minutes=policy["occupancy_minutes"])
+        hold_end = request.scheduled_start + timedelta(
+            minutes=max(policy["occupancy_minutes"], policy["no_show_grace_minutes"] or 0),
+        )
+        plan_id = booking_schedule.published_plan_id(conn, store_id, request.scheduled_start)
+        booking_schedule.validate_reservation_slot(
+            conn, store_id, policy_id, plan_id, request.scheduled_start, end,
+        )
+        plan = booking_storage.load_registered_floor_plan(
+            conn, store_id=store_id, floor_plan_id=plan_id,
+            starts_at=request.scheduled_start, ends_at=hold_end, party_size=request.party_size,
+        )
+        if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
+            raise conflict("TABLE_UNAVAILABLE")
+        conn.execute(
+            """INSERT INTO reservations
+               (id,store_id,recorded_by_account_id,policy_id,party_size,scheduled_start,
+                scheduled_end,contact_name_snapshot,contact_phone_snapshot,status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'confirmed')""",
+            (reservation_id, store_id, account["id"], policy_id, request.party_size,
+             request.scheduled_start, end, request.contact_name.strip(), request.contact_phone.strip()),
+        )
+        conn.execute(
+            """INSERT INTO seat_allocations
+               (id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'allocated')""",
+            (uuid4(), store_id, request.table_id, plan_id, reservation_id,
+             request.scheduled_start, hold_end),
+        )
+        conn.execute(
+            """INSERT INTO reservation_events
+               (id,reservation_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (%s,%s,%s,'phone_reservation_created','confirmed',%s)""",
+            (uuid4(), reservation_id, account["id"], now),
+        )
+        return ReservationState(reservation_id=reservation_id, store_id=store_id, status="confirmed")
 
 
 def conflict(code: str) -> HTTPException:

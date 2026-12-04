@@ -1,5 +1,11 @@
 # 유즈케이스 추적표
 
+**2026-12-04 다음 단계 사양(구현 전):** [매장 설정→공개·검색→예약·웨이팅→이용기록→불편 접수·리뷰 사양서](../architecture/crm-customer-next-phase-spec-2026-12-04.md)는 M01~M05·M06·M08~M09·M11, C02~C08·C12, CX02를 1번 화면 흐름과 2번 배치 참고안에 대조한다. `stores`·`menu_items`·`operating_hours`·`operating_policies`·`seating_resources`·`floor_plan_versions`·`reservations`·`waitlist_entries`·`visits`·`complaints`와 리뷰 후보 엔터티, [V23](verification-scenarios.md)을 연결한다. 신규 설정/공개/불편 접수/리뷰 API·화면은 **미구현**이며 현재 예약/웨이팅/방문 API의 연결 상태는 아래 기록과 구분한다.
+
+**2026-12-04 예약·웨이팅→CRM→POS 화면 연결:** 고객 검색·좌석 선택·예약·웨이팅 신청·본인 예약 목록(C02·C05~C07, CM03·CM08~CM14)을 `customer-booking-flow.tsx`에서 기존 `discovery`·`booking` API에 연결했다. 매장 B02·B03·B04·B35(M04·M05·M06·M08)는 `crm-booking-pages.tsx`에서 앱 예약/웨이팅 자동 목록, 전화 예약 이름·연락처 접수, 현장 익명 웨이팅 접수, 호출·입장 버튼을 `store_reservation_writes`·`store_waitlist_calls`에 연결했다. 예약·호출 자체는 `reservations`·`waitlist_entries`·`seat_allocations`에만 남고, 실제 입장 시 `visits`가 생성되어 `CrmPosPages`의 실방문 목록에 표시된다. POS는 익명 현장 착석을 `store_visit_writes`로 직접 등록할 수도 있다. 전화/익명 접수는 `booked_by_account_id`·`store_customer_id`를 임의 생성하지 않는다. [V22](verification-scenarios.md)에서 API·DB 경계를 검증했다. 브라우저의 실제 고객/직원 계정 왕복 시현과 배치도/메뉴 설정 UI는 추가 확인이 필요하다.
+
+**2026-12-04 M06/B35 POS 진입 보정:** `work-pages.tsx`의 CRM 방문·주문 메뉴를 `가상 POS · 방문/주문`으로 표시하고 대시보드 바로가기와 모바일 가로 메뉴를 추가했다. 같은 `CrmPosPages`와 `visits`·`sales_orders`·`payments` 흐름을 사용하며 웹 빌드로 확인했다. 모바일 브라우저 직접 시현은 남아 있다.
+
 **2026-12-04 A01~A02 로그인 상태 표시 수정:** 1번 공통 진입·고객 홈 C01·C02·C24·C34와 매장 전환 B38에서 `social.callback`→`auth_sessions` HttpOnly 쿠키→`auth/me`→`main.tsx` 세션 라우팅→`customer-pages.tsx` 홈 상단 계정/매장 전환 버튼을 연결했다. 로그인 상태에서 `page=login`·`page=signup`으로 재진입하지 않고 고객 홈으로 돌린다. `store_staff` 소속이 없으면 매장 등록 화면으로, 있으면 접근 검사 뒤 CRM으로 분기한다. [V01](verification-scenarios.md)의 제공자 공통 콜백·세션·매장 접근 통합 테스트와 웹 빌드를 확인했다. 실제 Google·Naver·Kakao 제공자 왕복은 계정별 현장 시현이 남아 있다.
 
 **2026-12-04 CRM·가상 POS 6~7단계 갱신:** 1번 와이어프레임 CM15·B04·B07·B35의 C08·M04·M06~M09·M17을 `store_reservation_writes`·`customer_crm`·`store_crm`·`store_visit_writes`와 `visits`·`visit_customers`·`sales_orders`·`sales_order_items`·`sales_order_events`·`payments`·`payment_customer_attributions`에 연결했다. `0012`는 결제 전 주문 수정·취소 이력을 보존한다. [V21](verification-scenarios.md)에서 예약부터 퇴장까지 같은 방문 ID, 익명·권한·동시 좌석 요청·재시도·첫 결제 후 변경 거부를 API/DB로 검증했다. 화면·환불·직원 기본 역할표는 미구현이다. [팀원 인계서](../team/crm-pos-backend-handoff-2026-12-04.md)에 요청·응답과 실행법을 기록했다.
