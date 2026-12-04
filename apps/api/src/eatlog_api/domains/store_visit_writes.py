@@ -7,8 +7,9 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from psycopg import errors
+from psycopg.types.json import Jsonb
 
 from eatlog_api import auth
 from eatlog_api.domains.booking import booking_schedule, booking_storage
@@ -35,31 +36,35 @@ class VisitState(BaseModel):
 
 
 class OrderItemRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    quantity: int = Field(gt=0)
-    unit_price: Decimal = Field(ge=0, decimal_places=2)
-    discount_amount: Decimal = Field(default=Decimal(0), ge=0, decimal_places=2)
-
-    @model_validator(mode="after")
-    def discount_fits(self):
-        if self.discount_amount > self.quantity * self.unit_price:
-            raise ValueError("Discount exceeds item price")
-        return self
+    model_config = ConfigDict(extra="forbid")
+    menu_item_id: UUID
+    quantity: int = Field(gt=0, le=9_999_999)
 
 
 class OrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     source_key: str = Field(min_length=1, max_length=120)
-    currency: str = Field(default="KRW", min_length=3, max_length=3)
     items: list[OrderItemRequest] = Field(min_length=1)
 
 
-class PaymentRequest(BaseModel):
+class OrderChangeRequest(OrderRequest):
+    pass
+
+
+class OrderCancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     source_key: str = Field(min_length=1, max_length=120)
-    amount: Decimal = Field(gt=0, decimal_places=2)
+
+
+class PaymentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_key: str = Field(min_length=1, max_length=120)
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     method_code: str = Field(min_length=1, max_length=120)
+    visit_customer_id: UUID | None = None
 
 
-def authorize(conn, account_id: UUID, store_id: UUID, permission: str) -> None:
+def authorize(conn, account_id: UUID, store_id: UUID, permission: str):
     staff = conn.execute(
         """SELECT ss.role_code,ss.permissions FROM store_staff ss
            JOIN stores s ON s.id=ss.store_id JOIN accounts a ON a.id=ss.account_id
@@ -73,6 +78,7 @@ def authorize(conn, account_id: UUID, store_id: UUID, permission: str) -> None:
     permissions = staff["permissions"] if isinstance(staff["permissions"], dict) else {}
     if staff["role_code"] != "owner" and permissions.get(permission) is not True:
         raise HTTPException(403, detail={"code": "STORE_ACCESS_DENIED"})
+    return staff
 
 
 @contextmanager
@@ -116,6 +122,114 @@ def visit_state(conn, visit) -> VisitState:
     )
 
 
+def priced_menu_items(conn, store_id: UUID, items: list[OrderItemRequest]):
+    menu_items = []
+    for item in items:
+        menu = conn.execute(
+            """SELECT id,name,current_price,currency FROM menu_items
+               WHERE id=%s AND store_id=%s AND is_active FOR SHARE""",
+            (item.menu_item_id, store_id),
+        ).fetchone()
+        if menu is None:
+            raise conflict("MENU_ITEM_UNAVAILABLE")
+        menu_items.append((item, menu))
+    currency = menu_items[0][1]["currency"]
+    if any(menu["currency"] != currency for _, menu in menu_items):
+        raise conflict("ORDER_CURRENCY_MISMATCH")
+    gross = sum((item.quantity * menu["current_price"] for item, menu in menu_items), Decimal(0))
+    if gross <= 0 or gross > Decimal("9999999999.99"):
+        raise conflict("ORDER_TOTAL_INVALID")
+    return menu_items, currency, gross
+
+
+def insert_order_items(conn, store_id: UUID, visit_id: UUID, order_id: UUID, menu_items):
+    for item, menu in menu_items:
+        conn.execute(
+            """INSERT INTO sales_order_items
+               (id,store_id,visit_id,order_id,menu_item_id,name_snapshot,quantity,unit_price,
+                discount_amount,line_amount,status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,0,%s,'ordered')""",
+            (uuid4(), store_id, visit_id, order_id, item.menu_item_id, menu["name"], item.quantity,
+             menu["current_price"], item.quantity * menu["current_price"]),
+        )
+
+
+def order_snapshot(conn, order_id: UUID, store_id: UUID) -> dict:
+    order = conn.execute(
+        """SELECT id,visit_id,status,currency,gross_amount,discount_amount,net_amount
+           FROM sales_orders WHERE id=%s AND store_id=%s""", (order_id, store_id),
+    ).fetchone()
+    items = conn.execute(
+        """SELECT id,menu_item_id,name_snapshot,quantity,unit_price,discount_amount,
+                  line_amount,status FROM sales_order_items
+           WHERE order_id=%s AND store_id=%s ORDER BY created_at,id""",
+        (order_id, store_id),
+    ).fetchall()
+    attributions = conn.execute(
+        """SELECT a.order_item_id,a.visit_customer_id,a.attributed_quantity,a.attribution_kind
+           FROM item_customer_attributions a JOIN sales_order_items i
+             ON (i.id,i.store_id)=(a.order_item_id,a.store_id)
+           WHERE i.order_id=%s AND i.store_id=%s ORDER BY a.created_at,a.id""",
+        (order_id, store_id),
+    ).fetchall()
+    return {
+        "order_id": str(order["id"]), "visit_id": str(order["visit_id"]),
+        "status": order["status"], "currency": order["currency"],
+        "gross_amount": str(order["gross_amount"]),
+        "discount_amount": str(order["discount_amount"]),
+        "net_amount": str(order["net_amount"]),
+        "items": [{"id": str(item["id"]), "menu_item_id": str(item["menu_item_id"]),
+                   "name": item["name_snapshot"], "quantity": str(item["quantity"]),
+                   "unit_price": str(item["unit_price"]),
+                   "discount_amount": str(item["discount_amount"]),
+                   "line_amount": str(item["line_amount"]), "status": item["status"]}
+                  for item in items],
+        "item_customer_attributions": [
+            {"order_item_id": str(row["order_item_id"]),
+             "visit_customer_id": str(row["visit_customer_id"]),
+             "attributed_quantity": str(row["attributed_quantity"]) if row["attributed_quantity"] is not None else None,
+             "attribution_kind": row["attribution_kind"]}
+            for row in attributions
+        ],
+    }
+
+
+def change_fingerprint(event_type: str, items: list[OrderItemRequest] | None = None) -> dict:
+    return {"event_type": event_type,
+            "items": sorted([{"menu_item_id": str(item.menu_item_id), "quantity": item.quantity}
+                             for item in items], key=lambda row: (row["menu_item_id"], row["quantity"]))
+            if items is not None else []}
+
+
+def existing_change(conn, store_id: UUID, order_id: UUID, source_key: str,
+                    event_type: str, fingerprint: dict) -> dict | None:
+    event = conn.execute(
+        "SELECT order_id,event_type,request_fingerprint,after_snapshot FROM sales_order_events "
+        "WHERE store_id=%s AND source_key=%s FOR UPDATE",
+        (store_id, source_key),
+    ).fetchone()
+    if event is None:
+        return None
+    if (event["order_id"] != order_id or event["event_type"] != event_type
+            or event["request_fingerprint"] != fingerprint):
+        raise conflict("ORDER_CHANGE_SOURCE_KEY_CONFLICT")
+    return {key: event["after_snapshot"][key]
+            for key in ("order_id", "visit_id", "status", "net_amount", "currency")}
+
+
+def save_order_change(conn, store_id: UUID, order_id: UUID, actor_id: UUID,
+                      event_type: str, source_key: str, fingerprint: dict,
+                      before: dict, after: dict, now: datetime):
+    conn.execute(
+        """INSERT INTO sales_order_events
+           (id,store_id,order_id,actor_account_id,event_type,source_key,
+            request_fingerprint,before_snapshot,after_snapshot,occurred_at)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (uuid4(), store_id, order_id, actor_id, event_type, source_key,
+         Jsonb(fingerprint), Jsonb(before), Jsonb(after), now),
+    )
+
+
 @router.post("/walk-in", response_model=VisitState, status_code=201)
 def seat_walk_in(
     store_id: UUID, request: WalkInRequest,
@@ -147,7 +261,7 @@ def seat_walk_in(
             raise conflict("TABLE_UNAVAILABLE")
         if request.verified_store_customer_id:
             customer = conn.execute(
-                """SELECT id FROM store_customers WHERE id=%s AND store_id=%s AND status='active'
+                """SELECT id,current_account_id FROM store_customers WHERE id=%s AND store_id=%s AND status='active'
                    FOR SHARE""",
                 (request.verified_store_customer_id, store_id),
             ).fetchone()
@@ -168,9 +282,11 @@ def seat_walk_in(
         if request.verified_store_customer_id:
             conn.execute(
                 """INSERT INTO visit_customers
-                   (id,store_id,visit_id,store_customer_id,party_role,confirmed_by_account_id,confirmed_at)
-                   VALUES (%s,%s,%s,%s,'primary',%s,%s)""",
-                (uuid4(), store_id, visit_id, request.verified_store_customer_id, account["id"], now),
+                   (id,store_id,visit_id,store_customer_id,party_role,
+                    confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+                   VALUES (%s,%s,%s,%s,'primary',%s,%s,%s)""",
+                (uuid4(), store_id, visit_id, request.verified_store_customer_id,
+                 account["id"], customer["current_account_id"], now),
             )
         conn.execute(
             """INSERT INTO visit_events
@@ -246,9 +362,6 @@ def create_order(
 ) -> dict:
     with operation(store_id, account["id"], "pos.manage") as (conn, now):
         visit = visit_for_store(conn, store_id, visit_id)
-        gross = sum((item.quantity * item.unit_price for item in request.items), Decimal(0))
-        discount = sum((item.discount_amount for item in request.items), Decimal(0))
-        net = gross - discount
         existing = conn.execute(
             """SELECT * FROM sales_orders WHERE store_id=%s AND origin='virtual_pos' AND source_key=%s
                FOR UPDATE""",
@@ -256,46 +369,104 @@ def create_order(
         ).fetchone()
         if existing:
             items = conn.execute(
-                """SELECT name_snapshot,quantity,unit_price,discount_amount
+                """SELECT menu_item_id,quantity
                    FROM sales_order_items WHERE store_id=%s AND order_id=%s ORDER BY created_at,id""",
                 (store_id, existing["id"]),
             ).fetchall()
-            stored_items = sorted(
-                (row["name_snapshot"], row["quantity"], row["unit_price"], row["discount_amount"])
-                for row in items
-            )
-            requested_items = sorted(
-                (item.name, Decimal(item.quantity), item.unit_price, item.discount_amount)
-                for item in request.items
-            )
-            same_items = stored_items == requested_items
-            if (existing["visit_id"] != visit_id or existing["currency"] != request.currency
-                    or existing["gross_amount"] != gross or existing["discount_amount"] != discount
-                    or not same_items):
+            stored_items = sorted((str(row["menu_item_id"]), row["quantity"]) for row in items)
+            requested_items = sorted((str(item.menu_item_id), Decimal(item.quantity)) for item in request.items)
+            if existing["visit_id"] != visit_id or stored_items != requested_items:
                 raise conflict("ORDER_SOURCE_KEY_CONFLICT")
-            return {"order_id": existing["id"], "visit_id": visit_id, "net_amount": existing["net_amount"]}
+            return {"order_id": existing["id"], "visit_id": visit_id,
+                    "net_amount": existing["net_amount"], "currency": existing["currency"]}
         if visit["status"] != "arrived":
             raise conflict("VISIT_STATE_CONFLICT")
-        if net <= 0:
-            raise conflict("ORDER_TOTAL_INVALID")
+        menu_items, currency, gross = priced_menu_items(conn, store_id, request.items)
         order_id = uuid4()
         conn.execute(
             """INSERT INTO sales_orders
                (id,store_id,visit_id,origin,source_key,ordered_at,status,currency,
                 gross_amount,discount_amount,net_amount)
                VALUES (%s,%s,%s,'virtual_pos',%s,%s,'placed',%s,%s,%s,%s)""",
-            (order_id, store_id, visit_id, request.source_key, now, request.currency, gross, discount, net),
+            (order_id, store_id, visit_id, request.source_key, now, currency, gross, Decimal(0), gross),
         )
-        for item in request.items:
-            conn.execute(
-                """INSERT INTO sales_order_items
-                   (id,store_id,visit_id,order_id,name_snapshot,quantity,unit_price,
-                    discount_amount,line_amount,status)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'ordered')""",
-                (uuid4(), store_id, visit_id, order_id, item.name, item.quantity, item.unit_price,
-                 item.discount_amount, item.quantity * item.unit_price - item.discount_amount),
-            )
-        return {"order_id": order_id, "visit_id": visit_id, "net_amount": net}
+        insert_order_items(conn, store_id, visit_id, order_id, menu_items)
+        return {"order_id": order_id, "visit_id": visit_id, "net_amount": gross, "currency": currency}
+
+
+@router.patch("/{visit_id}/orders/{order_id}")
+def update_order(
+    store_id: UUID, visit_id: UUID, order_id: UUID, request: OrderChangeRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with operation(store_id, account["id"], "pos.manage") as (conn, now):
+        visit_for_store(conn, store_id, visit_id)
+        order = conn.execute(
+            "SELECT * FROM sales_orders WHERE id=%s AND store_id=%s AND visit_id=%s FOR UPDATE",
+            (order_id, store_id, visit_id),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(404, detail={"code": "ORDER_NOT_FOUND"})
+        fingerprint = change_fingerprint("order_edited", request.items)
+        replay = existing_change(conn, store_id, order_id, request.source_key, "order_edited", fingerprint)
+        if replay is not None:
+            return replay
+        if order["origin"] != "virtual_pos" or order["status"] != "placed":
+            raise conflict("ORDER_CHANGE_NOT_ALLOWED")
+        if conn.execute("SELECT 1 FROM payments WHERE store_id=%s AND order_id=%s LIMIT 1",
+                        (store_id, order_id)).fetchone():
+            raise conflict("ORDER_HAS_PAYMENT")
+        menu_items, currency, gross = priced_menu_items(conn, store_id, request.items)
+        before = order_snapshot(conn, order_id, store_id)
+        conn.execute(
+            """DELETE FROM item_customer_attributions a USING sales_order_items i
+               WHERE (a.order_item_id,a.store_id)=(i.id,i.store_id)
+                 AND i.order_id=%s AND i.store_id=%s""", (order_id, store_id),
+        )
+        conn.execute("DELETE FROM sales_order_items WHERE order_id=%s AND store_id=%s", (order_id, store_id))
+        conn.execute(
+            """UPDATE sales_orders
+               SET currency=%s,gross_amount=%s,discount_amount=0,net_amount=%s
+               WHERE id=%s AND store_id=%s""", (currency, gross, gross, order_id, store_id),
+        )
+        insert_order_items(conn, store_id, visit_id, order_id, menu_items)
+        after = order_snapshot(conn, order_id, store_id)
+        save_order_change(conn, store_id, order_id, account["id"], "order_edited",
+                          request.source_key, fingerprint, before, after, now)
+        return {key: after[key] for key in ("order_id", "visit_id", "status", "net_amount", "currency")}
+
+
+@router.post("/{visit_id}/orders/{order_id}/cancel")
+def cancel_order(
+    store_id: UUID, visit_id: UUID, order_id: UUID, request: OrderCancelRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with operation(store_id, account["id"], "pos.manage") as (conn, now):
+        visit_for_store(conn, store_id, visit_id)
+        order = conn.execute(
+            "SELECT * FROM sales_orders WHERE id=%s AND store_id=%s AND visit_id=%s FOR UPDATE",
+            (order_id, store_id, visit_id),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(404, detail={"code": "ORDER_NOT_FOUND"})
+        fingerprint = change_fingerprint("order_cancelled")
+        replay = existing_change(conn, store_id, order_id, request.source_key, "order_cancelled", fingerprint)
+        if replay is not None:
+            return replay
+        if order["origin"] != "virtual_pos" or order["status"] != "placed":
+            raise conflict("ORDER_CHANGE_NOT_ALLOWED")
+        if conn.execute("SELECT 1 FROM payments WHERE store_id=%s AND order_id=%s LIMIT 1",
+                        (store_id, order_id)).fetchone():
+            raise conflict("ORDER_HAS_PAYMENT")
+        before = order_snapshot(conn, order_id, store_id)
+        conn.execute("UPDATE sales_orders SET status='cancelled' WHERE id=%s AND store_id=%s",
+                     (order_id, store_id))
+        conn.execute("UPDATE sales_order_items SET status='cancelled' WHERE order_id=%s AND store_id=%s",
+                     (order_id, store_id))
+        after = order_snapshot(conn, order_id, store_id)
+        save_order_change(conn, store_id, order_id, account["id"], "order_cancelled",
+                          request.source_key, fingerprint, before, after, now)
+        return {key: after[key] for key in ("order_id", "visit_id", "status", "net_amount", "currency")}
 
 
 @router.post("/{visit_id}/orders/{order_id}/payments", status_code=201)
@@ -316,10 +487,27 @@ def record_payment(
             (store_id, request.source_key),
         ).fetchone()
         if existing:
+            attribution = conn.execute(
+                "SELECT visit_customer_id FROM payment_customer_attributions WHERE payment_id=%s",
+                (existing["id"],),
+            ).fetchone()
+            attributed_id = attribution["visit_customer_id"] if attribution else None
             if (existing["order_id"] != order_id or existing["amount"] != request.amount
-                    or existing["method_code"] != request.method_code):
+                    or existing["method_code"] != request.method_code
+                    or attributed_id != request.visit_customer_id):
                 raise conflict("PAYMENT_SOURCE_KEY_CONFLICT")
-            return {"payment_id": existing["id"], "order_id": order_id, "visit_id": visit_id}
+            return {"payment_id": existing["id"], "order_id": order_id,
+                    "visit_id": visit_id, "visit_customer_id": attributed_id}
+        if order["status"] == "cancelled":
+            raise conflict("ORDER_CANCELLED")
+        if request.visit_customer_id is not None:
+            participant = conn.execute(
+                """SELECT id FROM visit_customers
+                   WHERE id=%s AND store_id=%s AND visit_id=%s FOR SHARE""",
+                (request.visit_customer_id, store_id, visit_id),
+            ).fetchone()
+            if participant is None:
+                raise conflict("PAYMENT_CUSTOMER_NOT_ON_VISIT")
         paid = conn.execute(
             "SELECT coalesce(sum(amount),0) AS amount FROM payments WHERE store_id=%s AND order_id=%s AND status='paid'",
             (store_id, order_id),
@@ -334,9 +522,19 @@ def record_payment(
             (payment_id, store_id, order_id, request.source_key, request.amount,
              order["currency"], request.method_code, now),
         )
+        if request.visit_customer_id is not None:
+            conn.execute(
+                """INSERT INTO payment_customer_attributions
+                   (payment_id,order_id,store_id,visit_id,visit_customer_id,
+                    confirmed_by_account_id,confirmed_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (payment_id, order_id, store_id, visit_id, request.visit_customer_id,
+                 account["id"], now),
+            )
         if paid + request.amount == order["net_amount"]:
             conn.execute(
                 "UPDATE sales_orders SET status='paid' WHERE id=%s AND store_id=%s",
                 (order_id, store_id),
             )
-        return {"payment_id": payment_id, "order_id": order_id, "visit_id": visit_id}
+        return {"payment_id": payment_id, "order_id": order_id,
+                "visit_id": visit_id, "visit_customer_id": request.visit_customer_id}

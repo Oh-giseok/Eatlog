@@ -6,12 +6,15 @@ from .visit_history import VisitHistoryEntry, VisitHistoryLookup, create_visit_h
 
 
 def load_visit_history(account_id: UUID) -> list[VisitHistoryEntry]:
-    # Until historical linking is agreed, only expose visits explicitly confirmed by this account.
+    # The staff actor and the customer are different identities. The immutable
+    # confirmation snapshot prevents a later store-customer link from exposing
+    # visits that predate that link.
     with auth.connection() as conn:
         rows = conn.execute(
             """
             SELECT v.id, v.store_id, s.name AS store_name, v.arrived_at AS visited_at,
-                   coalesce(menu.items, '[]'::jsonb) AS menu_items
+                   coalesce(menu.items, '[]'::jsonb) AS menu_items,
+                   coalesce(paid.totals, '[]'::jsonb) AS personal_payments
             FROM visit_customers AS vc
             JOIN store_customers AS sc ON (sc.id, sc.store_id) = (vc.store_customer_id, vc.store_id)
             JOIN visits AS v ON (v.id, v.store_id) = (vc.visit_id, vc.store_id)
@@ -23,10 +26,23 @@ def load_visit_history(account_id: UUID) -> list[VisitHistoryEntry]:
                   ON (item.id, item.store_id, item.visit_id) = (a.order_item_id, a.store_id, a.visit_id)
                 WHERE (a.visit_customer_id, a.store_id, a.visit_id) = (vc.id, vc.store_id, vc.visit_id)
             ) AS menu ON true
-            WHERE sc.current_account_id = %s AND vc.confirmed_by_account_id = sc.current_account_id
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object('currency', t.currency, 'amount', t.amount::text)
+                                 ORDER BY t.currency) AS totals
+                FROM (
+                    SELECT p.currency,sum(p.amount) AS amount
+                    FROM payment_customer_attributions pca
+                    JOIN payments p ON p.id=pca.payment_id
+                    WHERE pca.visit_customer_id=vc.id AND pca.visit_id=vc.visit_id
+                      AND pca.store_id=vc.store_id AND p.status='paid'
+                    GROUP BY p.currency
+                ) AS t
+            ) AS paid ON true
+            WHERE sc.current_account_id = %s
+              AND vc.account_id_at_confirmation = %s
             ORDER BY v.arrived_at DESC, v.id
             """,
-            (account_id,),
+            (account_id, account_id),
         ).fetchall()
     return [VisitHistoryEntry.model_validate(row) for row in rows]
 

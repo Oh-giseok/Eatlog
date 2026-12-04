@@ -1,5 +1,13 @@
 # 검증
 
+2026-12-04 CRM·가상 POS 6~7단계: `0012`까지 적용한 별도 `EATLOG_TEST_DATABASE_URL`에서 `apps/api/.venv/Scripts/python.exe tests/integration_schema.py`와 `apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_reservation_writes tests.test_store_waitlist_calls tests.test_seat_lifecycle_flow tests.customer.test_postgres_reads tests.customer.test_visit_history -q`를 실행했습니다. 새 0001~0012 스키마·기존 0009→0012 이행과 API 42건이 통과했습니다. 예약→입장→고객 이력/CRM→주문 수정→분할 결제→퇴장, 익명 현장 방문, 중복 키, 첫 결제 후 변경 차단, 좌석 동시 요청을 포함합니다. 재현 절차는 [팀원 인계서](../docs/team/crm-pos-backend-handoff-2026-12-04.md)에 있습니다.
+
+2026-12-04 주문·결제 4~5단계: `tests.test_seat_lifecycle_flow`는 같은 매장 활성 메뉴 ID·수량만으로 서버 가격을 계산하고, 가격 조작·타 매장/비활성 메뉴를 거부하며, 가격 변경 후에도 동일 재시도 키로 주문을 복제하지 않는지 확인합니다. 전체/분할 결제를 확인 고객 둘과 미귀속 한 건으로 기록해 CRM 통화별 전체·개인·미귀속 금액과 고객 본인 이력을 비교하고, 초과 결제·재시도 본문 변경·방문 밖 고객 귀속을 거부합니다.
+
+2026-12-04 방문·CRM 2~3단계: `0011`은 방문 확인 직원과 고객 계정의 스냅샷을 분리합니다. `tests/integration_schema.py`로 새 0001~0011과 기존 0009→0011 이행을 확인하고, `tests.test_store_reservation_writes`, `tests.test_store_waitlist_calls`, `tests.test_seat_lifecycle_flow`, `tests.customer.test_postgres_reads`를 별도 테스트 DB에서 실행해 예약 입장·본인 이력·CRM 권한/메모·취소/노쇼 경계를 확인합니다. POS 결제 고객 귀속과 화면은 아직 검증 범위가 아닙니다.
+
+2026-12-04 DB 1단계: `tests/integration_schema.py`는 임시 스키마에서 전체 0001~0010 적용과 기존 방문·주문·결제 행을 보존한 0009→0010 업그레이드를 모두 롤백 검증합니다. 방문당 대표 고객 유일성과 결제 귀속의 결제·주문·방문·매장 일치도 검사합니다. 별도 테스트 DB에 0010을 적용한 뒤 `tests.test_seat_lifecycle_flow` 5건으로 기존 방문·가상 POS API 호환성을 확인했습니다. 예약 고객 연결·결제별 고객 귀속 API의 구현 검증은 다음 단계입니다.
+
 A02·M01의 신규 매장 등록→CRM 진입 API는 `0009`까지 적용한 별도 `*_test` DB에서 `apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_onboarding -v`로 확인합니다. 신규 소셜 계정, 원자적 매장·owner 생성, 재시도·동시 요청 중복 방지, 타 계정 접근 거부, 고객 비공개 경계를 검증합니다.
 
 A01~A02의 인증·권한 계약을 `test_auth_contract.py`와 `integration_auth.py`로 검증합니다. 저장소 루트에서 `uv run --project apps/api python -m unittest discover -s tests -p test_auth_contract.py -v`를 실행합니다. 실제 DB 검증은 별도의 `*_test` PostgreSQL 데이터베이스에 마이그레이션을 적용하고 `EATLOG_TEST_DATABASE_URL`을 지정한 뒤 `uv run --project apps/api python tests/integration_auth.py -v`를 실행합니다. 시드 계정 검증은 가상 계정을 심은 DB와 개인 `.private` 코드 파일을 준비한 뒤 `uv run --project apps/api python tests/smoke_seed_auth.py`로 실행합니다. 통합 테스트는 가상 계정·매장 행을 테스트 DB에 남깁니다. 자세한 결과는 [인증 구현 현황](../docs/architecture/auth-implementation.md)을 참조합니다.

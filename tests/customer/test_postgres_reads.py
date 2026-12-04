@@ -59,7 +59,7 @@ class PostgresCustomerReadsTests(unittest.TestCase):
             (store_customer, store),
         )
 
-        def record_visit(actor, arrived_at):
+        def record_visit(actor, arrived_at, confirmed_account_id=None):
             visit = uuid4()
             self.conn.execute(
                 """INSERT INTO visits(id, store_id, party_size, entry_channel, arrived_at, status)
@@ -67,21 +67,22 @@ class PostgresCustomerReadsTests(unittest.TestCase):
             )
             self.conn.execute(
                 """INSERT INTO visit_customers(id, store_id, visit_id, store_customer_id, party_role,
-                   confirmed_by_account_id, confirmed_at) VALUES (%s, %s, %s, %s, 'primary', %s, %s)""",
-                (uuid4(), store, visit, store_customer, actor, arrived_at),
+                   confirmed_by_account_id, account_id_at_confirmation, confirmed_at)
+                   VALUES (%s, %s, %s, %s, 'primary', %s, %s, %s)""",
+                (uuid4(), store, visit, store_customer, actor, confirmed_account_id, arrived_at),
             )
             return visit
 
         now = datetime.now(UTC)
         record_visit(staff, now - timedelta(days=1))
         self.conn.execute("UPDATE store_customers SET current_account_id = %s WHERE id = %s", (customer, store_customer))
-        record_visit(staff, now - timedelta(minutes=10))
-        own_visit = record_visit(customer, now)
+        staff_confirmed_visit = record_visit(staff, now - timedelta(minutes=10), customer)
+        own_visit = record_visit(customer, now, customer)
 
         self.sign_in(customer)
         history = self.client.get("/customer/me/visits")
         self.assertEqual(history.status_code, 200, history.text)
-        self.assertEqual([row["id"] for row in history.json()], [str(own_visit)])
+        self.assertEqual([row["id"] for row in history.json()], [str(own_visit), str(staff_confirmed_visit)])
 
         self.sign_in(staff)
         history = self.client.get("/customer/me/visits", params={"account_id": str(customer)})
@@ -213,8 +214,9 @@ class PostgresCustomerReadsTests(unittest.TestCase):
             )
             self.conn.execute(
                 """INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,
-                   confirmed_by_account_id,confirmed_at) VALUES (%s,%s,%s,%s,'test-guest',%s,now())""",
-                (participant, store, visit, customer, account),
+                   confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+                   VALUES (%s,%s,%s,%s,'test-guest',%s,%s,now())""",
+                (participant, store, visit, customer, account, account),
             )
         order = uuid4()
         self.conn.execute(

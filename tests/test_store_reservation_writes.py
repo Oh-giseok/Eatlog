@@ -1,6 +1,7 @@
 """M04 store reservation arrival writes against a rolled-back local PostgreSQL fixture."""
 
 import os
+import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -101,6 +102,204 @@ class StoreReservationWriteTests(unittest.TestCase):
 
     def url(self, reservation_id, action, store_id=None):
         return f"/stores/{store_id or self.store}/reservations/{reservation_id}/{action}"
+
+    def sign_in(self, account_id):
+        token = uuid4().hex
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,%s)",
+            (auth.digest(token), account_id, self.now + timedelta(hours=1)),
+        )
+        self.client.cookies.set(auth.COOKIE, token)
+
+    def test_admission_connects_booker_to_customer_history_and_store_crm(self):
+        reservation_id, _ = self.add_reservation(minutes_late=1)
+        admitted = self.client.post(self.url(reservation_id, "admit"), json={})
+        self.assertEqual(admitted.status_code, 200, admitted.text)
+        visit_id = admitted.json()["visit_id"]
+        linked = self.conn.execute(
+            """SELECT vc.store_customer_id,vc.confirmed_by_account_id,
+                      vc.account_id_at_confirmation,sc.current_account_id
+               FROM visit_customers vc JOIN store_customers sc ON sc.id=vc.store_customer_id
+               WHERE vc.visit_id=%s""", (visit_id,),
+        ).fetchone()
+        self.assertEqual(linked["confirmed_by_account_id"], self.owner)
+        self.assertEqual(linked["account_id_at_confirmation"], self.customer)
+        self.assertEqual(linked["current_account_id"], self.customer)
+        self.assertEqual(self.client.post(self.url(reservation_id, "admit"), json={}).json()["visit_id"], visit_id)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM visit_customers WHERE visit_id=%s", (visit_id,),
+        ).fetchone()["n"], 1)
+        order_id = uuid4()
+        self.conn.execute(
+            """INSERT INTO sales_orders(id,store_id,visit_id,origin,ordered_at,status,currency,
+                      gross_amount,discount_amount,net_amount)
+               VALUES (%s,%s,%s,'virtual_pos',%s,'placed','KRW',10000,0,10000)""",
+            (order_id, self.store, visit_id, self.now),
+        )
+        self.conn.execute(
+            """INSERT INTO payments(id,store_id,order_id,amount,currency,method_code,status,paid_at)
+               VALUES (%s,%s,%s,4000,'KRW','cash','paid',%s)""",
+            (uuid4(), self.store, order_id, self.now),
+        )
+        crm = self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}")
+        self.assertEqual(crm.status_code, 200, crm.text)
+        self.assertEqual(crm.json()["visit"]["id"], visit_id)
+        self.assertEqual(crm.json()["customers"][0]["store_customer_id"], str(linked["store_customer_id"]))
+        self.assertEqual(crm.json()["orders"][0]["paid_amount"], "4000.00")
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits").json()[0]["id"], visit_id)
+        self.sign_in(self.customer)
+        history = self.client.get("/customer/me/visits")
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual([v["id"] for v in history.json()], [visit_id])
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}").status_code, 403)
+
+    def test_conflicting_reservation_customer_rolls_back_visit(self):
+        reservation_id, _ = self.add_reservation(minutes_late=1)
+        wrong_customer = uuid4()
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'active')",
+            (wrong_customer, self.store, self.owner),
+        )
+        self.conn.execute("UPDATE reservations SET store_customer_id=%s WHERE id=%s", (wrong_customer, reservation_id))
+        result = self.client.post(self.url(reservation_id, "admit"), json={})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(result.json()["error"]["code"], "RESERVATION_CUSTOMER_IDENTITY_CONFLICT")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM visits WHERE reservation_id=%s", (reservation_id,),
+        ).fetchone()["n"], 0)
+
+    def test_admission_reuses_an_existing_matching_store_customer(self):
+        reservation_id, _ = self.add_reservation(minutes_late=1)
+        customer_id = uuid4()
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'active')",
+            (customer_id, self.store, self.customer),
+        )
+        result = self.client.post(self.url(reservation_id, "admit"), json={})
+        self.assertEqual(result.status_code, 200, result.text)
+        linked = self.conn.execute(
+            "SELECT store_customer_id FROM visit_customers WHERE visit_id=%s", (result.json()["visit_id"],),
+        ).fetchone()
+        self.assertEqual(linked["store_customer_id"], customer_id)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM store_customers WHERE store_id=%s AND current_account_id=%s",
+            (self.store, self.customer),
+        ).fetchone()["n"], 1)
+
+    def test_booking_to_departure_keeps_one_visit_and_split_payment_history(self):
+        reservation_id, _ = self.add_reservation(minutes_late=1)
+        admitted = self.client.post(self.url(reservation_id, "admit"), json={})
+        self.assertEqual(admitted.status_code, 200, admitted.text)
+        visit_id = admitted.json()["visit_id"]
+        participant = self.conn.execute(
+            "SELECT id FROM visit_customers WHERE visit_id=%s", (visit_id,),
+        ).fetchone()["id"]
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}").json()
+                         ["visit"]["id"], visit_id)
+        menu = uuid4()
+        self.conn.execute(
+            """INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active)
+               VALUES (%s,%s,'예약 식사',10000,'KRW',true)""", (menu, self.store),
+        )
+        order_url = f"/stores/{self.store}/visits/{visit_id}/orders"
+        created = self.client.post(
+            order_url, json={"source_key": "booking-order",
+                             "items": [{"menu_item_id": str(menu), "quantity": 2}]},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        order_id = created.json()["order_id"]
+        edited = self.client.patch(
+            f"{order_url}/{order_id}",
+            json={"source_key": "booking-edit", "items": [{"menu_item_id": str(menu), "quantity": 1}]},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["net_amount"], "10000.00")
+        pay_url = f"{order_url}/{order_id}/payments"
+        first = self.client.post(pay_url, json={"source_key": "booking-pay-one", "amount": "6000.00",
+                                                "method_code": "card", "visit_customer_id": str(participant)})
+        self.assertEqual(first.status_code, 201, first.text)
+        second = self.client.post(pay_url, json={"source_key": "booking-pay-two", "amount": "4000.00",
+                                                 "method_code": "cash"})
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(self.client.post(pay_url, json={"source_key": "booking-pay-one", "amount": "6000.00",
+                                                         "method_code": "card", "visit_customer_id": str(participant)})
+                         .json()["payment_id"], first.json()["payment_id"])
+        self.assertEqual(self.client.patch(
+            f"{order_url}/{order_id}", json={"source_key": "late-edit",
+                                            "items": [{"menu_item_id": str(menu), "quantity": 2}]},
+        ).json()["error"]["code"], "ORDER_CHANGE_NOT_ALLOWED")
+        crm = self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}")
+        self.assertEqual(crm.status_code, 200, crm.text)
+        self.assertEqual(crm.json()["payment_totals_by_currency"][0]["paid_amount"], "10000.00")
+        self.assertEqual(crm.json()["payment_totals_by_currency"][0]["attributed_amount"], "6000.00")
+        self.assertEqual(crm.json()["payment_totals_by_currency"][0]["unattributed_amount"], "4000.00")
+        self.sign_in(self.customer)
+        own = self.client.get("/customer/me/visits")
+        self.assertEqual([row["id"] for row in own.json()], [visit_id])
+        self.assertEqual(own.json()[0]["personal_payments"], [{"currency": "KRW", "amount": "6000.00"}])
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}").status_code, 403)
+        self.sign_in(self.owner)
+        departed = self.client.post(f"/stores/{self.store}/visits/{visit_id}/depart")
+        self.assertEqual(departed.status_code, 200, departed.text)
+        self.assertEqual(departed.json()["status"], "completed")
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}").json()
+                         ["visit"]["status"], "completed")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM visits WHERE reservation_id=%s", (reservation_id,),
+        ).fetchone()["n"], 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM seat_allocations WHERE visit_id=%s AND is_blocking", (visit_id,),
+        ).fetchone()["n"], 0)
+
+    def test_crm_customer_notes_require_explicit_store_permissions(self):
+        reservation_id, _ = self.add_reservation(minutes_late=1)
+        visit_id = self.client.post(self.url(reservation_id, "admit"), json={}).json()["visit_id"]
+        customer_id = self.conn.execute(
+            "SELECT store_customer_id FROM visit_customers WHERE visit_id=%s", (visit_id,),
+        ).fetchone()["store_customer_id"]
+        base = f"/stores/{self.store}/crm/customers/{customer_id}"
+        self.assertEqual(self.client.get(base).json()["visits"][0]["id"], visit_id)
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/customers").json()[0]["id"], str(customer_id))
+        created = self.client.post(f"{base}/notes", json={"body": " 예약 확인 "})
+        self.assertEqual(created.status_code, 201, created.text)
+        note_id = created.json()["id"]
+        self.assertEqual(created.json()["body"], "예약 확인")
+        self.assertEqual(self.client.get(f"{base}/notes").json()[0]["id"], note_id)
+        self.assertEqual(self.client.get(f"/stores/{self.other_store}/crm/customers/{customer_id}").status_code, 403)
+        self.conn.execute(
+            "INSERT INTO store_staff(id,store_id,account_id,role_code,status) VALUES (%s,%s,%s,'owner','active')",
+            (uuid4(), self.other_store, self.owner),
+        )
+        self.assertEqual(self.client.get(f"/stores/{self.other_store}/crm/customers/{customer_id}").status_code, 404)
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/customers/{uuid4()}").status_code, 404)
+
+        staff = uuid4()
+        self.conn.execute(
+            "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','store','Staff')", (staff,),
+        )
+        self.conn.execute(
+            """INSERT INTO store_staff(id,store_id,account_id,role_code,status,permissions)
+               VALUES (%s,%s,%s,'hall','active',%s::jsonb)""",
+            (uuid4(), self.store, staff, json.dumps({"visits.read": True, "crm.customers.read": True,
+                                                    "crm.notes.read": True})),
+        )
+        self.sign_in(staff)
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}").status_code, 200)
+        self.assertEqual(self.client.get(base).status_code, 200)
+        self.assertEqual(self.client.get(f"{base}/notes").status_code, 200)
+        self.assertEqual(self.client.post(f"{base}/notes", json={"body": "blocked"}).status_code, 403)
+        self.conn.execute(
+            "UPDATE store_staff SET permissions=%s::jsonb WHERE account_id=%s AND store_id=%s",
+            (json.dumps({"crm.notes.write": True}), staff, self.store),
+        )
+        self.assertEqual(self.client.get(base).status_code, 403)
+        self.assertEqual(self.client.get(f"{base}/notes").status_code, 403)
+        self.assertEqual(self.client.patch(f"{base}/notes/{note_id}", json={"body": "other's note"}).status_code, 403)
+        own_note = self.client.post(f"{base}/notes", json={"body": "직원 메모"})
+        self.assertEqual(own_note.status_code, 201, own_note.text)
+        self.assertEqual(self.client.patch(f"{base}/notes/{own_note.json()['id']}", json={"body": "수정"}).status_code, 200)
+        self.conn.execute("UPDATE store_staff SET status='inactive' WHERE account_id=%s AND store_id=%s", (staff, self.store))
+        self.assertEqual(self.client.post(f"{base}/notes", json={"body": "blocked"}).status_code, 403)
 
     def test_grace_expiry_releases_seat_once_without_a_visit_or_no_show(self):
         reservation_id, allocation_id = self.add_reservation()

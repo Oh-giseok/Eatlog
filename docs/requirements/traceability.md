@@ -1,6 +1,14 @@
 # 유즈케이스 추적표
 
-**2026-12-04 CRM·POS 인계(구현 전 계약):** 1번 와이어프레임 CM15·B04·B07·B35 흐름의 C08·M04·M06~M09·M17을 [공통 계약](../architecture/crm-pos-handoff-contract-2026-12-04.md)에 연결한다. 예약 입장 `store_reservation_writes`·고객 이력 `customer_crm`·매장 방문/주문/결제 `store_visit_writes`와 `store_customers`·`visits`·`visit_customers`·`menu_items`·`sales_orders`·`payments`·`store_staff`를 [V21](verification-scenarios.md)에 함께 대조한다. 고객 귀속 결제의 물리 DB와 역할별 권한은 후속 설계이며 위 유즈케이스의 완료를 뜻하지 않는다.
+**2026-12-04 CRM·가상 POS 6~7단계 갱신:** 1번 와이어프레임 CM15·B04·B07·B35의 C08·M04·M06~M09·M17을 `store_reservation_writes`·`customer_crm`·`store_crm`·`store_visit_writes`와 `visits`·`visit_customers`·`sales_orders`·`sales_order_items`·`sales_order_events`·`payments`·`payment_customer_attributions`에 연결했다. `0012`는 결제 전 주문 수정·취소 이력을 보존한다. [V21](verification-scenarios.md)에서 예약부터 퇴장까지 같은 방문 ID, 익명·권한·동시 좌석 요청·재시도·첫 결제 후 변경 거부를 API/DB로 검증했다. 화면·환불·직원 기본 역할표는 미구현이다. [팀원 인계서](../team/crm-pos-backend-handoff-2026-12-04.md)에 요청·응답과 실행법을 기록했다.
+
+**2026-12-04 주문·결제 4~5단계:** 1번 B35·CM15·B07 흐름의 M06·M17·C08·M09에서 `store_visit_writes` 주문은 `menu_items`의 같은 매장 활성 가격으로 계산하고 `sales_order_items`에 메뉴·가격 스냅샷을 저장한다. 결제는 `payments`와 `payment_customer_attributions`를 한 트랜잭션에 저장하고, `store_crm`의 방문 전체/개인/미귀속 금액과 `customer_crm`의 본인 금액을 분리한다. `source_key` 재시도·초과·타 방문 고객 거부를 [V21](verification-scenarios.md)에서 검증했다. 주문 수정·취소는 6단계에서 구현했고 환불·화면 연결은 미구현이다.
+
+**2026-12-04 방문·CRM 2~3단계 기록:** 1번 CM15·B04·B07 흐름의 C08·M04·M06·M09에서 예약 입장 `store_reservation_writes`→`store_customers`·`visits`·`visit_customers` 동시 저장, 고객 본인 `customer_crm` 조회, 매장 `store_crm` 방문·고객·메모 조회/쓰기를 연결했다. `0011`은 방문 당시 확인 계정을 보존하며 직원 확인자와 고객 소유자를 분리한다. [V21](verification-scenarios.md)의 방문 ID 일치·권한·노쇼 제외 일부를 API/DB에서 검증했다. 이후 개인 결제 귀속·메뉴 ID 주문은 위 4~5단계에서 연결했다. CRM 화면·환불은 미구현이다.
+
+**2026-12-04 DB 1단계 기록:** C08·M04·M06~M09·M17의 `0010_visit_payment_attribution.sql`에 방문당 대표 고객 유일 제약과 결제별 같은 주문·방문·매장 고객 귀속 FK를 추가했다. 이후 예약 입장·고객 이력·CRM API는 2~3단계, 결제 귀속 API는 4~5단계에서 연결했다. 화면 연결은 **미구현**이다.
+
+**2026-12-04 CRM·POS 공통 계약:** 1번 와이어프레임 CM15·B04·B07·B35 흐름의 C08·M04·M06~M09·M17을 [공통 계약](../architecture/crm-pos-handoff-contract-2026-12-04.md)에 연결한다. 예약 입장 `store_reservation_writes`·고객 이력 `customer_crm`·매장 CRM `store_crm`·주문/결제 `store_visit_writes`와 `store_customers`·`visits`·`visit_customers`·`menu_items`·`sales_orders`·`sales_order_events`·`payments`·`payment_customer_attributions`·`store_staff`를 [V21](verification-scenarios.md)에 함께 대조한다. 직원별 기본 역할표·환불·화면은 후속 범위다.
 
 **2026-12-04 A01~A02 변경:** Google·Naver·Kakao 가입·로그인만 목표로 하고 mock 동일인 확인은 유지한다. 세 제공자 시작·콜백·가입·연결 API와 공통 시작·첫 가입·기존 계정 연결 화면은 연결했으며 전환은 **부분 구현**이다. Kakao 신규 가입 1건을 개발 DB에서 확인했고 Google·Naver 실제 왕복과 기존 로컬 계정 3개의 연결은 남았다. [단계별 사양서](../architecture/social-only-auth-transition.md)에 따라 A01 화면, `auth`·`social` API, `accounts`·`auth_identities`·`account_person_keys`·`auth_sessions`·`store_staff`, [V01](verification-scenarios.md)을 함께 검증한다.
 
@@ -20,7 +28,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | C05 | 배치도에서 자리 선택·예약 | 고객 화면·마이페이지 | booking | reservations, seating_resources, floor_plan_versions, floor_plan_placements, seat_allocations, seating_blocks, service_requests | 부분 구현: 고객 PostgreSQL 예약 쓰기·중복 배정 검사. 매장 입장·노쇼 연결 미구현 |
 | C06 | 예약 내역 관리 | 고객 화면·마이페이지 | booking | reservations, reservation_events, notifications | 부분 구현: 고객 예약 조회·변경·취소. 알림·지각 재응대 미구현 |
 | C07 | 웨이팅 이용 | 고객 화면·마이페이지 | booking, store_waitlist_calls | waitlist_entries, waitlist_events, visits, notifications, notification_deliveries, seat_allocations | 부분 구현: 고객 신청·조회·취소·명시적 재웨이팅과 매장 호출·만료·재호출·실제 입장 API. 알림·화면 연동 미구현. [호출·입장 API](../architecture/store-waitlist-call-api.md), [재웨이팅 계약](../architecture/rewait-walkin-pos-api.md) |
-| C08 | 방문·이용 음식 이력 확인 | 고객 화면·마이페이지 | customer_crm | visits, visit_customers, sales_orders, sales_order_items, item_customer_attributions | 미구현 |
+| C08 | 방문·이용 음식 이력 확인 | 고객 화면·마이페이지 CM15 | customer_crm, store_reservation_writes | visits, visit_customers, store_customers, item_customer_attributions, payment_customer_attributions | 부분 구현: 예약 입장→확인 앱 계정→본인 방문 이력 API. 개인 메뉴와 결제는 명시 귀속만 조회. 화면·환불 미구현, [V21](verification-scenarios.md) 일부 검증 |
 | C09 | 이벤트·쿠폰 이용 | 고객 화면·마이페이지 | customer_crm | promotions, coupon_templates, issued_coupons, coupon_redemptions | 미구현 |
 | C10 | 매장 멤버십 가입·연결 | 고객 화면·마이페이지 | customer_crm | store_customers, store_memberships, membership_events, membership_policies, identity_verifications, customer_account_links | 미구현 |
 | C11 | 관심사·홍보 수신 설정 | 고객 화면·마이페이지 | customer_crm | food_preferences, visit_time_preferences, customer_consents, notification_settings | 미구현 |
@@ -31,10 +39,10 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | M03 | 예약·웨이팅 운영 기준 설정 | 매장 화면·대시보드 | catalog | operating_policies, seating_blocks | 미구현 |
 | M04 | 예약·좌석·방문 상태 관리 | 매장 화면·대시보드 | booking, store_reservation_writes, store_waitlist_calls, store_visit_writes | reservations, reservation_events, seat_allocations, visits, visit_events | 부분 구현: 예약 유예·입장·수동 노쇼, 웨이팅 입장과 현장 착석·퇴장 API. 화면 연동 미구현. [예약 API](../architecture/store-reservation-arrival-api.md), [웨이팅 API](../architecture/store-waitlist-call-api.md), [현장 방문 계약](../architecture/rewait-walkin-pos-api.md) |
 | M05 | 웨이팅 운영 | 매장 화면·대시보드 | booking, store_waitlist_calls | waitlist_entries, waitlist_events, seat_allocations, visits, notifications, notification_deliveries | 부분 구현: 호출·만료·앱 고객 재응대 조회·같은 건 재호출·실제 입장 API 및 DB 검증. 알림·화면 연동 미구현. [호출·입장 API 계약](../architecture/store-waitlist-call-api.md) |
-| M06 | 방문·주문·결제 내역 기록 | 매장 화면·대시보드 | store_visit_writes | visits, sales_orders, sales_order_items, payments, payment_adjustments | 부분 구현: 현장 방문과 같은 ID의 가상 POS 주문·결제 저장·조회. 환불·화면 연동 미구현. [현장 방문·POS 계약](../architecture/rewait-walkin-pos-api.md) |
+| M06 | 방문·주문·결제 내역 기록 | 매장 B35·CRM B07 | store_visit_writes, store_crm | visits, menu_items, sales_orders, sales_order_items, sales_order_events, payments, payment_customer_attributions | 부분 구현: 실제 방문의 메뉴 ID·서버 가격 주문, 결제 전 수정·취소 이력, 분할 결제·확인 고객 귀속/미귀속, CRM 전체·개인 금액 조회. 환불·화면 미구현. [V21](verification-scenarios.md) |
 | M07 | 매장 멤버십 운영 | 매장 화면·대시보드 | operations | membership_policies, store_memberships, membership_events, store_customers, points_ledger | 미구현 |
 | M08 | 익명 방문 건 관리 | 매장 화면·대시보드 | store_visit_writes | visits, sales_orders, sales_order_items, payments | 부분 구현: 익명 현장 착석·퇴장·가상 POS, 계정/매장 고객 자동 생성 없음. [현장 방문·POS 계약](../architecture/rewait-walkin-pos-api.md) |
-| M09 | 고객 이력·요청 사항 관리 | 매장 화면·대시보드 | operations | store_customers, visit_customers, visits, item_customer_attributions, service_requests, customer_notes | 미구현 |
+| M09 | 고객 이력·요청 사항 관리 | 매장 B07 CRM | store_crm | store_customers, visit_customers, visits, customer_notes | 부분 구현: 매장별 방문·고객 조회와 메모 조회·작성·수정 API. `owner`/명시 권한 검사. 요청 사항·화면·역할별 기본표 미구현, [V21](verification-scenarios.md) 일부 검증 |
 | M10 | 이벤트·맞춤 홍보·쿠폰 운영 | 매장 화면·대시보드 | customer_crm | campaign_visit_attributions, customer_segments, segment_customers, promotions, promotion_menu_items, coupon_templates, issued_coupons, coupon_redemptions, campaigns, campaign_recipients, customer_consents, notifications, notification_deliveries | 미구현 |
 | M11 | 불편 처리·결과 관리 | 매장 화면·대시보드 | customer_crm | complaints, complaint_events, complaint_messages, complaint_actions, complaint_attachments, store_staff | 미구현 |
 | M12 | 다음 고객관리 행동 확인 | 매장 화면·대시보드 | customer_crm | customer_segments, segment_customers, customer_actions, visits, visit_customers | 미구현 |
@@ -42,7 +50,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | M14 | 노쇼 현황 분석 | 매장 화면·대시보드 | analytics | report_metric_results, reservations, reservation_events, operating_policies, metric_definitions, report_runs | 미구현 |
 | M15 | 분석 결과 내보내기 | 매장 화면·대시보드 | analytics | report_metric_results, export_jobs, report_runs, media_assets, store_staff, audit_events | 미구현 |
 | M16 | 매장 AI 이용 | 매장 화면·대시보드 | ai | ai_sessions, ai_messages, ai_runs, ai_tool_actions, ai_action_confirmations, customer_actions, campaigns, complaint_messages, export_jobs | 미구현 |
-| M17 | POS 기록 연계·입력 | 매장 화면·대시보드 | pos, store_visit_writes | pos_integrations, import_batches, import_records, pos_record_links, sales_orders, payments, payment_adjustments | 부분 구현: 가상 POS 주문·결제를 방문 ID와 저장하고 중복 키 검사. 외부 POS 연계·환불 미구현. [POS 계약](../architecture/rewait-walkin-pos-api.md) |
+| M17 | POS 기록 연계·입력 | 매장 B35 | store_visit_writes | menu_items, sales_orders, sales_order_items, sales_order_events, payments, payment_customer_attributions | 부분 구현: 가상 POS 주문·수정·취소·결제를 방문 ID에 저장, 서버 가격·분할 결제 귀속·중복 키·첫 결제 후 변경 거부. 외부 POS 연계·환불·화면 미구현. [POS 계약](../architecture/crm-pos-handoff-contract-2026-12-04.md) |
 | CX01 | 관심 매장·즐겨찾기 | 검토 후보 | 검토 대기 | x_favorites | 채택 미정 |
 | CX02 | 리뷰 | 검토 후보 | 검토 대기 | x_reviews, x_review_revisions | 채택 미정 |
 | CX03 | 알레르기·제외 재료 설정 | 검토 후보 | 검토 대기 | x_dietary_items, x_user_dietary_preferences | 채택 미정 |

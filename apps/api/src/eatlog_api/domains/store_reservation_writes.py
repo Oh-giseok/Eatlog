@@ -79,6 +79,45 @@ def existing_visit(conn, store_id: UUID, reservation_id: UUID) -> UUID | None:
     return row["id"] if row else None
 
 
+def confirmed_reservation_customer(conn, row):
+    """Resolve only the booked app account or an explicitly stored store customer."""
+    account_id = row["booked_by_account_id"]
+    customer_id = row["store_customer_id"]
+    if account_id is None and customer_id is None:
+        return None, None
+    if customer_id is not None:
+        customer = conn.execute(
+            """SELECT id,current_account_id FROM store_customers
+               WHERE id=%s AND store_id=%s AND status='active' FOR UPDATE""",
+            (customer_id, row["store_id"]),
+        ).fetchone()
+        if customer is None or (account_id is not None and customer["current_account_id"] != account_id):
+            raise conflict("RESERVATION_CUSTOMER_IDENTITY_CONFLICT")
+        return customer_id, customer["current_account_id"]
+    account = conn.execute(
+        "SELECT id,display_name FROM accounts WHERE id=%s AND status='active' FOR SHARE",
+        (account_id,),
+    ).fetchone()
+    if account is None:
+        raise conflict("RESERVATION_CUSTOMER_IDENTITY_CONFLICT")
+    customer = conn.execute(
+        """SELECT id,status FROM store_customers
+           WHERE store_id=%s AND current_account_id=%s FOR UPDATE""",
+        (row["store_id"], account_id),
+    ).fetchone()
+    if customer is not None:
+        if customer["status"] != "active":
+            raise conflict("RESERVATION_CUSTOMER_IDENTITY_CONFLICT")
+        return customer["id"], account_id
+    customer_id = uuid4()
+    conn.execute(
+        """INSERT INTO store_customers(id,store_id,current_account_id,display_name,status)
+           VALUES (%s,%s,%s,%s,'active')""",
+        (customer_id, row["store_id"], account_id, account["display_name"]),
+    )
+    return customer_id, account_id
+
+
 def response(conn, row) -> ReservationState:
     return ReservationState(
         reservation_id=row["id"], store_id=row["store_id"], status=row["status"],
@@ -259,12 +298,21 @@ def admit_reservation(
             )
         if decision.outcome is not TransitionOutcome.ALLOWED or not decision.create_visit:
             raise conflict("RESERVATION_STATE_CONFLICT")
+        customer_id, confirmed_account_id = confirmed_reservation_customer(conn, row)
         visit_id = uuid4()
         conn.execute(
             """INSERT INTO visits(id,store_id,reservation_id,party_size,entry_channel,arrived_at,status)
                VALUES (%s,%s,%s,%s,'reservation',%s,'arrived')""",
             (visit_id, store_id, reservation_id, row["party_size"], now),
         )
+        if customer_id is not None:
+            conn.execute(
+                """INSERT INTO visit_customers
+                   (id,store_id,visit_id,store_customer_id,party_role,
+                    confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+                   VALUES (%s,%s,%s,%s,'primary',%s,%s,%s)""",
+                (uuid4(), store_id, visit_id, customer_id, account["id"], confirmed_account_id, now),
+            )
         if late:
             conn.execute(
                 """INSERT INTO seat_allocations

@@ -249,8 +249,145 @@ def main():
             "INSERT INTO sales_orders(id,store_id,visit_id,origin,source_key,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
             "VALUES (%s,%s,%s,'manual_pos','sale-1',%s,'paid','KRW',10000,0,10000)",
             (uuid4(), store, visit, start), "23505")
+
+        # A confirmed reservation visitor can be linked to only one primary
+        # customer. The existing composite FKs reject a customer from another store.
+        reservation_visit = uuid4()
+        conn.execute(
+            "INSERT INTO visits(id,store_id,reservation_id,party_size,entry_channel,arrived_at,status) "
+            "VALUES (%s,%s,%s,2,'reservation',%s,'arrived')",
+            (reservation_visit, store, late_reservation, start),
+        )
+        customer, companion, foreign_customer = uuid4(), uuid4(), uuid4()
+        for customer_id, customer_store in ((customer, store), (companion, store),
+                                            (foreign_customer, other_store)):
+            conn.execute(
+                "INSERT INTO store_customers(id,store_id,status) VALUES (%s,%s,'active')",
+                (customer_id, customer_store),
+            )
+        reservation_participant = uuid4()
+        conn.execute(
+            "INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,'primary',%s)",
+            (reservation_participant, store, reservation_visit, customer, start),
+        )
+        rejected(conn,
+            "INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,'primary',%s)",
+            (uuid4(), store, reservation_visit, companion, start), "23505")
+        rejected(conn,
+            "INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,'companion',%s)",
+            (uuid4(), store, reservation_visit, foreign_customer, start), "23503")
+
+        participant, second_participant, other_participant = uuid4(), uuid4(), uuid4()
+        for participant_id, participant_visit, customer_id, role in (
+            (participant, visit, customer, 'primary'),
+            (second_participant, visit, companion, 'companion'),
+            (other_participant, other_visit, companion, 'primary'),
+        ):
+            conn.execute(
+                "INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                (participant_id, store, participant_visit, customer_id, role, start),
+            )
+        payment, split_payment, anonymous_payment = uuid4(), uuid4(), uuid4()
+        for payment_id, amount in ((payment, 4000), (split_payment, 4000),
+                                   (anonymous_payment, 2000)):
+            conn.execute(
+                "INSERT INTO payments(id,store_id,order_id,amount,currency,method_code,status,paid_at) "
+                "VALUES (%s,%s,%s,%s,'KRW','cash','paid',%s)",
+                (payment_id, store, order, amount, start),
+            )
+        attribution_insert = (
+            "INSERT INTO payment_customer_attributions"
+            "(payment_id,order_id,store_id,visit_id,visit_customer_id,confirmed_by_account_id,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)"
+        )
+        conn.execute(attribution_insert, (payment, order, store, visit, participant, account, start))
+        conn.execute(attribution_insert, (split_payment, order, store, visit, second_participant, account, start))
+        rejected(conn, attribution_insert,
+                 (payment, order, store, visit, second_participant, account, start), "23505")
+        rejected(conn, attribution_insert,
+                 (anonymous_payment, order, other_store, visit, participant, account, start), "23503")
+        rejected(conn, attribution_insert,
+                 (anonymous_payment, order, store, other_visit, other_participant, account, start), "23503")
+        rejected(conn, attribution_insert,
+                 (anonymous_payment, order, store, visit, other_participant, account, start), "23503")
+        assert conn.execute(
+            "SELECT count(*) FROM payment_customer_attributions WHERE order_id=%s", (order,),
+        ).fetchone()[0] == 2
         conn.rollback()
-    print("all migrations applied in a rolled-back schema; store isolation, waitlist seat/visit links, seat overlap, explicit rewait ownership, walk-in and POS idempotency passed")
+
+        # Upgrade an existing 0009 schema with saved visit, order and payment
+        # rows. 0010 must not require the existing POS API to change its INSERT.
+        upgrade_schema = "eatlog_upgrade_test_" + uuid4().hex
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(upgrade_schema)))
+        conn.execute(sql.SQL("SET LOCAL search_path TO {}, public").format(sql.Identifier(upgrade_schema)))
+        migrations = sorted((ROOT / "database" / "migrations").glob("[0-9]*.sql"))
+        for migration in migrations:
+            if migration.name >= "0010_":
+                continue
+            conn.execute(migration.read_text(encoding="utf-8"))
+        old_store, old_account, old_customer, old_visit, old_participant, old_order, old_payment = (
+            uuid4() for _ in range(7)
+        )
+        conn.execute(
+            "INSERT INTO stores(id,name,address,timezone,status) "
+            "VALUES (%s,'Existing store','Mock address','Asia/Seoul','active')", (old_store,),
+        )
+        conn.execute(
+            "INSERT INTO accounts(id,status,preferred_mode,display_name) "
+            "VALUES (%s,'active','customer','Existing customer')", (old_account,),
+        )
+        conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) "
+            "VALUES (%s,%s,%s,'active')", (old_customer, old_store, old_account),
+        )
+        conn.execute(
+            "INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) "
+            "VALUES (%s,%s,1,'walk_in',%s,'arrived')", (old_visit, old_store, start),
+        )
+        conn.execute(
+            "INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_by_account_id,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,'primary',%s,%s)",
+            (old_participant, old_store, old_visit, old_customer, old_account, start),
+        )
+        conn.execute(
+            "INSERT INTO sales_orders(id,store_id,visit_id,origin,ordered_at,status,currency,gross_amount,discount_amount,net_amount) "
+            "VALUES (%s,%s,%s,'virtual_pos',%s,'paid','KRW',10000,0,10000)",
+            (old_order, old_store, old_visit, start),
+        )
+        conn.execute(
+            "INSERT INTO payments(id,store_id,order_id,amount,currency,method_code,status,paid_at) "
+            "VALUES (%s,%s,%s,10000,'KRW','cash','paid',%s)",
+            (old_payment, old_store, old_order, start),
+        )
+        for migration in migrations:
+            if migration.name >= "0010_":
+                conn.execute(migration.read_text(encoding="utf-8"))
+        assert conn.execute("SELECT count(*) FROM payments WHERE id=%s", (old_payment,)).fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM visit_customers WHERE id=%s", (old_participant,)).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT account_id_at_confirmation FROM visit_customers WHERE id=%s", (old_participant,),
+        ).fetchone()[0] == old_account
+        assert conn.execute("SELECT count(*) FROM payment_customer_attributions").fetchone()[0] == 0
+        conn.execute(
+            "INSERT INTO payment_customer_attributions"
+            "(payment_id,order_id,store_id,visit_id,visit_customer_id,confirmed_by_account_id,confirmed_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (old_payment, old_order, old_store, old_visit, old_participant, old_account, start),
+        )
+        event_insert = (
+            "INSERT INTO sales_order_events"
+            "(id,store_id,order_id,actor_account_id,event_type,source_key,"
+            "request_fingerprint,before_snapshot,after_snapshot,occurred_at) "
+            "VALUES (%s,%s,%s,%s,'order_edited','audit-once','{}'::jsonb,'{}'::jsonb,'{}'::jsonb,%s)"
+        )
+        conn.execute(event_insert, (uuid4(), old_store, old_order, old_account, start))
+        rejected(conn, event_insert, (uuid4(), old_store, old_order, old_account, start), "23505")
+        conn.rollback()
+    print("fresh 0001-0012 schema and existing 0009-to-0012 upgrade passed; primary visitor, account snapshot, payment attribution and order audit constraints passed")
 
 
 if __name__ == "__main__":
