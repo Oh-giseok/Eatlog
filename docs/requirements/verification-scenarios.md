@@ -1,5 +1,9 @@
 # 구현 시 검증 시나리오
 
+2026-12-04 V01 로그인 상태 표시 검증: `tests.integration_auth.AuthIntegrationTests.test_all_social_callbacks_restore_session_and_store_access`에서 Google·Naver·Kakao 각각의 가짜 제공자 응답으로 콜백 후 동일 계정의 `/auth/me`, 매장 소속 목록, 매장 접근 검사와 로그아웃을 확인했다. 기존 로컬 계정 이전 경로를 포함한 `tests.integration_auth` 전체 6건이 통과했다. `npm.cmd run build`로 고객 홈의 로그인/계정 표시와 모드 전환 라우팅을 정적 검증했다. 실제 제공자 화면 왕복 및 브라우저 수동 시현은 별도 확인이 필요하다.
+
+2026-12-04 V20 로컬 시현 점검: 실행 중이던 `localhost:8000/openapi.json`에 매장 등록 `/stores`와 CRM 라우트가 빠져 있어 오래된 API 프로세스가 제공 중임을 확인했다. 해당 프로세스를 재시작한 뒤 `/stores`, `/stores/{store_id}/crm/visits`, 주문 취소 라우트가 OpenAPI에 나타났고 웹 프록시의 비인증 `POST /api/stores`가 404 대신 401을 반환했다. 이 점검은 브라우저의 실제 로그인 쿠키를 사용한 등록 시현을 대체하지 않는다.
+
 아래는 전체 흐름의 기대 결과입니다. 인증·고객 API와 일부 DB 제약은 테스트했지만 매장 호출·입장·현장 착석의 끝까지 이어지는 검증은 아직 필요합니다. 실행 범위는 관련 테스트·구현 문서에 기록합니다.
 
 | ID | 관련 유즈케이스 | 기대 결과 |

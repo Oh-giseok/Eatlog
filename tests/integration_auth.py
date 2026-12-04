@@ -25,6 +25,7 @@ class AuthIntegrationTests(unittest.TestCase):
             raise RuntimeError("EATLOG_TEST_DATABASE_URL must point to a dedicated *_test database")
         os.environ["DATABASE_URL"] = dsn
         os.environ["EATLOG_AUTH_DEV_MODE"] = "1"
+        os.environ["EATLOG_LEGACY_AUTH_ENABLED"] = "1"
         os.environ["EATLOG_COOKIE_SECURE"] = "0"
         os.environ["EATLOG_PERSON_KEY_SECRET"] = "test-only-secret-value-never-use-in-production"
         from eatlog_api.main import app
@@ -115,7 +116,7 @@ class AuthIntegrationTests(unittest.TestCase):
             with psycopg.connect(self.dsn) as conn:
                 conn.execute("INSERT INTO auth_pending_social(token_hash,provider,provider_subject,expires_at) VALUES (%s,%s,%s,%s)",
                              (hashlib.sha256(token.encode()).hexdigest(), provider, f"synthetic-{provider}-{suffix}", datetime.now(timezone.utc) + timedelta(minutes=10)))
-            self.client.cookies.set("eatlog_pending_social", token, path="/auth")
+            self.client.cookies.set("eatlog_pending_social", token, path="/")
 
         pending("naver")
         first = self.client.post("/auth/social/complete", json={
@@ -146,6 +147,58 @@ class AuthIntegrationTests(unittest.TestCase):
         self.assertIn("status=linked", linked.headers["location"])
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM auth_identities WHERE account_id=%s", (account_id,)).fetchone()[0], 2)
+
+    def test_all_social_callbacks_restore_session_and_store_access(self):
+        for provider in ("google", "naver", "kakao"):
+            with self.subTest(provider=provider):
+                suffix = uuid4().hex
+                subject = f"synthetic-{provider}-{suffix}"
+                pending = secrets.token_urlsafe(32)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute(
+                        "INSERT INTO auth_pending_social(token_hash,provider,provider_subject,expires_at) "
+                        "VALUES (%s,%s,%s,%s)",
+                        (hashlib.sha256(pending.encode()).hexdigest(), provider, subject,
+                         datetime.now(timezone.utc) + timedelta(minutes=10)),
+                    )
+                self.client.cookies.set("eatlog_pending_social", pending, path="/")
+                created = self.client.post("/auth/social/complete", json={
+                    "display_name": f"가상 {provider} 회원", "preferred_mode": "customer",
+                    "verification_ticket": self.ticket(f"social-session-{suffix}"),
+                })
+                self.assertEqual(created.status_code, 201, created.text)
+                account_id = created.json()["account_id"]
+                store_id = uuid4()
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("INSERT INTO stores(id,name,address,timezone,status) "
+                                 "VALUES (%s,%s,'synthetic','Asia/Seoul','active')",
+                                 (store_id, f"가상 매장 {suffix[:6]}"))
+                    conn.execute("INSERT INTO store_staff(id,store_id,account_id,role_code,status) "
+                                 "VALUES (%s,%s,%s,'owner','active')",
+                                 (uuid4(), store_id, account_id))
+                self.assertEqual(self.client.post("/auth/logout").status_code, 204)
+                state = secrets.token_urlsafe(32)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("INSERT INTO auth_oauth_flows(state_hash,provider,purpose,expires_at) "
+                                 "VALUES (%s,%s,'login',%s)",
+                                 (hashlib.sha256(state.encode()).hexdigest(), provider,
+                                  datetime.now(timezone.utc) + timedelta(minutes=10)))
+                self.client.cookies.set("eatlog_oauth_state", state, path="/auth")
+                with patch("eatlog_api.social.credentials", return_value=(
+                    "test-client", "test-secret", f"http://localhost:8000/auth/{provider}/callback",
+                )), patch("eatlog_api.social.provider_subject", return_value=subject):
+                    callback = self.client.get(
+                        f"/auth/{provider}/callback?code=test-code&state={state}",
+                        follow_redirects=False,
+                    )
+                self.assertEqual(callback.status_code, 307, callback.text)
+                self.assertIn("status=authenticated", callback.headers["location"])
+                current = self.client.get("/auth/me")
+                self.assertEqual(current.status_code, 200, current.text)
+                self.assertEqual(current.json()["account"]["id"], account_id)
+                self.assertEqual(current.json()["available_stores"][0]["store_id"], str(store_id))
+                self.assertEqual(self.client.get(f"/auth/stores/{store_id}/access").status_code, 200)
+                self.assertEqual(self.client.post("/auth/logout").status_code, 204)
 
     def test_concurrent_signup_creates_one_account(self):
         suffix = uuid4().hex

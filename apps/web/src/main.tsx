@@ -84,7 +84,8 @@ function App() {
         await routeFromCurrentSession(current, isCrmRoute, params.get('store_id'));
         if (!isCrmRoute) {
           const requestedPage = params.get('page') as CustomerPage | null;
-          setPage(requestedPage || 'home');
+          if (requestedPage === 'login' || requestedPage === 'signup') writeCustomerRoute('home', true);
+          else setPage(requestedPage || 'home');
         }
       } catch (error) {
         if (!active) return;
@@ -92,6 +93,7 @@ function App() {
         const next = oauthStatus === 'signup_required' || params.get('page') === 'signup' ? 'signup' : 'login';
         writeCustomerRoute(next, true);
         if (oauthStatus === 'cancelled') setAuthNotice('소셜 로그인이 취소됐습니다. 다시 시도해 주세요.');
+        else if (oauthStatus === 'authenticated' && error instanceof AuthApiError && error.status === 401) setAuthNotice('소셜 로그인 후 세션을 확인하지 못했습니다. 웹과 API 주소가 모두 localhost인지 확인해 주세요.');
         else if (error instanceof AuthApiError && error.status !== 401) setAuthNotice(error.message);
       } finally { if (active) setLoading(false); }
     };
@@ -99,19 +101,21 @@ function App() {
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search);
       if (params.get('mode') === 'crm') {
-        void getCurrentUser().then((current) => routeFromCurrentSession(current, true, params.get('store_id'))).catch(() => writeCustomerRoute('login', true));
+        void getCurrentUser().then((current) => routeFromCurrentSession(current, true, params.get('store_id'))).catch(() => { setUser(null); writeCustomerRoute('login', true); });
       } else {
         void getCurrentUser().then((current) => {
           setUser(current); setCrm(false); setSelectedStore(null);
-          setPage((params.get('page') as CustomerPage) || 'home');
-        }).catch(() => writeCustomerRoute(params.get('page') === 'signup' ? 'signup' : 'login', true));
+          const requestedPage = params.get('page') as CustomerPage | null;
+          if (requestedPage === 'login' || requestedPage === 'signup') writeCustomerRoute('home', true);
+          else setPage(requestedPage || 'home');
+        }).catch(() => { setUser(null); writeCustomerRoute(params.get('page') === 'signup' ? 'signup' : 'login', true); });
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => { active = false; window.removeEventListener('popstate', onPopState); };
   }, [routeFromCurrentSession, writeCustomerRoute]);
 
-  const changePage = (next: CustomerPage) => writeCustomerRoute(!user && next !== 'signup' ? 'login' : next);
+  const changePage = (next: CustomerPage) => writeCustomerRoute(user && (next === 'login' || next === 'signup') ? 'account' : !user && next !== 'signup' ? 'login' : next);
   const authenticated = async () => {
     const current = await getCurrentUser();
     setUser(current); setAuthNotice(''); writeCustomerRoute('home', true);

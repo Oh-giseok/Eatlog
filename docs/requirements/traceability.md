@@ -1,5 +1,7 @@
 # 유즈케이스 추적표
 
+**2026-12-04 A01~A02 로그인 상태 표시 수정:** 1번 공통 진입·고객 홈 C01·C02·C24·C34와 매장 전환 B38에서 `social.callback`→`auth_sessions` HttpOnly 쿠키→`auth/me`→`main.tsx` 세션 라우팅→`customer-pages.tsx` 홈 상단 계정/매장 전환 버튼을 연결했다. 로그인 상태에서 `page=login`·`page=signup`으로 재진입하지 않고 고객 홈으로 돌린다. `store_staff` 소속이 없으면 매장 등록 화면으로, 있으면 접근 검사 뒤 CRM으로 분기한다. [V01](verification-scenarios.md)의 제공자 공통 콜백·세션·매장 접근 통합 테스트와 웹 빌드를 확인했다. 실제 Google·Naver·Kakao 제공자 왕복은 계정별 현장 시현이 남아 있다.
+
 **2026-12-04 CRM·가상 POS 6~7단계 갱신:** 1번 와이어프레임 CM15·B04·B07·B35의 C08·M04·M06~M09·M17을 `store_reservation_writes`·`customer_crm`·`store_crm`·`store_visit_writes`와 `visits`·`visit_customers`·`sales_orders`·`sales_order_items`·`sales_order_events`·`payments`·`payment_customer_attributions`에 연결했다. `0012`는 결제 전 주문 수정·취소 이력을 보존한다. [V21](verification-scenarios.md)에서 예약부터 퇴장까지 같은 방문 ID, 익명·권한·동시 좌석 요청·재시도·첫 결제 후 변경 거부를 API/DB로 검증했다. 화면·환불·직원 기본 역할표는 미구현이다. [팀원 인계서](../team/crm-pos-backend-handoff-2026-12-04.md)에 요청·응답과 실행법을 기록했다.
 
 **2026-12-04 주문·결제 4~5단계:** 1번 B35·CM15·B07 흐름의 M06·M17·C08·M09에서 `store_visit_writes` 주문은 `menu_items`의 같은 매장 활성 가격으로 계산하고 `sales_order_items`에 메뉴·가격 스냅샷을 저장한다. 결제는 `payments`와 `payment_customer_attributions`를 한 트랜잭션에 저장하고, `store_crm`의 방문 전체/개인/미귀속 금액과 `customer_crm`의 본인 금액을 분리한다. `source_key` 재시도·초과·타 방문 고객 거부를 [V21](verification-scenarios.md)에서 검증했다. 주문 수정·취소는 6단계에서 구현했고 환불·화면 연결은 미구현이다.

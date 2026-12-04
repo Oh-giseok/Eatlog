@@ -54,7 +54,7 @@ export function authErrorMessage(code: string): string {
     INVALID_SOCIAL_SIGNUP: '가입 시간이 만료됐습니다. 소셜 로그인부터 다시 시작해 주세요.',
     IDENTITY_ALREADY_LINKED: '이미 다른 계정에 연결된 로그인 수단입니다.',
   };
-  return messages[code] || '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+  return messages[code] || `요청을 처리하지 못했습니다. (${code})`;
 }
 
 export const getCurrentUser = () => request<CurrentUser>('/auth/me');
