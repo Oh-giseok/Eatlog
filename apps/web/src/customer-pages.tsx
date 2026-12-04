@@ -190,7 +190,7 @@ function QuickLinkBanners({ onNotice }: { onNotice: (message: string) => void })
   );
 }
 
-function HomePage({ onPageChange, onNotice }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void }) {
+function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void> }) {
   const [category, setCategory] = React.useState('전체');
   const [query, setQuery] = React.useState('');
   const [activeNavigation, setActiveNavigation] = React.useState('홈');
@@ -213,7 +213,8 @@ function HomePage({ onPageChange, onNotice }: { onPageChange: (page: CustomerPag
           <Typography variant="h5" fontWeight={900} letterSpacing="-0.06em">EatLog</Typography>
           <Stack direction="row" alignItems="center" spacing={0.5}>
             <IconButton aria-label="검색" size="small" onClick={() => selectNavigation('검색')}><Icon name="search" /></IconButton>
-            <Button size="small" onClick={() => onPageChange('login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>로그인</Button>
+            <Button size="small" onClick={() => onPageChange(user ? 'account' : 'login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>{user ? `${user.account.display_name}님` : '로그인'}</Button>
+            {user && <Button size="small" onClick={() => void onEnterStore()} sx={{ color: 'text.primary', fontWeight: 700 }}>매장 전환</Button>}
             <IconButton aria-label="알림" size="small"><Icon name="bell" /></IconButton>
           </Stack>
         </Stack>
@@ -295,7 +296,7 @@ function HomePage({ onPageChange, onNotice }: { onPageChange: (page: CustomerPag
               <Typography variant="body2" fontWeight={800}>나의 예약 · 웨이팅 현황</Typography>
               <Typography variant="caption" color="text.secondary">내가 신청한 예약과 대기 상태를 확인하세요.</Typography>
             </Box>
-            <Button size="small" onClick={() => onPageChange('login')} sx={{ color: 'text.primary', fontWeight: 700, minWidth: 0, px: 0.5 }}>
+            <Button size="small" onClick={() => onPageChange(user ? 'booking-list' : 'login')} sx={{ color: 'text.primary', fontWeight: 700, minWidth: 0, px: 0.5 }}>
               확인 <Icon name="arrow" size={16} />
             </Button>
           </Stack>
@@ -532,7 +533,7 @@ export function CustomerPages({ page, onPageChange, onAuthenticated, user, store
   const workPage = page as WorkPage;
   return (
     <>
-      {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} />}
+      {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} user={user} onEnterStore={onEnterStore} />}
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}

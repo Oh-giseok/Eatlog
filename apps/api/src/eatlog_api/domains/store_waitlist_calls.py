@@ -298,7 +298,7 @@ def admit_waitlist_entry(
                 raise conflict("WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
         elif row["requested_by_account_id"] is not None:
             customer = conn.execute(
-                """SELECT id FROM store_customers WHERE store_id=%s AND current_account_id=%s
+                """SELECT id,current_account_id FROM store_customers WHERE store_id=%s AND current_account_id=%s
                    AND status='active' FOR SHARE""",
                 (store_id, row["requested_by_account_id"]),
             ).fetchone()
@@ -320,9 +320,11 @@ def admit_waitlist_entry(
         if customer_id is not None:
             conn.execute(
                 """INSERT INTO visit_customers
-                   (id,store_id,visit_id,store_customer_id,party_role,confirmed_by_account_id,confirmed_at)
-                   VALUES (%s,%s,%s,%s,'primary',%s,%s)""",
-                (uuid4(), store_id, visit_id, customer_id, account["id"], now),
+                   (id,store_id,visit_id,store_customer_id,party_role,
+                    confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+                   VALUES (%s,%s,%s,%s,'primary',%s,%s,%s)""",
+                (uuid4(), store_id, visit_id, customer_id, account["id"],
+                 customer["current_account_id"] if customer else None, now),
             )
         conn.execute(
             """UPDATE waitlist_entries SET status='admitted',is_active=false,admitted_at=%s

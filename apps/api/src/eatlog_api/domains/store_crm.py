@@ -1,0 +1,232 @@
+"""M06/M09 store CRM reads and notes, scoped to one active store membership."""
+
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from eatlog_api import auth
+from eatlog_api.domains.store_visit_writes import authorize
+
+
+router = APIRouter(prefix="/stores/{store_id}/crm", tags=["store-crm"])
+
+
+class NoteBody(BaseModel):
+    body: str = Field(min_length=1, max_length=2000)
+
+
+def require_customer(conn, store_id: UUID, customer_id: UUID):
+    row = conn.execute(
+        """SELECT id,store_id,current_account_id,display_name,status,created_at
+           FROM store_customers WHERE id=%s AND store_id=%s""",
+        (customer_id, store_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, detail={"code": "STORE_CUSTOMER_NOT_FOUND"})
+    return row
+
+
+def clean_body(value: str) -> str:
+    body = value.strip()
+    if not body:
+        raise HTTPException(422, detail={"code": "NOTE_BODY_REQUIRED"})
+    return body
+
+
+@router.get("/visits")
+def list_visits(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[dict]:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "visits.read")
+        return conn.execute(
+            """SELECT v.id,v.store_id,v.reservation_id,v.waitlist_entry_id,
+                      v.entry_channel,v.party_size,v.status,v.arrived_at,v.completed_at
+               FROM visits v
+               WHERE v.store_id=%s ORDER BY v.arrived_at DESC,v.id LIMIT %s""",
+            (store_id, limit),
+        ).fetchall()
+
+
+@router.get("/visits/{visit_id}")
+def get_visit(
+    store_id: UUID, visit_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "visits.read")
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        visit = conn.execute(
+            """SELECT id,store_id,reservation_id,waitlist_entry_id,entry_channel,
+                      party_size,status,arrived_at,completed_at
+               FROM visits WHERE id=%s AND store_id=%s""", (visit_id, store_id),
+        ).fetchone()
+        if visit is None:
+            raise HTTPException(404, detail={"code": "VISIT_NOT_FOUND"})
+        customers = conn.execute(
+            """SELECT vc.id AS visit_customer_id,vc.store_customer_id,vc.party_role,
+                      vc.confirmed_at,sc.display_name,sc.current_account_id
+               FROM visit_customers vc JOIN store_customers sc
+                 ON (sc.id,sc.store_id)=(vc.store_customer_id,vc.store_id)
+               WHERE vc.visit_id=%s AND vc.store_id=%s ORDER BY vc.confirmed_at,vc.id""",
+            (visit_id, store_id),
+        ).fetchall()
+        personal = conn.execute(
+            """SELECT pca.visit_customer_id,p.currency,sum(p.amount) AS amount
+               FROM payment_customer_attributions pca
+               JOIN payments p ON (p.id,p.order_id,p.store_id)=(pca.payment_id,pca.order_id,pca.store_id)
+               WHERE pca.visit_id=%s AND pca.store_id=%s AND p.status='paid'
+               GROUP BY pca.visit_customer_id,p.currency""",
+            (visit_id, store_id),
+        ).fetchall()
+        personal_by_customer = {}
+        for row in personal:
+            personal_by_customer.setdefault(row["visit_customer_id"], []).append(
+                {"currency": row["currency"], "amount": row["amount"]}
+            )
+        customers = [
+            {**row, "personal_payments": personal_by_customer.get(row["visit_customer_id"], [])}
+            for row in customers
+        ]
+        orders = conn.execute(
+            """SELECT o.id,o.status,o.currency,o.net_amount,o.ordered_at,
+                      coalesce(sum(p.amount) FILTER (WHERE p.status='paid'),0) AS paid_amount
+               FROM sales_orders o LEFT JOIN payments p
+                 ON (p.order_id,p.store_id)=(o.id,o.store_id)
+               WHERE o.visit_id=%s AND o.store_id=%s
+               GROUP BY o.id ORDER BY o.ordered_at,o.id""",
+            (visit_id, store_id),
+        ).fetchall()
+        payment_totals = conn.execute(
+            """SELECT p.currency,sum(p.amount) AS paid_amount,
+                      coalesce(sum(p.amount) FILTER (WHERE pca.payment_id IS NOT NULL),0)
+                        AS attributed_amount,
+                      coalesce(sum(p.amount) FILTER (WHERE pca.payment_id IS NULL),0)
+                        AS unattributed_amount
+               FROM payments p JOIN sales_orders o
+                 ON (o.id,o.store_id)=(p.order_id,p.store_id)
+               LEFT JOIN payment_customer_attributions pca ON pca.payment_id=p.id
+               WHERE o.visit_id=%s AND o.store_id=%s AND p.status='paid'
+               GROUP BY p.currency ORDER BY p.currency""",
+            (visit_id, store_id),
+        ).fetchall()
+        return {"visit": visit, "customers": customers, "orders": orders,
+                "payment_totals_by_currency": payment_totals}
+
+
+@router.get("/customers")
+def list_customers(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[dict]:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        return conn.execute(
+            """SELECT sc.id,sc.store_id,sc.display_name,sc.current_account_id,
+                      sc.status,count(DISTINCT v.id) AS visit_count,
+                      max(v.arrived_at) AS last_visited_at
+               FROM store_customers sc LEFT JOIN visit_customers vc
+                 ON (vc.store_customer_id,vc.store_id)=(sc.id,sc.store_id)
+               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
+               WHERE sc.store_id=%s GROUP BY sc.id
+               ORDER BY last_visited_at DESC NULLS LAST,sc.id LIMIT %s""",
+            (store_id, limit),
+        ).fetchall()
+
+
+@router.get("/customers/{customer_id}")
+def get_customer(
+    store_id: UUID, customer_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        customer = require_customer(conn, store_id, customer_id)
+        visits = conn.execute(
+            """SELECT v.id,v.entry_channel,v.status,v.arrived_at,v.completed_at
+               FROM visit_customers vc JOIN visits v
+                 ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
+               WHERE vc.store_customer_id=%s AND vc.store_id=%s
+               ORDER BY v.arrived_at DESC,v.id""",
+            (customer_id, store_id),
+        ).fetchall()
+        personal_payments = conn.execute(
+            """SELECT p.currency,sum(p.amount) AS amount
+               FROM visit_customers vc JOIN payment_customer_attributions pca
+                 ON (pca.visit_customer_id,pca.visit_id,pca.store_id)=(vc.id,vc.visit_id,vc.store_id)
+               JOIN payments p ON p.id=pca.payment_id
+               WHERE vc.store_customer_id=%s AND vc.store_id=%s AND p.status='paid'
+               GROUP BY p.currency ORDER BY p.currency""",
+            (customer_id, store_id),
+        ).fetchall()
+        return {"customer": customer, "visits": visits,
+                "personal_payment_totals_by_currency": personal_payments}
+
+
+@router.get("/customers/{customer_id}/notes")
+def list_notes(
+    store_id: UUID, customer_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> list[dict]:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.notes.read")
+        require_customer(conn, store_id, customer_id)
+        return conn.execute(
+            """SELECT id,store_id,store_customer_id,visit_id,author_account_id,
+                      body,created_at,updated_at FROM customer_notes
+               WHERE store_id=%s AND store_customer_id=%s
+               ORDER BY created_at DESC,id""",
+            (store_id, customer_id),
+        ).fetchall()
+
+
+@router.post("/customers/{customer_id}/notes", status_code=201)
+def create_note(
+    store_id: UUID, customer_id: UUID, request: NoteBody,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    body = clean_body(request.body)
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.notes.write")
+        require_customer(conn, store_id, customer_id)
+        note_id = uuid4()
+        return conn.execute(
+            """INSERT INTO customer_notes
+               (id,store_id,store_customer_id,author_account_id,body)
+               VALUES (%s,%s,%s,%s,%s)
+               RETURNING id,store_id,store_customer_id,visit_id,author_account_id,
+                         body,created_at,updated_at""",
+            (note_id, store_id, customer_id, account["id"], body),
+        ).fetchone()
+
+
+@router.patch("/customers/{customer_id}/notes/{note_id}")
+def update_note(
+    store_id: UUID, customer_id: UUID, note_id: UUID, request: NoteBody,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    body = clean_body(request.body)
+    with auth.connection() as conn, conn.transaction():
+        staff = authorize(conn, account["id"], store_id, "crm.notes.write")
+        require_customer(conn, store_id, customer_id)
+        note = conn.execute(
+            """SELECT id,author_account_id FROM customer_notes
+               WHERE id=%s AND store_id=%s AND store_customer_id=%s FOR UPDATE""",
+            (note_id, store_id, customer_id),
+        ).fetchone()
+        if note is None:
+            raise HTTPException(404, detail={"code": "NOTE_NOT_FOUND"})
+        if staff["role_code"] != "owner" and note["author_account_id"] != account["id"]:
+            raise HTTPException(403, detail={"code": "NOTE_EDIT_DENIED"})
+        return conn.execute(
+            """UPDATE customer_notes SET body=%s,updated_at=statement_timestamp()
+               WHERE id=%s AND store_id=%s AND store_customer_id=%s
+               RETURNING id,store_id,store_customer_id,visit_id,author_account_id,
+                         body,created_at,updated_at""",
+            (body, note_id, store_id, customer_id),
+        ).fetchone()

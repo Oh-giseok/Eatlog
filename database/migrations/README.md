@@ -1,5 +1,11 @@
 # 물리 마이그레이션
 
+`0012_order_change_events.sql`은 결제 전 가상 POS 주문의 수정·취소를 `sales_order_events`에 담당자, 요청 키, 요청 지문, 변경 전후 JSON 스냅샷으로 남깁니다. `(store_id, source_key)` 유일 제약으로 중복 변경을 막고, 주문과 같은 매장 FK로 이력을 묶습니다. `sales_order_items` 수정 전 개인 메뉴 귀속도 이전 스냅샷에 보존됩니다. [백엔드 인계](../../docs/team/crm-pos-backend-handoff-2026-12-04.md)를 참고합니다.
+
+`0011_visit_account_confirmation.sql`은 방문 당시 확인된 앱 계정을 `visit_customers.account_id_at_confirmation`에 보존합니다. 확인 직원 ID와 고객 계정을 분리하고, 매장 고객 계정의 사후 연결이 과거 직원 확인 방문을 자동 공개하지 않도록 합니다. 이전에 본인이 직접 확인해 공개되던 방문만 이행합니다. 예약·웨이팅·현장 입장 API가 새 방문 고객 연결 시 이 값을 기록합니다.
+
+`0010_visit_payment_attribution.sql`은 실제 방문의 대표 고객을 방문당 한 명으로 제한하고, 결제 한 건을 같은 주문·방문의 확인 고객 한 명에 선택적으로 귀속하는 `payment_customer_attributions`를 추가합니다. 귀속 행이 없는 결제는 익명·미확인 상태로 남습니다. 예약자와 실제 방문 고객의 연결은 기존 `visits.reservation_id`·`visit_customers` 구조를 사용하며, 예약 계정과 매장 고객 일치 검사는 입장 API가 같은 트랜잭션에서 수행해야 합니다. 기존 POS의 `payments` INSERT 형식은 바뀌지 않습니다. 기존 방문에 대표 고객이 둘 이상이면 유일 인덱스 때문에 적용이 중단되므로 먼저 자료를 검토해야 합니다.
+
 `0009_store_onboarding.sql`은 신규 매장의 고객용 비공개 플래그와 등록 중복 요청 기록을 추가합니다. 기존 매장의 공개 상태는 유지됩니다.
 
 `0001_auth.sql`~`0003_mock_person_uniqueness.sql`은 A01~A02 인증과 가상 인물의 최소 스키마입니다. `0004_store_catalog.sql`은 매장·메뉴·운영시간·배치도·매장별 고객, `0005_booking_visits.sql`은 예약·웨이팅·실제 방문·자리 배정, `0006_visit_sales.sql`은 주문·결제·개인별 이용 메뉴 귀속·매장 요청을 추가합니다. `0007_waitlist_seat_links.sql`은 호출된 웨이팅의 임시 테이블 배정과 명시적 재웨이팅의 원예약 연결을 추가합니다. `0008_walk_in_idempotency.sql`은 현장 착석 재시도의 중복 방문을 막는 키를 추가합니다. 범위와 후속 API는 [고객·매장 DB 계약](../../docs/architecture/customer-store-db-contract.md), [자리·시간·상태 계약](../../docs/architecture/seat-time-state-contract.md), [현장 방문·POS 계약](../../docs/architecture/rewait-walkin-pos-api.md)에 정리했습니다. 전체 논리 ERD를 자동으로 테이블화한 것은 아닙니다.

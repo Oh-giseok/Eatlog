@@ -13,6 +13,15 @@ class SeatLifecycleFlowTests(unittest.TestCase):
     def setUp(self):
         waitlist_fixture.StoreWaitlistCallTests.setUp(self)
 
+    def add_menu(self, name, price, store_id=None, active=True):
+        menu_id = uuid4()
+        self.conn.execute(
+            """INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active)
+               VALUES (%s,%s,%s,%s,'KRW',%s)""",
+            (menu_id, store_id or self.store, name, price, active),
+        )
+        return menu_id
+
     def switch_account(self, account_id):
         token = uuid4().hex
         self.conn.execute(
@@ -20,6 +29,224 @@ class SeatLifecycleFlowTests(unittest.TestCase):
             (auth.digest(token), account_id, self.now + timedelta(hours=1)),
         )
         self.client.cookies.set(auth.COOKIE, token)
+
+    def test_menu_price_is_server_owned_and_retry_uses_saved_snapshot(self):
+        visit = self.client.post(
+            f"/stores/{self.store}/visits/walk-in",
+            json={"source_key": "menu-visit", "table_id": str(self.table), "party_size": 2},
+        )
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        menu = self.add_menu("식사", "10000.00")
+        foreign_menu = self.add_menu("다른 매장", "1.00", self.other_store)
+        inactive_menu = self.add_menu("판매 중지", "1.00", active=False)
+        url = f"/stores/{self.store}/visits/{visit_id}/orders"
+        request = {"source_key": "menu-order", "items": [{"menu_item_id": str(menu), "quantity": 2}]}
+        self.assertEqual(self.client.post(url, json={**request, "items": [
+            {"menu_item_id": str(menu), "quantity": 2, "unit_price": "1.00"}]}).status_code, 422)
+        for unavailable in (foreign_menu, inactive_menu):
+            denied = self.client.post(url, json={"source_key": str(uuid4()),
+                                                "items": [{"menu_item_id": str(unavailable), "quantity": 1}]})
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(denied.json()["error"]["code"], "MENU_ITEM_UNAVAILABLE")
+        placed = self.client.post(url, json=request)
+        self.assertEqual(placed.status_code, 201, placed.text)
+        self.assertEqual(placed.json()["net_amount"], "20000.00")
+        order_id = placed.json()["order_id"]
+        snapshot = self.conn.execute(
+            "SELECT menu_item_id,name_snapshot,unit_price,discount_amount FROM sales_order_items WHERE order_id=%s",
+            (order_id,),
+        ).fetchone()
+        self.assertEqual(snapshot["menu_item_id"], menu)
+        self.assertEqual(str(snapshot["unit_price"]), "10000.00")
+        self.assertEqual(snapshot["name_snapshot"], "식사")
+        self.assertEqual(str(snapshot["discount_amount"]), "0.00")
+        self.conn.execute("UPDATE menu_items SET current_price=12000 WHERE id=%s", (menu,))
+        retry = self.client.post(url, json=request)
+        self.assertEqual(retry.json()["order_id"], order_id)
+        self.assertEqual(retry.json()["net_amount"], "20000.00")
+        changed = self.client.post(url, json={**request, "items": [
+            {"menu_item_id": str(menu), "quantity": 1}]})
+        self.assertEqual(changed.status_code, 409)
+        fresh = self.client.post(url, json={**request, "source_key": "new-price-order"})
+        self.assertEqual(fresh.status_code, 201, fresh.text)
+        self.assertEqual(fresh.json()["net_amount"], "24000.00")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_orders WHERE visit_id=%s", (visit_id,),
+        ).fetchone()["n"], 2)
+
+    def test_split_payments_separate_visit_total_from_confirmed_people(self):
+        primary_customer = uuid4()
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'active')",
+            (primary_customer, self.store, self.customer),
+        )
+        visit = self.client.post(
+            f"/stores/{self.store}/visits/walk-in",
+            json={"source_key": "split-visit", "table_id": str(self.table), "party_size": 2,
+                  "verified_store_customer_id": str(primary_customer)},
+        )
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        primary_participant = self.conn.execute(
+            "SELECT id FROM visit_customers WHERE visit_id=%s AND store_customer_id=%s",
+            (visit_id, primary_customer),
+        ).fetchone()["id"]
+        companion_account, companion_customer, companion_participant = uuid4(), uuid4(), uuid4()
+        self.conn.execute(
+            "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','Companion')",
+            (companion_account,),
+        )
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'active')",
+            (companion_customer, self.store, companion_account),
+        )
+        self.conn.execute(
+            """INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,
+                      confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+               VALUES (%s,%s,%s,%s,'companion',%s,%s,%s)""",
+            (companion_participant, self.store, visit_id, companion_customer,
+             self.owner, companion_account, self.now),
+        )
+        menu = self.add_menu("공유 메뉴", "20000.00")
+        order = self.client.post(
+            f"/stores/{self.store}/visits/{visit_id}/orders",
+            json={"source_key": "split-order", "items": [{"menu_item_id": str(menu), "quantity": 1}]},
+        )
+        self.assertEqual(order.status_code, 201, order.text)
+        order_id = order.json()["order_id"]
+        pay_url = f"/stores/{self.store}/visits/{visit_id}/orders/{order_id}/payments"
+        first = {"source_key": "split-one", "amount": "8000.00", "method_code": "card",
+                 "visit_customer_id": str(primary_participant)}
+        second = {"source_key": "split-two", "amount": "7000.00", "method_code": "cash",
+                  "visit_customer_id": str(companion_participant)}
+        for payload in (first, second):
+            result = self.client.post(pay_url, json=payload)
+            self.assertEqual(result.status_code, 201, result.text)
+            self.assertEqual(result.json()["visit_customer_id"], payload["visit_customer_id"])
+        anonymous = {"source_key": "split-anonymous", "amount": "5000.00", "method_code": "cash"}
+        last = self.client.post(pay_url, json=anonymous)
+        self.assertEqual(last.status_code, 201, last.text)
+        self.assertIsNone(last.json()["visit_customer_id"])
+        self.assertEqual(self.client.post(pay_url, json=first).json()["payment_id"],
+                         self.conn.execute("SELECT id FROM payments WHERE source_key='split-one'").fetchone()["id"].__str__())
+        changed = self.client.post(pay_url, json={**first, "visit_customer_id": str(companion_participant)})
+        self.assertEqual(changed.status_code, 409)
+        self.assertEqual(changed.json()["error"]["code"], "PAYMENT_SOURCE_KEY_CONFLICT")
+        excessive = self.client.post(pay_url, json={"source_key": "too-much", "amount": "1.00", "method_code": "cash"})
+        self.assertEqual(excessive.status_code, 409)
+        self.assertEqual(excessive.json()["error"]["code"], "PAYMENT_EXCEEDS_ORDER")
+        wrong_customer = self.client.post(pay_url, json={"source_key": "wrong-person", "amount": "1.00",
+                                                      "method_code": "cash", "visit_customer_id": str(uuid4())})
+        self.assertEqual(wrong_customer.status_code, 409)
+        self.assertEqual(wrong_customer.json()["error"]["code"], "PAYMENT_CUSTOMER_NOT_ON_VISIT")
+        crm = self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}")
+        self.assertEqual(crm.status_code, 200, crm.text)
+        totals = crm.json()["payment_totals_by_currency"][0]
+        self.assertEqual((totals["paid_amount"], totals["attributed_amount"],
+                          totals["unattributed_amount"]), ("20000.00", "15000.00", "5000.00"))
+        per_person = {row["visit_customer_id"]: row["personal_payments"][0]["amount"]
+                      for row in crm.json()["customers"]}
+        self.assertEqual(per_person[str(primary_participant)], "8000.00")
+        self.assertEqual(per_person[str(companion_participant)], "7000.00")
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/customers/{primary_customer}").json()
+                         ["personal_payment_totals_by_currency"][0]["amount"], "8000.00")
+        self.switch_account(self.customer)
+        personal = self.client.get("/customer/me/visits")
+        self.assertEqual(personal.status_code, 200, personal.text)
+        self.assertEqual(personal.json()[0]["personal_payments"], [{"currency": "KRW", "amount": "8000.00"}])
+
+    def test_order_edit_and_cancel_keep_audit_and_stop_at_first_payment(self):
+        store_customer = uuid4()
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'active')",
+            (store_customer, self.store, self.customer),
+        )
+        visit = self.client.post(
+            f"/stores/{self.store}/visits/walk-in",
+            json={"source_key": "edit-visit", "table_id": str(self.table), "party_size": 2,
+                  "verified_store_customer_id": str(store_customer)},
+        )
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        participant = self.conn.execute("SELECT id FROM visit_customers WHERE visit_id=%s", (visit_id,)).fetchone()["id"]
+        menu = self.add_menu("수정 메뉴", "10000.00")
+        order_url = f"/stores/{self.store}/visits/{visit_id}/orders"
+        created = self.client.post(
+            order_url, json={"source_key": "editable-order",
+                             "items": [{"menu_item_id": str(menu), "quantity": 2}]},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        order_id = created.json()["order_id"]
+        old_item = self.conn.execute("SELECT id FROM sales_order_items WHERE order_id=%s", (order_id,)).fetchone()["id"]
+        self.conn.execute(
+            """INSERT INTO item_customer_attributions
+               (id,store_id,visit_id,order_item_id,visit_customer_id,attribution_kind,confirmed_at)
+               VALUES (%s,%s,%s,%s,%s,'personal',%s)""",
+            (uuid4(), self.store, visit_id, old_item, participant, self.now),
+        )
+        self.conn.execute("UPDATE menu_items SET current_price=12000 WHERE id=%s", (menu,))
+        edit_url = f"{order_url}/{order_id}"
+        edit = {"source_key": "edit-once", "items": [{"menu_item_id": str(menu), "quantity": 1}]}
+        edited = self.client.patch(edit_url, json=edit)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["net_amount"], "12000.00")
+        event = self.conn.execute(
+            "SELECT before_snapshot,after_snapshot FROM sales_order_events WHERE source_key='edit-once'",
+        ).fetchone()
+        self.assertEqual(event["before_snapshot"]["net_amount"], "20000.00")
+        self.assertEqual(len(event["before_snapshot"]["item_customer_attributions"]), 1)
+        self.assertEqual(event["after_snapshot"]["net_amount"], "12000.00")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM item_customer_attributions WHERE order_item_id=%s", (old_item,),
+        ).fetchone()["n"], 0)
+        self.conn.execute("UPDATE menu_items SET current_price=13000 WHERE id=%s", (menu,))
+        self.assertEqual(self.client.patch(edit_url, json=edit).json()["net_amount"], "12000.00")
+        changed = self.client.patch(edit_url, json={**edit, "items": [
+            {"menu_item_id": str(menu), "quantity": 2}]})
+        self.assertEqual(changed.status_code, 409)
+        self.assertEqual(changed.json()["error"]["code"], "ORDER_CHANGE_SOURCE_KEY_CONFLICT")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_order_events WHERE order_id=%s", (order_id,),
+        ).fetchone()["n"], 1)
+        cancelled = self.client.post(f"{edit_url}/cancel", json={"source_key": "cancel-once"})
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "cancelled")
+        self.assertEqual(self.client.post(f"{edit_url}/cancel", json={"source_key": "cancel-once"}).json(),
+                         cancelled.json())
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_order_events WHERE order_id=%s", (order_id,),
+        ).fetchone()["n"], 2)
+        self.assertEqual(self.client.post(
+            f"{edit_url}/payments", json={"source_key": "cancelled-payment", "amount": "1.00",
+                                         "method_code": "cash"},
+        ).json()["error"]["code"], "ORDER_CANCELLED")
+
+        paid_order = self.client.post(
+            order_url, json={"source_key": "part-paid-order",
+                             "items": [{"menu_item_id": str(menu), "quantity": 1}]},
+        )
+        self.assertEqual(paid_order.status_code, 201, paid_order.text)
+        paid_id = paid_order.json()["order_id"]
+        payment = self.client.post(
+            f"{order_url}/{paid_id}/payments",
+            json={"source_key": "first-part", "amount": "1.00", "method_code": "cash"},
+        )
+        self.assertEqual(payment.status_code, 201, payment.text)
+        denied_edit = self.client.patch(
+            f"{order_url}/{paid_id}", json={"source_key": "after-payment", "items": [
+                {"menu_item_id": str(menu), "quantity": 2}]},
+        )
+        self.assertEqual(denied_edit.status_code, 409)
+        self.assertEqual(denied_edit.json()["error"]["code"], "ORDER_HAS_PAYMENT")
+        denied_cancel = self.client.post(
+            f"{order_url}/{paid_id}/cancel", json={"source_key": "cancel-after-payment"},
+        )
+        self.assertEqual(denied_cancel.status_code, 409)
+        self.assertEqual(denied_cancel.json()["error"]["code"], "ORDER_HAS_PAYMENT")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_order_events WHERE order_id=%s", (paid_id,),
+        ).fetchone()["n"], 0)
 
     def test_reservation_expiry_rewait_call_recall_admit_pos_and_departure(self):
         self.conn.execute(
@@ -116,10 +343,11 @@ class SeatLifecycleFlowTests(unittest.TestCase):
             json={"source_key": "onsite-during-visit", "table_id": str(self.table), "party_size": 2},
         )
         self.assertEqual(blocked_during_visit.status_code, 409)
+        meal = self.add_menu("meal", "10000.00")
         order = self.client.post(
             f"/stores/{self.store}/visits/{visit_id}/orders",
             json={"source_key": "integrated-order", "items":
-                  [{"name": "meal", "quantity": 1, "unit_price": "10000.00"}]},
+                  [{"menu_item_id": str(meal), "quantity": 1}]},
         )
         self.assertEqual(order.status_code, 201, order.text)
         order_id = order.json()["order_id"]
@@ -241,10 +469,12 @@ class SeatLifecycleFlowTests(unittest.TestCase):
         )
         self.assertEqual(second.status_code, 409)
         self.assertEqual(second.json()["error"]["code"], "TABLE_UNAVAILABLE")
+        meal = self.add_menu("meal", "10000.00")
+        drink = self.add_menu("drink", "3000.00")
         order_payload = {
-            "source_key": "pos-order-1", "currency": "KRW",
-            "items": [{"name": "meal", "quantity": 2, "unit_price": "10000.00"},
-                      {"name": "drink", "quantity": 1, "unit_price": "3000.00"}],
+            "source_key": "pos-order-1",
+            "items": [{"menu_item_id": str(meal), "quantity": 2},
+                      {"menu_item_id": str(drink), "quantity": 1}],
         }
         order_url = f"/stores/{self.store}/visits/{visit_id}/orders"
         order = self.client.post(order_url, json=order_payload)
@@ -253,7 +483,7 @@ class SeatLifecycleFlowTests(unittest.TestCase):
         self.assertEqual(order.json()["net_amount"], "23000.00")
         self.assertEqual(self.client.post(order_url, json=order_payload).json()["order_id"], order_id)
         changed_order = self.client.post(
-            order_url, json={**order_payload, "items": [{"name": "other", "quantity": 1, "unit_price": "10000.00"}]},
+            order_url, json={**order_payload, "items": [{"menu_item_id": str(meal), "quantity": 1}]},
         )
         self.assertEqual(changed_order.status_code, 409)
         self.assertEqual(changed_order.json()["error"]["code"], "ORDER_SOURCE_KEY_CONFLICT")

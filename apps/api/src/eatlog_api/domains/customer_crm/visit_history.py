@@ -1,14 +1,20 @@
 from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PersonalMenuItem(BaseModel):
     name: str
+
+
+class PersonalPaymentTotal(BaseModel):
+    currency: str
+    amount: Decimal
 
 
 class VisitHistoryEntry(BaseModel):
@@ -17,6 +23,7 @@ class VisitHistoryEntry(BaseModel):
     store_name: str
     visited_at: datetime
     menu_items: list[PersonalMenuItem]
+    personal_payments: list[PersonalPaymentTotal] = Field(default_factory=list)
 
 
 type VisitHistoryLookup = Callable[[UUID], list[VisitHistoryEntry]]
