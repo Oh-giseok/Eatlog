@@ -17,7 +17,7 @@ function App() {
 
   const writeCustomerRoute = React.useCallback((nextPage: CustomerPage, replace = false) => {
     const params = new URLSearchParams(window.location.search);
-    params.delete('mode'); params.delete('store_id'); params.delete('preview');
+    params.delete('mode'); params.delete('store_id'); params.delete('preview'); params.delete('status'); params.delete('login');
     if (nextPage === 'home') params.delete('page'); else params.set('page', nextPage);
     const query = params.toString();
     const url = `${window.location.pathname}${query ? `?${query}` : ''}`;
@@ -70,9 +70,16 @@ function App() {
     let active = true;
     const boot = async () => {
       const params = new URLSearchParams(window.location.search);
+      const oauthStatus = params.get('status');
       try {
         const current = await getCurrentUser();
         if (!active) return;
+        if (oauthStatus === 'linked') {
+          setUser(current); writeCustomerRoute('account', true); return;
+        }
+        if (oauthStatus === 'authenticated') {
+          setUser(current); writeCustomerRoute('home', true); return;
+        }
         const isCrmRoute = params.get('mode') === 'crm' || params.get('preview') === 'crm';
         await routeFromCurrentSession(current, isCrmRoute, params.get('store_id'));
         if (!isCrmRoute) {
@@ -82,9 +89,10 @@ function App() {
       } catch (error) {
         if (!active) return;
         setUser(null); setCrm(false); setSelectedStore(null);
-        const next = params.get('page') === 'signup' ? 'signup' : 'login';
+        const next = oauthStatus === 'signup_required' || params.get('page') === 'signup' ? 'signup' : 'login';
         writeCustomerRoute(next, true);
-        if (error instanceof AuthApiError && error.status !== 401) setAuthNotice(error.message);
+        if (oauthStatus === 'cancelled') setAuthNotice('소셜 로그인이 취소됐습니다. 다시 시도해 주세요.');
+        else if (error instanceof AuthApiError && error.status !== 401) setAuthNotice(error.message);
       } finally { if (active) setLoading(false); }
     };
     void boot();
@@ -93,14 +101,17 @@ function App() {
       if (params.get('mode') === 'crm') {
         void getCurrentUser().then((current) => routeFromCurrentSession(current, true, params.get('store_id'))).catch(() => writeCustomerRoute('login', true));
       } else {
-        setCrm(false); setSelectedStore(null); setPage((params.get('page') as CustomerPage) || 'home');
+        void getCurrentUser().then((current) => {
+          setUser(current); setCrm(false); setSelectedStore(null);
+          setPage((params.get('page') as CustomerPage) || 'home');
+        }).catch(() => writeCustomerRoute(params.get('page') === 'signup' ? 'signup' : 'login', true));
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => { active = false; window.removeEventListener('popstate', onPopState); };
   }, [routeFromCurrentSession, writeCustomerRoute]);
 
-  const changePage = (next: CustomerPage) => writeCustomerRoute(next);
+  const changePage = (next: CustomerPage) => writeCustomerRoute(!user && next !== 'signup' ? 'login' : next);
   const authenticated = async () => {
     const current = await getCurrentUser();
     setUser(current); setAuthNotice(''); writeCustomerRoute('home', true);

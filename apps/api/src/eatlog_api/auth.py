@@ -103,6 +103,12 @@ def normalize_email(email: str) -> str:
     return email
 
 
+def require_legacy_auth_dev_mode() -> None:
+    """Keep local credentials available only for synthetic account migration."""
+    if os.environ.get("EATLOG_AUTH_DEV_MODE") != "1" or os.environ.get("EATLOG_LEGACY_AUTH_ENABLED") != "1":
+        raise HTTPException(404, detail={"code": "NOT_FOUND"})
+
+
 def create_account(conn, *, ticket: str, display_name: str, preferred_mode: str, provider: str, subject: str, credential_hash: str | None):
     verification = consume_ticket(conn, ticket)
     if not verification["mock_person_id"]:
@@ -130,6 +136,7 @@ def set_session(conn, response: Response, account_id: UUID) -> None:
 
 @router.post("/local/signup", status_code=201)
 def local_signup(data: LocalSignup, response: Response):
+    require_legacy_auth_dev_mode()
     email = normalize_email(data.email)
     if not data.display_name.strip():
         raise HTTPException(422, detail={"code": "INVALID_SIGNUP_DATA"})
@@ -152,6 +159,7 @@ class LocalLogin(BaseModel):
 
 @router.post("/local/login")
 def local_login(data: LocalLogin, response: Response):
+    require_legacy_auth_dev_mode()
     email = normalize_email(data.email)
     with connection() as conn:
         row = conn.execute("SELECT a.id, a.status, i.credential_hash FROM auth_identities i JOIN accounts a ON a.id=i.account_id WHERE i.provider='local' AND i.provider_subject=%s", (email,)).fetchone()
@@ -178,6 +186,7 @@ def current_account(session: Annotated[str | None, Cookie(alias=COOKIE)] = None)
 @router.post("/local/link", status_code=201)
 def link_local(data: LocalLogin, account: Annotated[dict, Depends(current_account)]):
     """Add local credentials to a service account after an existing login."""
+    require_legacy_auth_dev_mode()
     email = normalize_email(data.email)
     if len(data.password) < 8 or len(data.password) > 128:
         raise HTTPException(422, detail={"code": "INVALID_PASSWORD"})

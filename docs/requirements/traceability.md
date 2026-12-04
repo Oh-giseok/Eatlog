@@ -1,13 +1,15 @@
 # 유즈케이스 추적표
 
+**2026-12-04 A01~A02 변경:** Google·Naver·Kakao 가입·로그인만 목표로 하고 mock 동일인 확인은 유지한다. 세 제공자 시작·콜백·가입·연결 API와 공통 시작·첫 가입·기존 계정 연결 화면은 연결했으며 전환은 **부분 구현**이다. Kakao 신규 가입 1건을 개발 DB에서 확인했고 Google·Naver 실제 왕복과 기존 로컬 계정 3개의 연결은 남았다. [단계별 사양서](../architecture/social-only-auth-transition.md)에 따라 A01 화면, `auth`·`social` API, `accounts`·`auth_identities`·`account_person_keys`·`auth_sessions`·`store_staff`, [V01](verification-scenarios.md)을 함께 검증한다.
+
 [Notion 유즈케이스](https://app.notion.com/p/42ae13efd56881b3a8f0e5180ea23319)의 ID·이름을 보존하고 [논리 ERD 기능–엔터티 대응표](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)를 연결했습니다. 화면 칸은 [고객 화면](https://app.notion.com/p/42ae13efd568802b8615db080887f46e)과 [매장 화면](https://app.notion.com/p/42ae13efd56880c1bf07e10bb4a2c523)에 대한 **영역 수준 안내**입니다. API 모듈 칸은 도메인 분류이며 실제 라우트·DB 연결 여부는 구현 상태와 계약 문서를 확인합니다. 검증 시나리오는 [시나리오 목록](verification-scenarios.md)을 참조합니다.
 
 A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../architecture/auth-contract.md)에 기록했다. [인증 구현 현황](../architecture/auth-implementation.md)에 가상 인물 시드·물리 스키마·API와 검증 범위를 기록했다. 이 학원 프로젝트의 본인확인은 mock만 사용한다. C05~C07·M04~M05의 호출 좌석·상태·화면·DB·검증은 [자리·시간·상태 계약](../architecture/seat-time-state-contract.md)에 연결한다.
 
 | ID | 유즈케이스 | 화면 영역 | API 모듈 제안 | 논리 ERD 주요 엔터티 | 구현 상태 |
 | --- | --- | --- | --- | --- | --- |
-| A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | accounts | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 서버 시드 mock 확인·로컬 가입/로그인/세션·소셜 OAuth 경로. 웹에서 로컬 가입·로그인·세션 확인·로그아웃을 API에 연결. Chrome headless에서 로그인·재접속·로그아웃과 mock 중복 가입 안내 확인; 외부 OAuth 왕복은 미검증 |
-| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | accounts | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 웹에서 비로그인 CRM 진입 차단과 매장 소속 기반 CRM 진입을 연결하고 Chrome headless에서 확인. 복수 매장 선택·실 운영 권한 통합은 미구현 |
+| A01 | 회원가입·로그인 | 공통 계정·모드 · 로그인/가입 UI 시안 | auth, social | accounts, auth_identities, account_profiles, identity_verifications, auth_mock_people, account_person_keys, auth_sessions | 부분 구현: 웹 시작 화면의 카카오·네이버·구글 버튼을 같은 너비의 세로형 브랜드 버튼과 한글 문구로 구성하고 각 `/auth/{provider}/start`에 연결. 소셜 첫 가입·명시적 연결·세션 API와 개발용 로컬 이전 경로를 제공. [V01](verification-scenarios.md)의 가짜 제공자 통합 테스트와 Kakao 신규 가입 1건을 확인. Google·Naver 실제 왕복과 Kakao 재로그인은 미검증 |
+| A02 | 고객·매장 모드 전환 | 공통 계정·모드 | auth | accounts, store_staff, stores | 부분 구현: 현재 계정·유효 매장 목록/접근 검사 API. 웹에서 비로그인 CRM 진입 차단, 매장 소속 기반 CRM 진입, 복수 매장 선택 화면을 연결. 매장 미소속 시 등록 화면은 로컬 UI이며 저장 API 미구현. 실 운영 권한 통합도 미구현 |
 | A03 | 계정·알림 설정 | 공통 계정·모드 | accounts | account_profiles, notification_settings, notifications | 미구현 |
 | C01 | 주변 음식점 탐색 | 고객 메인 UI 시안 · 마이페이지 | discovery | stores, operating_hours, operating_exceptions | 미구현 |
 | C02 | 음식점·메뉴 검색 | 고객 화면·마이페이지 | discovery | stores, food_categories, store_food_categories, menu_items, behavior_events | 미구현 |
