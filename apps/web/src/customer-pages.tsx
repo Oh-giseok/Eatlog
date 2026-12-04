@@ -24,9 +24,9 @@ import { Swiper, SwiperSlide } from 'swiper/react';
 import 'swiper/css';
 import 'swiper/css/pagination';
 import { CustomerWorkPage, WorkPage } from './work-pages';
-import { AuthApiError, CurrentUser, loginLocal, logout, signupLocal, verifyMockPerson } from './auth-client';
+import { AuthApiError, CurrentUser, StoreAccess, loginLocal, signupLocal, verifyMockPerson } from './auth-client';
 
-export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account';
+export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 const pageForNavigation: Record<string, CustomerPage> = { '홈': 'home', '검색': 'search', '예약·웨이팅': 'booking-list', '이용기록': 'history', '이벤트·쿠폰': 'coupons' };
 
 type IconName = 'my' | 'search' | 'pin' | 'spark' | 'calendar' | 'bell' | 'user' | 'arrow' | 'home' | 'clock' | 'plate' | 'ticket' | 'gift' | 'menu' | 'history';
@@ -191,7 +191,7 @@ function QuickLinkBanners({ onNotice }: { onNotice: (message: string) => void })
   );
 }
 
-function HomePage({ onPageChange, onNotice, user }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; user: CurrentUser | null }) {
+function HomePage({ onPageChange, onNotice }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void }) {
   const [category, setCategory] = React.useState('전체');
   const [query, setQuery] = React.useState('');
   const [activeNavigation, setActiveNavigation] = React.useState('홈');
@@ -214,7 +214,7 @@ function HomePage({ onPageChange, onNotice, user }: { onPageChange: (page: Custo
           <Typography variant="h5" fontWeight={900} letterSpacing="-0.06em">EatLog</Typography>
           <Stack direction="row" alignItems="center" spacing={0.5}>
             <IconButton aria-label="검색" size="small" onClick={() => selectNavigation('검색')}><Icon name="search" /></IconButton>
-            <Button size="small" onClick={() => onPageChange(user ? 'account' : 'login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>{user ? '마이' : '로그인'}</Button>
+            <Button size="small" onClick={() => onPageChange('login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>로그인</Button>
             <IconButton aria-label="알림" size="small"><Icon name="bell" /></IconButton>
           </Stack>
         </Stack>
@@ -296,7 +296,7 @@ function HomePage({ onPageChange, onNotice, user }: { onPageChange: (page: Custo
               <Typography variant="body2" fontWeight={800}>나의 예약 · 웨이팅 현황</Typography>
               <Typography variant="caption" color="text.secondary">내가 신청한 예약과 대기 상태를 확인하세요.</Typography>
             </Box>
-            <Button size="small" onClick={() => onPageChange(user ? 'booking-list' : 'login')} sx={{ color: 'text.primary', fontWeight: 700, minWidth: 0, px: 0.5 }}>
+            <Button size="small" onClick={() => onPageChange('login')} sx={{ color: 'text.primary', fontWeight: 700, minWidth: 0, px: 0.5 }}>
               확인 <Icon name="arrow" size={16} />
             </Button>
           </Stack>
@@ -347,8 +347,8 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
   const [message, setMessage] = React.useState('');
-  const [busy, setBusy] = React.useState(false);
   const [showRecentKakao] = React.useState(() => window.localStorage.getItem('eatlog:last-successful-login-method') === 'kakao');
+  const [busy, setBusy] = React.useState(false);
   const enteredFromLanding = React.useRef(false);
 
   React.useEffect(() => {
@@ -381,8 +381,8 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
     try {
       await loginLocal(identifier.trim(), password);
       await onAuthenticated();
-    } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : '로그인에 실패했습니다.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '로그인에 실패했습니다.');
     } finally { setBusy(false); }
   };
 
@@ -413,7 +413,7 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
             <Divider orientation="vertical" flexItem sx={{ alignSelf: 'center', height: 16 }} />
             <IconButton aria-label="Google 로그인" onClick={() => socialLogin('Google')} sx={{ width: 50, height: 50, border: '1px solid #dedede', color: '#4285f4', fontSize: 21, fontWeight: 800 }}>G</IconButton>
             <Divider orientation="vertical" flexItem sx={{ alignSelf: 'center', height: 16 }} />
-            <IconButton aria-label="이메일 로그인" onClick={openPhoneLogin} sx={{ width: 50, height: 50, border: '1px solid #dedede', color: '#111', fontSize: 22 }}><Box component="img" src="/images/phone.svg" alt="" draggable={false} sx={{ width: 20, height: 20 }} /></IconButton>
+            <IconButton aria-label="이메일 또는 휴대폰 로그인" onClick={openPhoneLogin} sx={{ width: 50, height: 50, border: '1px solid #dedede', color: '#111', fontSize: 22 }}><Box component="img" src="/images/phone.svg" alt="" draggable={false} sx={{ width: 20, height: 20 }} /></IconButton>
           </Stack>
           <Button onClick={() => setMessage('고객센터는 서비스 준비 중입니다.')} sx={{ mt: 2.5, textDecoration: 'underline', color: '#8a8a8a', fontSize: 11 }}>고객센터</Button>
           {message && <Alert severity="info" sx={{ mt: 1, textAlign: 'left' }}>{message}</Alert>}
@@ -447,7 +447,7 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
       </Box>
 
       <Box component="form" id="eatlog-login-form" onSubmit={submit} sx={{ mt: '6vh' }}>
-        <TextField fullWidth variant="standard" type="email" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="이메일" autoComplete="username" inputProps={{ 'aria-label': '이메일' }} sx={{ '& .MuiInput-root': { py: 1.3, fontSize: 14 }, '& .MuiInput-root:before': { borderBottomColor: '#dedede' } }} />
+        <TextField fullWidth variant="standard" type="email" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="이메일" autoComplete="email" inputProps={{ 'aria-label': '이메일' }} sx={{ '& .MuiInput-root': { py: 1.3, fontSize: 14 }, '& .MuiInput-root:before': { borderBottomColor: '#dedede' } }} />
         <Box sx={{ position: 'relative', mt: 3 }}>
           <TextField fullWidth variant="standard" type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="비밀번호" autoComplete="current-password" inputProps={{ 'aria-label': '비밀번호' }} sx={{ '& .MuiInput-root': { py: 1.3, pr: 5, fontSize: 14 }, '& .MuiInput-root:before': { borderBottomColor: '#dedede' } }} />
           <IconButton aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 보기'} onClick={() => setShowPassword(!showPassword)} sx={{ position: 'absolute', right: 0, bottom: 0, color: '#aaa', fontSize: 16 }}>{showPassword ? '◉' : '◉̸'}</IconButton>
@@ -460,38 +460,32 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
         {message && <Alert severity="info" sx={{ mt: 2 }}>{message}</Alert>}
       </Box>
 
-      <Button type="submit" form="eatlog-login-form" disabled={!identifier || !password || busy} variant="contained" sx={{ position: 'fixed', bottom: 8, left: '50%', transform: 'translateX(-50%)', width: 'calc(min(100% - 32px, 448px))', height: 56, borderRadius: 1.5, bgcolor: '#d4d4d4', color: '#fff', fontWeight: 800, '&:not(:disabled)': { bgcolor: '#ff4b24' } }}>{busy ? '로그인 중...' : '로그인'}</Button>
+      <Button type="submit" form="eatlog-login-form" disabled={!identifier || !password || busy} variant="contained" sx={{ position: 'fixed', bottom: 8, left: '50%', transform: 'translateX(-50%)', width: 'calc(min(100% - 32px, 448px))', height: 56, borderRadius: 1.5, bgcolor: '#d4d4d4', color: '#fff', fontWeight: 800, '&:not(:disabled)': { bgcolor: '#ff4b24' } }}>{busy ? '로그인 중…' : '로그인'}</Button>
     </Box>
   );
 }
 function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void> }) {
   const [mode, setMode] = React.useState<'고객' | '매장 운영자'>('고객');
   const [verification, setVerification] = React.useState('');
-  const [message, setMessage] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [message, setMessage] = React.useState('');
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!verification) { setMessage('본인확인 수단을 선택해 주세요.'); return; }
-    const fields = new FormData(event.currentTarget);
-    const password = String(fields.get('password') || '');
-    if (password !== fields.get('password_confirm')) { setMessage('비밀번호 확인이 일치하지 않습니다.'); return; }
-    const proofCode = window.prompt('개발용 가상 인물 확인 코드를 입력해 주세요. 실제 PASS·토스·인증서 인증은 호출하지 않습니다.');
-    if (proofCode === null) return;
-    if (!proofCode.trim()) { setMessage('가상 인물 확인 코드를 입력해 주세요.'); return; }
-    setBusy(true);
-    setMessage('');
+    if (!verification) { setMessage('개발용 mock 테스트 코드를 입력해 주세요. PASS·토스인증·공공인증서는 담당 API 연결 후 이용할 수 있습니다.'); return; }
+    const form = new FormData(event.currentTarget);
+    const name = String(form.get('display_name') || '').trim();
+    const email = String(form.get('email') || '').trim();
+    const password = String(form.get('password') || '');
+    const confirmation = String(form.get('password_confirm') || '');
+    if (password.length < 8) { setMessage('비밀번호는 8자 이상 입력해 주세요.'); return; }
+    if (password !== confirmation) { setMessage('비밀번호가 일치하지 않습니다.'); return; }
+    setBusy(true); setMessage('');
     try {
-      const { verification_ticket } = await verifyMockPerson(proofCode.trim());
-      await signupLocal({
-        email: String(fields.get('email') || '').trim(),
-        password,
-        display_name: String(fields.get('display_name') || '').trim(),
-        preferred_mode: mode === '고객' ? 'customer' : 'store',
-        verification_ticket,
-      });
+      const proof = await verifyMockPerson(verification.trim());
+      await signupLocal({ display_name: name, email, password, preferred_mode: mode === '고객' ? 'customer' : 'store', verification_ticket: proof.verification_ticket });
       await onAuthenticated();
-    } catch (cause) {
-      setMessage(cause instanceof AuthApiError ? cause.message : cause instanceof Error ? cause.message : '가입에 실패했습니다.');
+    } catch (error) {
+      setMessage(error instanceof AuthApiError ? error.message : '가입 처리 중 오류가 발생했습니다.');
     } finally { setBusy(false); }
   };
 
@@ -512,7 +506,7 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
           <Stack spacing={1.5}>
             <TextField fullWidth required name="display_name" label="이름" placeholder="이름을 입력하세요" autoComplete="name" />
             <TextField fullWidth required name="email" type="email" label="이메일" placeholder="이메일을 입력하세요" autoComplete="email" />
-            <TextField fullWidth required name="password" type="password" label="비밀번호" placeholder="비밀번호를 입력하세요" autoComplete="new-password" inputProps={{ minLength: 8 }} />
+            <TextField fullWidth required name="password" type="password" label="비밀번호" placeholder="8자 이상 입력하세요" autoComplete="new-password" />
             <TextField fullWidth required name="password_confirm" type="password" label="비밀번호 확인" placeholder="비밀번호를 다시 입력하세요" autoComplete="new-password" />
             <Box>
               <Typography variant="body2" fontWeight={800} sx={{ mb: 0.75 }}>첫 이용 유형</Typography>
@@ -528,23 +522,24 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
 
             <Box>
               <Typography variant="body2" fontWeight={800} sx={{ mb: 0.75 }}>간편 본인확인</Typography>
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>개발 중에는 가상 인물 코드로 확인합니다. 실제 인증 서비스는 호출하지 않습니다.</Typography>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>실제 인증 API 연결 전입니다. 아래 방식은 담당 팀원이 연동 예정이며, 지금은 개발용 mock 가입만 가능합니다.</Typography>
               <Stack direction="row" spacing={0.8}>
                 {['PASS', '토스인증', '공공인증서'].map((item) => (
-                  <Button key={item} fullWidth variant={verification === item ? 'contained' : 'outlined'} onClick={() => setVerification(item)} sx={{ minWidth: 0, px: 0.5, py: 1.15, borderRadius: 2, fontWeight: 700, fontSize: 12 }}>
+                  <Button key={item} fullWidth disabled variant="outlined" sx={{ minWidth: 0, px: 0.5, py: 1.15, borderRadius: 2, fontWeight: 700, fontSize: 12 }}>
                     {item}
                   </Button>
                 ))}
               </Stack>
+              <TextField fullWidth required label="개발용 mock 테스트 코드" placeholder="시드 파일의 proof_code" value={verification} onChange={(event) => setVerification(event.target.value)} helperText="로컬 API의 mock 가상 인물 확인에만 사용됩니다." sx={{ mt: 1.25 }} />
             </Box>
 
             <FormControlLabel control={<Checkbox required size="small" />} label={<Typography variant="caption">서비스 이용 및 개인정보 수집 안내에 동의합니다. (필수)</Typography>} sx={{ alignItems: 'flex-start', mr: 0 }} />
 
-            <Button fullWidth type="submit" disabled={busy} variant="contained" size="large" sx={{ py: 1.35, borderRadius: 2, fontWeight: 800 }}>{busy ? '가입 중...' : '본인확인 진행'}</Button>
+            <Button fullWidth type="submit" disabled={busy} variant="contained" size="large" sx={{ py: 1.35, borderRadius: 2, fontWeight: 800 }}>{busy ? 'mock 확인 및 가입 중…' : 'mock 확인 후 가입'}</Button>
           </Stack>
         </Box>
 
-        {message && <Alert severity="warning" sx={{ mt: 1.5 }}>{message}</Alert>}
+        {message && <Alert severity={verification ? 'info' : 'warning'} sx={{ mt: 1.5 }}>{message}</Alert>}
         <Typography variant="caption" color="text.secondary" display="block" textAlign="center" sx={{ mt: 1.25 }}>
           가입 후 기존 계정과 동일인 여부를 확인합니다. 이름·이메일만으로 계정을 자동 연결하지 않습니다.
         </Typography>
@@ -554,16 +549,16 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
   );
 }
 
-export function CustomerPages({ page, onPageChange, onAuthenticated, user, onEnterStore, onLoggedOut }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; onEnterStore: () => Promise<void>; onLoggedOut: () => void }) {
+export function CustomerPages({ page, onPageChange, onAuthenticated, user, stores, onEnterStore, onSelectStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
   const simplePages = ['home', 'login', 'signup'];
   const workPage = page as WorkPage;
   return (
     <>
-      {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} user={user} />}
+      {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} />}
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
-      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} onEnterStore={onEnterStore} onLogout={async () => { await logout(); onLoggedOut(); }} />}
+      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onLogout={onLogout} />}
       <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice('')} message={notice} />
     </>
   );
