@@ -37,7 +37,7 @@ def credentials(provider: str):
 
 
 def web_url(status: str) -> str:
-    base = os.environ.get("EATLOG_WEB_AUTH_URL", "http://localhost:5173/auth")
+    base = os.environ.get("EATLOG_WEB_AUTH_URL", "http://localhost:5173/?page=login")
     return f"{base}{'&' if '?' in base else '?'}status={status}"
 
 
@@ -125,7 +125,7 @@ def callback(provider: str, code: str | None = None, state: str | None = None, e
                 pending = secrets.token_urlsafe(32)
                 conn.execute("INSERT INTO auth_pending_social(token_hash,provider,provider_subject,expires_at) VALUES (%s,%s,%s,%s)", (digest(pending), provider, subject, datetime.now(timezone.utc) + timedelta(minutes=10)))
                 response = RedirectResponse(web_url("signup_required"))
-                response.set_cookie(PENDING_COOKIE, pending, httponly=True, secure=os.environ.get("EATLOG_COOKIE_SECURE", "1") == "1", samesite="lax", max_age=600, path="/auth")
+                response.set_cookie(PENDING_COOKIE, pending, httponly=True, secure=os.environ.get("EATLOG_COOKIE_SECURE", "1") == "1", samesite="lax", max_age=600, path="/")
     response.delete_cookie(STATE_COOKIE, path="/auth")
     return response
 
@@ -156,5 +156,5 @@ def social_complete(data: SocialSignup, response: Response,
         constraint = exc.diag.constraint_name
         code = "PERSON_ALREADY_REGISTERED" if constraint in {"account_person_keys_key_scope_key_digest_key", "account_person_keys_mock_person_id_key"} else "IDENTITY_ALREADY_LINKED"
         raise HTTPException(409, detail={"code": code}) from exc
-    response.delete_cookie(PENDING_COOKIE, path="/auth")
+    response.delete_cookie(PENDING_COOKIE, path="/")
     return {"account_id": account_id}

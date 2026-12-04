@@ -33,6 +33,12 @@ class AuthContractTests(unittest.TestCase):
         self.assertEqual(result.status_code, 503)
         self.assertEqual(result.json()["error"]["code"], "PROVIDER_NOT_CONFIGURED")
 
+    def test_local_credentials_are_unavailable_without_migration_flag(self):
+        with patch.dict(os.environ, {"EATLOG_AUTH_DEV_MODE": "1", "EATLOG_LEGACY_AUTH_ENABLED": "0"}):
+            result = self.client.post("/auth/local/login", json={"email": "x@example.com", "password": "password123"})
+            self.assertEqual(result.status_code, 404)
+            self.assertEqual(result.json()["error"]["code"], "NOT_FOUND")
+
     def test_cross_site_cookie_write_rejected(self):
         result = self.client.post("/auth/logout", headers={"Origin": "https://untrusted.example"})
         self.assertEqual(result.status_code, 403)

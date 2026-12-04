@@ -73,7 +73,7 @@ def load_application_policy(conn: Connection, store_id: UUID, policy_id: UUID):
                   t.requested_at
            FROM operating_policies p JOIN stores s ON s.id = p.store_id
            CROSS JOIN (SELECT statement_timestamp() AS requested_at) t
-           WHERE p.id = %s AND p.store_id = %s AND s.status = 'active'
+           WHERE p.id = %s AND p.store_id = %s AND s.status = 'active' AND s.is_published
              AND p.effective_from <= t.requested_at
              AND (p.effective_to IS NULL OR t.requested_at < p.effective_to)
            FOR SHARE OF p, s""",

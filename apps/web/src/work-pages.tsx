@@ -3,9 +3,9 @@ import {
   Alert, Box, Button, Card, CardContent, Chip, Divider, IconButton,
   InputAdornment, Paper, Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
-import { CurrentUser, StoreAccess } from './auth-client';
+import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 
-export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account';
+export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
 const green = '#275f4f';
 type FooterIcon = 'home' | 'search' | 'calendar' | 'history' | 'my';
@@ -37,9 +37,26 @@ function PlaceCard({ place, onOpen }: { place: typeof places[number]; onOpen: ()
   return <Card variant="outlined" sx={{ borderRadius: 2, mb: 1.25 }}><CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}><Stack direction="row" spacing={1.4} alignItems="center"><Box sx={{ width: 76, height: 76, bgcolor: '#f1f3f1', borderRadius: 1.5, display: 'grid', placeItems: 'center', fontSize: 28, flexShrink: 0 }}>🍽️</Box><Box sx={{ flex: 1, minWidth: 0 }}><Stack direction="row" justifyContent="space-between"><Typography fontWeight={800}>{place.name}</Typography><Typography variant="caption">⭐ {place.rating}</Typography></Stack><Typography variant="body2" color="text.secondary">{place.kind} · {place.distance}</Typography><Typography variant="caption" color="text.secondary">{place.price} · {place.wait}</Typography><Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: .75 }}><Chip size="small" label={place.tag} color="success" variant="outlined" /><Button size="small" onClick={onOpen}>매장 보기 →</Button></Stack></Box></Stack></CardContent></Card>;
 }
 
-function CustomerContent({ page, go, user, onEnterStore, onLogout }: { page: WorkPage; go: (page: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void>; onLogout: () => Promise<void> }) {
+function CustomerContent({ page, go, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; go: (page: string) => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [tab, setTab] = React.useState(0); const [query, setQuery] = React.useState(''); const [seat, setSeat] = React.useState('B2'); const [party, setParty] = React.useState(2); const [notice, setNotice] = React.useState('');
-  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '강남일식당', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지' };
+  const [registering, setRegistering] = React.useState(false);
+  const registrationAttempt = React.useRef<{ name: string; address: string; key: string } | null>(null);
+  const submitRegistration = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (registering) return;
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get('store_name') || '').trim();
+    const address = String(data.get('address') || '').trim();
+    if (!name || !address || name.length > 120) { setNotice('매장명(120자 이내)과 주소를 입력해 주세요.'); return; }
+    const old = registrationAttempt.current;
+    const key = old?.name === name && old.address === address ? old.key : crypto.randomUUID();
+    registrationAttempt.current = { name, address, key };
+    setNotice(''); setRegistering(true);
+    try { await onRegisterStore(name, address, key); }
+    catch (error) { setNotice(error instanceof Error ? error.message : '매장 등록을 완료하지 못했습니다. 다시 시도해 주세요.'); }
+    finally { setRegistering(false); }
+  };
+  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '강남일식당', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
   const formField = (label: string, placeholder: string, multiline = false) => <TextField fullWidth label={label} placeholder={placeholder} multiline={multiline} minRows={multiline ? 3 : undefined} size="small" sx={{ mb: 1.5 }} />;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: '#fff' }}><Header active={page === 'search' ? '검색' : page === 'booking-list' ? '예약·웨이팅' : page === 'history' ? '이용기록' : page === 'coupons' ? '이벤트·쿠폰' : ''} onNavigate={go} /><Box sx={{ pt: '116px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
@@ -58,7 +75,10 @@ function CustomerContent({ page, go, user, onEnterStore, onLogout }: { page: Wor
     {page === 'preferences' && <>{section('관심 음식', <Stack direction="row" flexWrap="wrap" gap={1}>{['한식', '중식', '일식', '양식', '카페', '분식', '디저트'].map((x, i) => <Chip key={x} label={x} clickable color={i === 2 ? 'primary' : 'default'} />)}</Stack>)}{section('방문 선호 시간', <Stack direction="row" spacing={1}>{['점심', '저녁', '주말'].map(x => <Chip key={x} label={x} clickable />)}</Stack>)}<FormNotice text={notice} onChange={setNotice} /><Button variant="contained" onClick={() => setNotice('관심사 설정을 저장했습니다.')}>저장하기</Button>{notice && <Alert sx={{ mt: 1 }}>{notice}</Alert>}</>}
     {page === 'support' && <>{section('불편 접수', <>{formField('문의 유형', '예약 · 웨이팅 · 매장 이용')}{formField('내용', '불편 사항을 입력해 주세요.', true)}<Button variant="contained" onClick={() => setNotice('불편 접수 내용을 저장했습니다.')}>접수하기</Button></>)}{section('접수 내역', <Alert severity="info">접수 내용과 매장 답변 상태가 여기에 표시됩니다.</Alert>)}{notice && <Alert sx={{ mt: 1 }}>{notice}</Alert>}</>}
     {page === 'ai' && <><Alert severity="info" sx={{ mb: 2 }}>로그인 후 본인 예약·이용 기록을 조회할 수 있습니다.</Alert><Stack spacing={1}>{['지금 예약 가능한 맛집 알려줘', '지난 방문했던 매장 다시 알려줘', '사용할 수 있는 쿠폰이 있어?'].map(x => <Button key={x} variant="outlined" onClick={() => setNotice('추천 결과는 연결된 기록 API가 준비되면 표시됩니다.')}>{x}</Button>)}</Stack><TextField fullWidth placeholder="EatLog에게 물어보세요" sx={{ mt: 3 }} /><Button variant="contained" sx={{ mt: 1 }} onClick={() => setNotice('AI 대화 API 연결 후 답변을 표시합니다.')}>보내기</Button>{notice && <Alert sx={{ mt: 1 }}>{notice}</Alert>}</>}
-    {page === 'account' && <>{section('내 계정', <Card variant="outlined"><CardContent><Typography fontWeight={800}>{user?.account.display_name || '로그인이 필요합니다'}</Typography><Button variant="contained" sx={{ mt: 1 }} onClick={() => void onLogout()}>로그아웃</Button></CardContent></Card>)}{['매장 멤버십', '관심사 · 홍보 수신', '불편 접수 · 처리 결과', '계정 · 알림 설정', '매장 CRM 전환'].map((x, i) => <Button key={x} fullWidth variant="outlined" disabled={i === 4 && !user?.available_stores.length} sx={{ justifyContent: 'space-between', mb: 1 }} onClick={() => i === 4 ? void onEnterStore() : go(['membership', 'preferences', 'support', 'account', 'account'][i])}>{x}　›</Button>)}</>}
+    {page === 'account' && <>{section('내 계정', <Card variant="outlined"><CardContent><Typography fontWeight={800}>{user?.account.display_name || '로그인 정보 확인 중'}</Typography><Typography variant="body2" color="text.secondary">{user?.account.id || ''}</Typography><Button variant="outlined" sx={{ mt: 1 }} onClick={() => void onLogout()}>로그아웃</Button></CardContent></Card>)}{['매장 멤버십', '관심사 · 홍보 수신', '불편 접수 · 처리 결과', '계정 · 알림 설정'].map((x, i) => <Button key={x} fullWidth variant="outlined" sx={{ justifyContent: 'space-between', mb: 1 }} onClick={() => go(['membership', 'preferences', 'support', 'account'][i])}>{x}　›</Button>)}<Button fullWidth variant="contained" sx={{ mt: 1 }} onClick={() => void onEnterStore()}>매장 CRM 전환　›</Button></>}
+    {page === 'store-select' && <>{section('접근 가능한 매장', <Alert severity="info">로그인한 계정의 현재 소속 매장입니다. 이용할 매장을 직접 선택해 주세요.</Alert>)}{stores.map((store) => <Card key={store.store_id} variant="outlined" sx={{ mb: 1 }}><CardContent><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography fontWeight={800}>{store.name}</Typography><Typography variant="body2" color="text.secondary">역할: {store.role_code}</Typography></Box><Button variant="contained" onClick={() => void onSelectStore(store.store_id)}>이 매장 열기</Button></Stack></CardContent></Card>)}</>}
+    {page === 'store-register' && <>{section('매장 등록', <Alert severity="info">가상 매장을 등록하면 소유자 권한으로 CRM에 들어갑니다. 등록 직후 고객 화면에는 공개되지 않습니다.</Alert>)}<Box component="form" onSubmit={(event: React.FormEvent<HTMLFormElement>) => void submitRegistration(event)}><TextField required fullWidth name="store_name" label="매장명" placeholder="예: 강남일식당" inputProps={{ maxLength: 120 }} sx={{ mb: 1.5 }} /><TextField required fullWidth name="address" label="주소" placeholder="도로명 주소를 입력하세요" sx={{ mb: 1.5 }} />{notice && <Alert severity="error" sx={{ mb: 1.5 }}>{notice}</Alert>}<Button fullWidth type="submit" variant="contained" disabled={registering}>{registering ? '등록 중…' : '매장 등록하고 CRM 열기'}</Button></Box></>}
+    {page === 'account' && section('소셜 로그인 수단 연결', <Stack spacing={1}>{(['google', 'naver', 'kakao'] as SocialProvider[]).map((provider) => <Button key={provider} variant="outlined" onClick={() => linkSocialLogin(provider)}>{provider === 'google' ? '구글' : provider === 'naver' ? '네이버' : '카카오'} 계정 연결</Button>)}<Typography variant="caption" color="text.secondary">현재 계정에 로그인한 상태에서만 연결됩니다.</Typography></Stack>)}
   </Box><Paper component="nav" aria-label="고객 메뉴" square elevation={0} sx={{ position: 'fixed', bottom: 0, zIndex: 1200, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff' }}><Stack direction="row" justifyContent="space-around" sx={{ py: .75 }}>{[
     { label: '홈', icon: 'home' as const, page: 'home', active: page === 'detail' || page === 'reservation' || page.startsWith('waiting') ? 0 : -1 },
     { label: '검색', icon: 'search' as const, page: 'search', active: page === 'search' ? 1 : -1 },
@@ -70,7 +90,7 @@ function CustomerContent({ page, go, user, onEnterStore, onLogout }: { page: Wor
 
 function FormNotice({ text, onChange }: { text: string; onChange: (x: string) => void }) { return <TextField fullWidth size="small" placeholder="요청 사항 (선택)" value={text} onChange={e => onChange(e.target.value)} sx={{ mb: 1.5 }} />; }
 
-export function CustomerWorkPage({ page, onNavigate, user, onEnterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} user={user} onEnterStore={onEnterStore} onLogout={onLogout} />; }
+export function CustomerWorkPage({ page, onNavigate, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
 const crmNav = ['대시보드', '예약·좌석', '웨이팅', '방문·주문', '고객 CRM', '이벤트·쿠폰', '불편 접수', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
 export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: () => void }) {
@@ -111,7 +131,7 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
       </Paper>
       <Box sx={{ ml: { xs: 0, md: '230px' }, width: '100%', p: { xs: 2, md: 4 }, maxWidth: 1440, mx: { xs: 0, md: 'auto' } }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
-          <Box><Typography variant="h5" fontWeight={900}>{active}</Typography><Typography variant="body2" color="text.secondary">매장 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
+          <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active}</Typography><Typography variant="body2" color="text.secondary">{store.name} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
           <Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => setToast('최신 매장 정보를 불러왔습니다.')}>새로고침</Button><Button variant="contained" onClick={() => setToast('내보내기 파일을 준비했습니다.')}>내보내기</Button></Stack>
         </Stack>
         {isDashboard ? (

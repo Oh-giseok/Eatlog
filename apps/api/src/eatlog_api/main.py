@@ -16,6 +16,7 @@ from .domains.discovery.store_reads import router as customer_stores_router
 from .domains.store_reservation_writes import router as store_reservation_writes_router
 from .domains.store_waitlist_calls import router as store_waitlist_calls_router
 from .domains.store_visit_writes import router as store_visit_writes_router
+from .domains.store_onboarding import router as store_onboarding_router
 from .social import router as social_router
 
 app = FastAPI(title="EatLog API", version="0.1.0")
@@ -38,6 +39,7 @@ app.include_router(customer_visits_router)
 app.include_router(store_reservation_writes_router)
 app.include_router(store_waitlist_calls_router)
 app.include_router(store_visit_writes_router)
+app.include_router(store_onboarding_router)
 
 
 @app.middleware("http")

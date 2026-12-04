@@ -1,33 +1,33 @@
 export type StoreAccess = { store_id: string; name: string; role_code: string };
+export type SocialProvider = 'google' | 'naver' | 'kakao';
 export type CurrentUser = {
-  account: { id: string; display_name: string; preferred_mode: 'customer' | 'store' };
+  account: { id: string; status: string; preferred_mode: 'customer' | 'store'; display_name: string };
   available_stores: StoreAccess[];
 };
 
 export class AuthApiError extends Error {
-  constructor(public code: string, message: string) {
-    super(message);
-  }
+  constructor(public status: number, public code: string, message: string) { super(message); }
 }
 
-async function request<T>(path: string, method = 'GET', body?: object): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/auth${path}`, {
-      method,
+    response = await fetch(`/api${path}`, {
+      ...init,
       credentials: 'include',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json', ...init.headers },
     });
   } catch {
-    throw new AuthApiError('NETWORK_ERROR', '인증 서버에 연결할 수 없습니다. API 실행 상태를 확인해 주세요.');
+    throw new AuthApiError(0, 'NETWORK_ERROR', '인증 서버에 연결할 수 없습니다. API 실행 상태를 확인해 주세요.');
   }
   if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const code = payload?.error?.code || 'REQUEST_FAILED';
-    throw new AuthApiError(code, authErrorMessage(code));
+    const body = await response.json().catch(() => ({}));
+    const error = body?.error || {};
+    const code = error.code || `HTTP_${response.status}`;
+    throw new AuthApiError(response.status, code, authErrorMessage(code));
   }
-  return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
 }
 
 export function authErrorMessage(code: string): string {
@@ -41,18 +41,30 @@ export function authErrorMessage(code: string): string {
     LOCAL_IDENTITY_EXISTS: '이미 가입된 이메일입니다. 로그인해 주세요.',
     ACCOUNT_INACTIVE: '사용할 수 없는 계정입니다.',
     STORE_ACCESS_DENIED: '이 매장에 접근할 권한이 없습니다.',
-    NOT_FOUND: '개발용 mock 인증이 활성화되지 않았습니다.',
+    IDEMPOTENCY_CONFLICT: '같은 등록 요청으로 다른 매장 정보를 보낼 수 없습니다. 다시 확인해 주세요.',
+    NOT_FOUND: '해당 인증 기능을 사용할 수 없습니다. 개발 설정을 확인해 주세요.',
     CSRF_REJECTED: '요청 출처가 허용되지 않았습니다.',
     PERSON_KEY_SECRET_NOT_CONFIGURED: '개발용 인증 설정이 필요합니다.',
     DATABASE_UNAVAILABLE: '데이터베이스에 연결할 수 없습니다.',
     DATABASE_NOT_CONFIGURED: '데이터베이스 설정이 필요합니다.',
+    PROVIDER_NOT_CONFIGURED: '소셜 로그인 설정이 필요합니다.',
+    PROVIDER_AUTH_FAILED: '소셜 로그인 확인에 실패했습니다. 다시 시도해 주세요.',
+    INVALID_OAUTH_STATE: '로그인 요청이 만료됐습니다. 다시 시도해 주세요.',
+    SOCIAL_SIGNUP_REQUIRED: '소셜 로그인부터 다시 시작해 주세요.',
+    INVALID_SOCIAL_SIGNUP: '가입 시간이 만료됐습니다. 소셜 로그인부터 다시 시작해 주세요.',
+    IDENTITY_ALREADY_LINKED: '이미 다른 계정에 연결된 로그인 수단입니다.',
   };
   return messages[code] || '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 }
 
-export const getCurrentUser = () => request<CurrentUser>('/me');
-export const checkStoreAccess = (storeId: string) => request<{ store_id: string; role_code: string }>(`/stores/${encodeURIComponent(storeId)}/access`);
-export const loginLocal = (email: string, password: string) => request<{ account_id: string }>('/local/login', 'POST', { email, password });
-export const verifyMockPerson = (proof_code: string) => request<{ verification_ticket: string }>('/identity/mock', 'POST', { proof_code });
-export const signupLocal = (data: { email: string; password: string; display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/local/signup', 'POST', data);
-export const logout = () => request<void>('/logout', 'POST');
+export const getCurrentUser = () => request<CurrentUser>('/auth/me');
+export const checkStoreAccess = (storeId: string) => request<{ store_id: string; role_code: string }>(`/auth/stores/${encodeURIComponent(storeId)}/access`);
+export const registerStore = (data: { name: string; address: string }, key: string) => request<{ store_id: string; name: string; role_code: 'owner' }>('/stores', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data) });
+export const loginLocal = (email: string, password: string) => request<{ account_id: string }>('/auth/local/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+export const verifyMockPerson = (proof_code: string) => request<{ verification_ticket: string; expires_in_seconds: number }>('/auth/identity/mock', { method: 'POST', body: JSON.stringify({ proof_code }) });
+export const signupLocal = (data: { email: string; password: string; display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/local/signup', { method: 'POST', body: JSON.stringify(data) });
+export const logoutLocal = () => request<void>('/auth/logout', { method: 'POST' });
+export const logout = logoutLocal;
+export const startSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/start`); };
+export const linkSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/link`); };
+export const completeSocialSignup = (data: { display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/social/complete', { method: 'POST', body: JSON.stringify(data) });

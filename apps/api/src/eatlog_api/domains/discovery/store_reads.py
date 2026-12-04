@@ -15,7 +15,7 @@ def search_stores(keyword: str) -> list[StoreSearchResult]:
             """
             SELECT s.id, s.name, s.address
             FROM stores AS s
-            WHERE s.status = 'active'
+            WHERE s.status = 'active' AND s.is_published
               AND (
                   strpos(lower(s.name), lower(%s)) > 0
                   OR EXISTS (
@@ -40,7 +40,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
         if location.region is not None:
             rows = conn.execute(
                 """SELECT id, name, address FROM stores
-                   WHERE status = 'active' AND strpos(address, %s) > 0
+                   WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
                    ORDER BY name, id""",
                 (location.region,),
             ).fetchall()
@@ -51,7 +51,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                        SELECT id, name, address, sin(radians(%s)) * sin(radians(latitude))
                          + cos(radians(%s)) * cos(radians(latitude))
                            * cos(radians(longitude - %s)) AS closeness
-                       FROM stores WHERE status = 'active' AND latitude IS NOT NULL AND longitude IS NOT NULL
+                       FROM stores WHERE status = 'active' AND is_published AND latitude IS NOT NULL AND longitude IS NOT NULL
                    )
                    SELECT id, name, address FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
@@ -69,7 +69,7 @@ def load_store_detail(store_id: UUID) -> StoreDetail | None:
     with auth.connection() as conn:
         store = conn.execute(
             """SELECT id, name, introduction, address, latitude, longitude, timezone
-               FROM stores WHERE id = %s AND status = 'active'""", (store_id,),
+               FROM stores WHERE id = %s AND status = 'active' AND is_published""", (store_id,),
         ).fetchone()
         if store is None:
             return None
