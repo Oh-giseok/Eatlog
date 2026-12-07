@@ -52,9 +52,14 @@ def list_store_booking_tables(
 ) -> list[dict]:
     with transaction(store_id, account["id"]) as (conn, _):
         return [dict(row) for row in conn.execute(
-            """SELECT id AS table_id,label,min_capacity,max_capacity
-               FROM seating_resources WHERE store_id=%s AND is_active AND resource_kind='table'
-               ORDER BY label""", (store_id,),
+            """SELECT r.id AS table_id,r.label,r.min_capacity,r.max_capacity
+               FROM seating_resources r
+               JOIN floor_plan_placements p ON (p.resource_id,p.store_id)=(r.id,r.store_id)
+               JOIN floor_plan_versions v ON (v.id,v.store_id)=(p.floor_plan_id,p.store_id)
+               WHERE r.store_id=%s AND r.is_active AND r.resource_kind='table'
+                 AND v.status='published' AND v.effective_from<=now()
+                 AND (v.effective_to IS NULL OR now()<v.effective_to)
+               ORDER BY r.label,r.id""", (store_id,),
         ).fetchall()]
 
 

@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
@@ -57,7 +58,9 @@ MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
 # for isolated tests, but are not exposed to the model by default.
-APPROVED_DOMAIN_TOOLS = frozenset()
+from . import tools
+
+APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS))
 
 
 class ScreenContext(BaseModel):
@@ -101,10 +104,16 @@ class ConfirmationProposal(BaseModel):
 def registry(mode):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
-    return {'ui_action': {'schema': UICommand,
+    specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
+    result = {'ui_action': {'schema': UICommand,
             'description': 'Suggest an allowed page or filter; never execute a write.',
             'type': ToolType.UI_ACTION, 'roles': (mode,),
             'requires_confirmation': False, 'permissions': ('server_session',), 'handler': None}}
+    result.update({name: {'schema': schema, 'description': description,
+                          'type': ToolType.READ, 'roles': (mode,),
+                          'requires_confirmation': False, 'handler': tools.execute}
+                   for name, (schema, description) in specs.items()})
+    return result
 
 
 def definitions(mode):
@@ -142,4 +151,6 @@ def dispatch(name, arguments, account_id, mode, store_id=None):
         if args.store_id is not None:
             raise HTTPException(403, detail={'code': 'AI_DOMAIN_TOOL_PENDING'})
         return {'status': 'suggested', 'command': args.model_dump(mode='json', exclude_none=True)}
+    if spec['type'] == ToolType.READ:
+        return jsonable_encoder(tools.execute(name, args, account_id, mode, store_id))
     raise ValueError('Unknown or disallowed tool')

@@ -14,9 +14,9 @@ from eatlog_api.domains.ai import agent, harness, tools
 
 class HarnessTests(unittest.TestCase):
     def test_role_registry_and_disabled_writes(self):
-        self.assertEqual(set(harness.registry('customer')), {'ui_action'})
-        self.assertEqual(set(harness.registry('merchant')), {'ui_action'})
-        for name in ('execute_reservation','delete_store','my_visits','store_customer_overview'):
+        self.assertEqual(set(harness.registry('customer')), {'ui_action', *tools.SPECS})
+        self.assertEqual(set(harness.registry('merchant')), {'ui_action', *tools.MERCHANT_SPECS})
+        for name in ('execute_reservation','delete_store','store_customer_overview'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 harness.dispatch(name,{},uuid4(),'customer')
 

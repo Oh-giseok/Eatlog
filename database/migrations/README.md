@@ -1,5 +1,12 @@
 # 물리 마이그레이션
 
+`0019_ai_conversations.sql`은 C13/M16의 작성 계정·모드·매장 범위에 고정된 30일 대화, 요청 키별 진행 상태와 순서 있는 메시지를 만든다. 대화 삭제·만료 정리 시 하위 기록이 함께 삭제된다. 배포 환경에서는 `scripts/purge_ai_sessions.py`를 매일 실행해 API 트래픽이 없는 동안에도 만료 원문을 물리 삭제한다. [AI 1~2단계 계약](../../docs/architecture/ai-conversations-stage-1-2-contract.md)을 참고한다.
+`0020_ai_execution_audit.sql`은 본문·도구 인자·조회 결과 없이 AI 실행/도구 상태·시간·토큰 수·오류 코드의 30일 기록을 만든다. 같은 정리 스크립트가 만료 실행 기록도 삭제한다. [AI 3~4단계 계약](../../docs/architecture/ai-read-tools-and-audit-stage-3-4.md)을 참고한다.
+
+`0016_complaints.sql`은 고객 불편 접수·공개 답변/내부 메모·상태 이력을 저장한다. `0017_visit_reviews.sql`은 확인된 방문의 리뷰 1건 유일 제약, 별점·글·사진 증빙 제약, 이미지 메타데이터와 수정·삭제 이력을 저장한다. 사진 바이너리는 DB에 넣지 않는다. `review_replies`는 향후 정책용 저장 공간이며 현재 작성 API는 미구현이다. [4~6단계 백엔드 계약](../../docs/architecture/customer-feedback-backend-stage-4-6.md)을 참고한다.
+
+`0018_complaint_reservations.sql`은 방문 전 앱 예약에 대한 불편 접수를 연결한다. 고객 API는 자기 계정으로 예약한 건만 참조하도록 검증하고, DB는 매장 일치와 방문/예약의 동시 연결 금지를 보장한다.
+
 `0015_store_publication_events.sql`은 점주가 준비 조건을 통과한 신규 매장을 처음 고객에게 공개할 때 담당 계정과 시각을 한 번 기록합니다. 기존 공개 매장에는 소급 이력을 만들지 않습니다. 고객 검색은 기존 `stores.is_published` 필터를 사용합니다.
 
 `0014_operating_policy_publication.sql`은 1E 정책 발행의 중복 요청 키·요청 지문을 `operating_policies`에 추가하고 `btree_gist` 배제 제약으로 같은 매장 정책 효력 구간의 중첩을 막습니다. 기존 예약·웨이팅의 `policy_id`는 유지합니다. 마이그레이션 전 기존 정책 구간이 중첩되어 있으면 적용이 중단되므로 자료를 먼저 확인해야 합니다.

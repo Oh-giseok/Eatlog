@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ... import auth
 from .agent import respond
+from . import audit
 from .harness import ScreenContext, CUSTOMER_PAGES, MERCHANT_PAGES
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -56,5 +57,5 @@ def chat(data: ChatRequest, account: Annotated[dict, Depends(auth.current_accoun
     if data.mode == "merchant":
         auth.store_access(data.store_id, account)
     if data.screen_context is not None or data.answer_mode != 'auto':
-        return respond(data.message, data.history, data.mode, account["id"], data.store_id, data.screen_context, data.answer_mode)
-    return respond(data.message, data.history, data.mode, account["id"], data.store_id)
+        return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id, data.screen_context, data.answer_mode)
+    return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id)

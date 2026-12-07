@@ -16,10 +16,14 @@ from eatlog_api.domains.ai import agent, harness, tools
 
 class FinalBoundaryTests(unittest.TestCase):
     def setUp(self):
+        self.audit_patch = patch('eatlog_api.domains.ai.audit.run',
+                                 side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs))
+        self.audit_patch.start()
         self.account = uuid4()
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.audit_patch.stop()
         app.dependency_overrides.clear()
         self.client.close()
 
