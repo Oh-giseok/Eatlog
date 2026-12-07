@@ -6,6 +6,7 @@ import {
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
+import { CrmStoreSettings } from './crm-store-settings';
 import { CustomerBookingFlow } from './customer-booking-flow';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
@@ -138,6 +139,8 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
           <CrmBookingPages kind={active} store={store} onOpenPos={() => setActive('방문·주문')} />
         ) : active === '방문·주문' || active === '고객 CRM' ? (
           <CrmPosPages active={active} store={store} />
+        ) : active === '매장 설정' ? (
+          <CrmStoreSettings store={store} />
         ) : (
           <>
             <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 2 }}>{['전체', '진행 중', '완료'].map((label) => <Tab key={label} label={label} />)}</Tabs>

@@ -1,5 +1,9 @@
 # 구현 시 검증 시나리오
 
+## V24 1A~1D 프론트 화면 초안
+
+상태: **미연결·미실행.** 개발 서버의 `?preview=crm-settings`에서 인증/API 요청 없이 1A 기본 정보, 1B 테이블·배치도, 1C 메뉴·가격, 1D 주간 영업시간·브레이크·날짜 예외 입력 화면을 빈 상태로 탐색한다. 임의 사업장·메뉴·시간 데이터를 표시하지 않아야 하며, 저장된 실제 자료로 오인할 상태나 저장/발행 성공 표시가 없어야 한다. 직접 입력하거나 추가한 행은 현재 화면 임시 상태에만 반영된다. POS는 메뉴 UUID 직접 입력 대신 비활성 목록 선택을 표시하고, 메뉴 API가 없을 때 주문 등록이 불가능해야 한다. 동규의 API 연결 후 같은 매장으로 저장→재조회, 권한 거부, 입력 오류·시간대/자정 넘김/브레이크 검증, 기존 예약 보존과 고객 예약 가능 시간 일치를 별도 검증한다.
+
 2026-12-04 V22 예약·웨이팅 화면 연결 검증: `npm.cmd run build` 통과. 로컬 PostgreSQL에서 `tests.test_store_reservation_writes`·`tests.test_store_waitlist_calls`·`tests.test_seat_lifecycle_flow` 38건 통과. 고객 예약 API→매장 목록 노출·입장 전 방문 부재, 전화 예약 재시도/가짜 고객 방지, 익명 현장 웨이팅 등록→호출→입장 후 방문 생성, POS 직접 현장 착석 API를 확인. 실제 브라우저 고객/직원 두 세션 연속 시현은 미실행.
 
 2026-12-04 V01 로그인 상태 표시 검증: `tests.integration_auth.AuthIntegrationTests.test_all_social_callbacks_restore_session_and_store_access`에서 Google·Naver·Kakao 각각의 가짜 제공자 응답으로 콜백 후 동일 계정의 `/auth/me`, 매장 소속 목록, 매장 접근 검사와 로그아웃을 확인했다. 기존 로컬 계정 이전 경로를 포함한 `tests.integration_auth` 전체 6건이 통과했다. `npm.cmd run build`로 고객 홈의 로그인/계정 표시와 모드 전환 라우팅을 정적 검증했다. 실제 제공자 화면 왕복 및 브라우저 수동 시현은 별도 확인이 필요하다.

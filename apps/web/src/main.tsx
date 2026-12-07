@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom/client';
 import { Box, CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
 import { CustomerPage, CustomerPages } from './customer-pages';
 import { CrmWorkspace } from './work-pages';
+import { CrmStoreSettings } from './crm-store-settings';
 import { crmTheme, customerTheme } from './theme';
 import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, registerStore, StoreAccess } from './auth-client';
 
@@ -14,6 +15,7 @@ function App() {
   const [loading, setLoading] = React.useState(true);
   const [authNotice, setAuthNotice] = React.useState('');
   const [crm, setCrm] = React.useState(false);
+  const [settingsPreview, setSettingsPreview] = React.useState(false);
 
   const writeCustomerRoute = React.useCallback((nextPage: CustomerPage, replace = false) => {
     const params = new URLSearchParams(window.location.search);
@@ -72,6 +74,10 @@ function App() {
       const params = new URLSearchParams(window.location.search);
       const oauthStatus = params.get('status');
       try {
+        if (import.meta.env.DEV && params.get('preview') === 'crm-settings') {
+          setSettingsPreview(true);
+          return;
+        }
         const current = await getCurrentUser();
         if (!active) return;
         if (oauthStatus === 'linked') {
@@ -148,7 +154,9 @@ function App() {
         'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },
       }} />
       <Box sx={{ minHeight: '100dvh', width: '100%', bgcolor: '#fff' }}>
-        {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : crm && selectedStore ? (
+        {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : settingsPreview ? (
+          <ThemeProvider theme={crmTheme}><CrmStoreSettings store={null} previewOnly /></ThemeProvider>
+        ) : crm && selectedStore ? (
           <ThemeProvider theme={crmTheme}><CrmWorkspace store={selectedStore} onExit={() => writeCustomerRoute('home')} /></ThemeProvider>
         ) : (
           <ThemeProvider theme={customerTheme}>
