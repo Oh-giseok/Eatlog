@@ -1,5 +1,7 @@
 # 유즈케이스 추적표
 
+**2026-12-07 A01·A02 로그인 개발 환경 동기화:** `apps/web/vite.config.ts`는 실행 셸 위치와 관계없이 `apps/web/.env`의 `EATLOG_API_PROXY_TARGET`을 읽어 `/api/auth/*`를 각자 API 포트로 전달한다. `social.py`의 콜백은 루트 `.env`의 `EATLOG_API_PUBLIC_URL`과 제공자 콘솔 등록 URI가 일치해야 한다. `auth_oauth_flows`·`auth_identities`·`auth_sessions` 구조는 그대로이며 마이그레이션은 추가되지 않았다. [환경 인계](../team/login-environment-handoff-2026-12-07.md)와 [V33](verification-scenarios.md) 참조.
+
 **2026-12-07 1A~1D 동기화 보완:** M01/B20의 매장명 저장·재조회 결과를 CRM 제목과 POS 모달 제목에 전달한다. M03·M04/B35의 `GET /stores/{store_id}/pos/hours`는 CRM 설정의 동일 영업·브레이크/날짜 예외에 매장 시간대·현지 날짜·현재 영업 상태를 더해 POS 상단 요약과 전체 일정 팝오버에 표시한다. C04의 공개 매장 상세는 `GET /customer/stores/{store_id}`의 활성 메뉴·작은 이미지·주간 영업시간·날짜 예외를 사용한다. `stores`·`operating_hours`·`operating_exceptions`·`menu_items`·`media_assets`를 새 테이블 없이 연결하며 비공개 매장 404와 매장 권한을 유지한다. [1A](../architecture/store-settings-1a-contract.md)·[1C](../architecture/store-menu-1c-contract.md)·[1D](../architecture/store-hours-1d-contract.md) 계약 참조.
 
 **2026-12-07 M04·M06·M17 POS 화면 동선:** CRM 사이드 메뉴의 `방문·주문` 진입을 제거하고, 매장 AI 버튼 위의 `POS` 버튼과 예약·좌석 화면의 방문 연결 동작으로 가상 POS 모달을 연다. 모달에는 발행된 테이블 배치도와 실제 메뉴를 좌우로, 메뉴 바로 아래에 분할 결제를, 방문 상태 목록은 맨 아래에서 테이블 배치도 카드와 같은 폭으로 표시한다. 별도의 가상 예시 화면은 제거했다. 사용 순서는 `?` 버튼을 눌렀을 때만 펼쳐진다. 기존 `store_visit_writes`·`store_crm` API와 `visits`·`sales_orders`·`payments`를 그대로 사용한다. 1440px 브라우저에서 모달 열기, 안내 펼치기, 카드 배치, 사이드 메뉴 POS 제거를 확인했다.

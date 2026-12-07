@@ -2,7 +2,7 @@
 
 EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예약·웨이팅·혜택 이용을 한 서비스에 묶는 팀 프로젝트입니다. 한 계정에서 고객 모드와 권한이 있는 매장 모드를 전환합니다. Google·Naver·Kakao 인증 경로와 mock 본인확인, 예약·웨이팅·방문·가상 POS의 백엔드 일부가 구현되어 있습니다. 웹은 소셜 시작·첫 가입·계정 연결 흐름을 API에 연결했고, 로컬 개발 DB에서 Kakao 신규 가입 1건을 확인했습니다. Google·Naver 실제 왕복과 기존 로컬 계정 이행은 남아 있습니다. 예약·CRM 데이터 화면은 아직 시안입니다. MVP 범위와 운영 정책은 아직 결정되지 않았습니다.
 
-팀원이 최신 `main`을 받은 뒤 따라 할 Git·DB·제공자 설정·담당별 확인 절차는 [2026-12-04 소셜 인증 인계](docs/team/social-auth-handoff-2026-12-04.md)에 있습니다.
+팀원이 최신 `main`을 받은 뒤 따라 할 Git·DB·제공자 설정·담당별 확인 절차는 [2026-12-04 소셜 인증 인계](docs/team/social-auth-handoff-2026-12-04.md)에 있습니다. 각자 API 포트가 다를 때의 웹 프록시·콜백 설정은 [2026-12-07 로그인 환경 인계](docs/team/login-environment-handoff-2026-12-07.md)를 따릅니다.
 
 ## 시작하기 (VS Code / PowerShell)
 
@@ -28,7 +28,7 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
    npm.cmd run dev
    ```
 
-   `http://localhost:5173`에서 로그인 화면을 봅니다. 소셜 로그인 테스트 중에는 브라우저 주소와 OAuth 콜백 모두 `localhost`를 사용해야 세션 쿠키가 같은 호스트에 남습니다. 웹 개발 서버는 `/api` 요청을 로컬 API의 8000번 포트로 전달합니다. 비로그인 상태에서는 고객·CRM 화면을 열지 않습니다.
+   `http://localhost:5173`에서 로그인 화면을 봅니다. 소셜 로그인 테스트 중에는 브라우저 주소와 OAuth 콜백 모두 `localhost`를 사용해야 세션 쿠키가 같은 호스트에 남습니다. 웹 개발 서버는 `/api` 요청을 기본 8000번 포트로 전달하고, 다른 포트를 쓰는 경우 개인 `apps/web/.env`의 `EATLOG_API_PROXY_TARGET`을 읽습니다. 비로그인 상태에서는 고객·CRM 화면을 열지 않습니다.
 
 4. 인증 API와 DB를 실행할 때 루트의 `docker compose up -d postgres`를 실행하고 `.env.example`을 참고해 환경 변수를 설정합니다. 인증 마이그레이션·가상 계정 시드 실행 순서는 [인증 구현 현황](docs/architecture/auth-implementation.md)에 있습니다. 예시 DB 비밀번호는 로컬 개발용입니다.
 
