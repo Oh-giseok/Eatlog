@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
 from eatlog_api.domains.booking import booking_schedule
+from eatlog_api.domains.store_publication_readiness import (
+    preserve_published_readiness, publication_guard_snapshot,
+)
 from eatlog_api.domains.store_visit_writes import authorize
 
 
@@ -146,6 +149,7 @@ def replace_weekly_hours(
     with auth.connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
+        previous_missing = publication_guard_snapshot(conn, store_id)
         conn.execute("DELETE FROM operating_hours WHERE store_id=%s", (store_id,))
         for period in request.periods:
             conn.execute(
@@ -155,6 +159,7 @@ def replace_weekly_hours(
                 (uuid4(), store_id, period.weekday, period.period_kind, period.starts_at,
                  period.ends_at, period.crosses_midnight),
             )
+        preserve_published_readiness(conn, store_id, previous_missing)
         return read_hours(conn, store_id)
 
 

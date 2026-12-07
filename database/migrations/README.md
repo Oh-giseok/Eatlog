@@ -1,5 +1,9 @@
 # 물리 마이그레이션
 
+`0015_store_publication_events.sql`은 점주가 준비 조건을 통과한 신규 매장을 처음 고객에게 공개할 때 담당 계정과 시각을 한 번 기록합니다. 기존 공개 매장에는 소급 이력을 만들지 않습니다. 고객 검색은 기존 `stores.is_published` 필터를 사용합니다.
+
+`0014_operating_policy_publication.sql`은 1E 정책 발행의 중복 요청 키·요청 지문을 `operating_policies`에 추가하고 `btree_gist` 배제 제약으로 같은 매장 정책 효력 구간의 중첩을 막습니다. 기존 예약·웨이팅의 `policy_id`는 유지합니다. 마이그레이션 전 기존 정책 구간이 중첩되어 있으면 적용이 중단되므로 자료를 먼저 확인해야 합니다.
+
 `0013_menu_hard_delete_history.sql`은 메뉴 영구 삭제 후에도 주문 당시 메뉴 UUID를 `sales_order_items.menu_item_id_snapshot`에 보존한다. 기존 주문을 이행하고 새 주문의 스냅샷을 트리거로 채운다. 삭제 API는 실시간 `menu_item_id` FK만 해제하므로 과거 메뉴명·단가·주문 및 같은 요청 키 재시도를 유지한다.
 
 `0012_order_change_events.sql`은 결제 전 가상 POS 주문의 수정·취소를 `sales_order_events`에 담당자, 요청 키, 요청 지문, 변경 전후 JSON 스냅샷으로 남깁니다. `(store_id, source_key)` 유일 제약으로 중복 변경을 막고, 주문과 같은 매장 FK로 이력을 묶습니다. `sales_order_items` 수정 전 개인 메뉴 귀속도 이전 스냅샷에 보존됩니다. [백엔드 인계](../../docs/team/crm-pos-backend-handoff-2026-12-04.md)를 참고합니다.

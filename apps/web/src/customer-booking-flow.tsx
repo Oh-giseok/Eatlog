@@ -25,8 +25,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export function CustomerBookingFlow({ page, go }: { page: string; go: (page: string) => void }) {
-  const [query, setQuery] = React.useState('');
+export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { page: string; go: (page: string) => void; initialSearchQuery?: string }) {
+  const [query, setQuery] = React.useState(initialSearchQuery);
   const [stores, setStores] = React.useState<Store[]>([]);
   const [store, setStore] = React.useState<Store | null>(null);
   const [detail, setDetail] = React.useState<StoreDetail | null>(null);
@@ -40,6 +40,17 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
   const [busy, setBusy] = React.useState(false);
   const [confirmed, setConfirmed] = React.useState<Reservation | null>(null);
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
+
+  React.useEffect(() => {
+    if (!initialSearchQuery.trim()) return;
+    let active = true;
+    setBusy(true); setError('');
+    void call<Store[]>(`/customer/stores?q=${encodeURIComponent(initialSearchQuery.trim())}`)
+      .then((result) => { if (active) setStores(result); })
+      .catch((cause) => { if (active) setError(String(cause)); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [initialSearchQuery]);
 
   React.useEffect(() => {
     if (page !== 'booking-list') return;

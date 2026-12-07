@@ -3,10 +3,7 @@ import {
   Alert,
   Box,
   Button,
-  Card,
-  CardContent,
   Checkbox,
-  Chip,
   FormControlLabel,
   IconButton,
 
@@ -18,10 +15,6 @@ import {
   Typography,
 } from '@mui/material';
 
-import { A11y, Autoplay, Pagination } from 'swiper/modules';
-import { Swiper, SwiperSlide } from 'swiper/react';
-import 'swiper/css';
-import 'swiper/css/pagination';
 import { CustomerWorkPage, WorkPage } from './work-pages';
 import { CustomerBottomNav } from './customer-bottom-nav';
 import { CustomerBrand } from './customer-brand';
@@ -56,147 +49,11 @@ function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { na
     </svg>
   );
 }
-const restaurants = [
-  { name: '맛있는 식당', category: '한식', distance: '0.3km', status: '예약 가능', image: '/images/eatlog-slide-02.svg' },
-  { name: '강남일식당', category: '일식', distance: '0.5km', status: '대기 3팀', image: '/images/eatlog-slide-01.svg' },
-  { name: '파스타하우스', category: '양식', distance: '0.7km', status: '예약 가능', image: '/images/eatlog-slide-03.svg' },
-  { name: '중화반점', category: '중식', distance: '0.9km', status: '예약 가능', image: '/images/eatlog-slide-02.svg' },
-  { name: '카페온', category: '카페', distance: '0.4km', status: '영업 중', image: '/images/eatlog-slide-03.svg' },
-  { name: '김밥공방', category: '분식', distance: '0.6km', status: '예약 가능', image: '/images/eatlog-slide-01.svg' },
-  { name: '달콤한 오후', category: '디저트', distance: '0.8km', status: '영업 중', image: '/images/eatlog-slide-03.svg' },
-];
-
-const recommendations = [
-  { name: '고기마을', category: '한식', distance: '1.2km', status: '예약 가능', image: '/images/eatlog-slide-02.svg' },
-  { name: '스시타로', category: '일식', distance: '1.5km', status: '대기 2팀', image: '/images/eatlog-slide-01.svg' },
-  { name: '브런치데이', category: '양식', distance: '1.8km', status: '예약 가능', image: '/images/eatlog-slide-03.svg' },
-];
-
-function SectionTitle({ title, action, actionPr = 0 }: { title: string; action?: string; actionPr?: number }) {
-  return (
-    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.25 }}>
-      <Typography component="h2" variant="subtitle1" fontWeight={600}>{title}</Typography>
-      {action && <Button
-        disableRipple
-        size="small"
-        endIcon={<Icon name="arrow" size={16} />}
-        sx={{
-          minWidth: 0,
-          color: 'text.secondary',
-          pl: 0.5,
-          pr: actionPr,
-          '&:hover, &:active, &:focus': { bgcolor: 'transparent' },
-          '&.Mui-focusVisible': { bgcolor: 'transparent', outline: '2px solid #275f4f', outlineOffset: '-2px' },
-        }}
-      >{action}</Button>}
-    </Stack>
-  );
-}
-
-function PlaceStrip({ title, action, items, mt = 6, onOpen }: { title: string; action: string; items: typeof restaurants; mt?: number; onOpen?: () => void }) {
-  return (
-    <Box sx={{ mt, pr: 0, overflow: 'hidden' }}>
-      <SectionTitle title={title} action={action} actionPr={2} />
-      <Swiper slidesPerView="auto" spaceBetween={10} grabCursor style={{ overflow: 'visible', paddingBottom: 4 }}>
-        {items.map((place) => (
-          <SwiperSlide key={place.name} style={{ width: 168, height: 'auto' }}>
-          <Card onClick={onOpen} variant="outlined" sx={{ width: 168, height: '100%', borderRadius: 2.5, overflow: 'hidden', cursor: onOpen ? 'pointer' : 'default' }}>
-            <Box component="img" src={place.image} alt={`${place.name} 음식점 이미지 예시`} sx={{ display: 'block', width: '100%', height: 96, bgcolor: '#f0f2ef', objectFit: 'cover' }} />
-            <CardContent sx={{ p: 1.25, '&:last-child': { pb: 1.25 } }}>
-              <Typography variant="body2" fontWeight={800} noWrap>{place.name}</Typography>
-              <Typography variant="caption" color="text.secondary">{place.category} · {place.distance}</Typography>
-              <Chip label={place.status} size="small" variant="outlined" sx={{ display: 'flex', mt: 0.8, width: 'fit-content', height: 24, fontSize: 11 }} />
-            </CardContent>
-          </Card>
-          </SwiperSlide>
-        ))}
-      </Swiper>
-    </Box>
-  );
-}
-
 const navigationItems = ['홈', '검색', '예약·웨이팅', '이용기록', '이벤트·쿠폰'];
 
-const promotionSlides = [
-  { image: '/images/eatlog-slide-01.svg', badge: 'EATLOG PICK', title: '오늘의 맛집을\n찾아보세요', description: '내 주변 인기 음식점을 한눈에' },
-  { image: '/images/eatlog-slide-02.svg', badge: '신규 회원 혜택', title: '첫 예약 쿠폰\n받아가세요', description: 'EatLog에서 준비한 웰컴 혜택' },
-  { image: '/images/eatlog-slide-03.svg', badge: '예약하고 편하게', title: '기다림 없이\n즐기는 식사', description: '예약 가능한 매장을 찾아보세요' },
-];
-
-function PromotionCarousel() {
-  return (
-    <Box
-      aria-label="EatLog 추천 및 이벤트"
-      sx={{
-        mt: 1,
-        '& .swiper-pagination': { left: 'auto !important', right: '12px', bottom: '12px !important', width: 'auto !important', display: 'flex', alignItems: 'center', gap: '5px' },
-        '& .swiper-pagination-bullet': { width: 6, height: 6, bgcolor: '#fff', opacity: 0.55, margin: '0 !important' },
-        '& .swiper-pagination-bullet-active': { width: 18, borderRadius: 4, opacity: 1 },
-      }}
-    >
-      <Swiper
-        modules={[Autoplay, Pagination, A11y]}
-        slidesPerView={1.06}
-        spaceBetween={8}
-        loop
-        autoplay={{ delay: 4200, disableOnInteraction: false, pauseOnMouseEnter: true }}
-        pagination={{ clickable: true }}
-        aria-label="메인 프로모션 슬라이드"
-      >
-        {promotionSlides.map((slide) => (
-          <SwiperSlide key={slide.image}>
-            <Box sx={{ position: 'relative', height: 238, borderRadius: 2.5, overflow: 'hidden', bgcolor: '#e8ece8' }}>
-              <Box component="img" src={slide.image} alt="" sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-              <Box sx={{ position: 'absolute', inset: 0, background: 'linear-gradient(90deg, rgba(16,30,25,.78) 0%, rgba(16,30,25,.45) 48%, rgba(16,30,25,0) 100%)' }} />
-              <Stack sx={{ position: 'absolute', left: 20, top: 24, right: 62, color: '#fff' }}>
-                <Chip label={slide.badge} size="small" sx={{ alignSelf: 'flex-start', mb: 1.5, bgcolor: '#f45a32', color: '#fff', fontWeight: 800 }} />
-                <Typography variant="h5" fontWeight={900} lineHeight={1.18} sx={{ whiteSpace: 'pre-line', letterSpacing: '-0.035em' }}>{slide.title}</Typography>
-                <Typography variant="body2" sx={{ mt: 1, opacity: 0.9 }}>{slide.description}</Typography>
-              </Stack>
-              <Typography variant="caption" sx={{ position: 'absolute', right: 12, bottom: 31, px: 1, py: 0.4, borderRadius: 3, bgcolor: 'rgba(0,0,0,.45)', color: '#fff', fontWeight: 700 }}>
-                이미지 교체용 시안
-              </Typography>
-            </Box>
-          </SwiperSlide>
-        ))}
-      </Swiper>
-    </Box>
-  );
-}
-
-const quickLinks = [
-  { label: '연말 추천 맛집', image: '/images/quick-banner-01.svg' },
-  { label: '2026 미쉐린', image: '/images/quick-banner-02.svg' },
-  { label: '예약 핫플', image: '/images/quick-banner-03.svg' },
-  { label: '데이트 맛집', image: '/images/quick-banner-04.svg' },
-  { label: '위스키 다이닝', image: '/images/quick-banner-05.svg' },
-  { label: '오늘 예약', image: '/images/quick-banner-06.svg' },
-  { label: '브랜드 상품권', image: '/images/quick-banner-07.svg' },
-  { label: '호텔 뷔페', image: '/images/quick-banner-08.svg' },
-  { label: '웨이팅 맛집', image: '/images/quick-banner-09.svg' },
-  { label: '콜키지 프리', image: '/images/quick-banner-10.svg' },
-];
-
-function QuickLinkBanners({ onNotice }: { onNotice: (message: string) => void }) {
-  return (
-    <Box sx={{ mt: 1.5, pr: 2 }}>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', columnGap: 0.5, rowGap: 1.4 }}>
-        {quickLinks.map((item) => (
-          <Button key={item.label} onClick={() => onNotice(`${item.label} 배너는 UI 시안입니다.`)} sx={{ minWidth: 0, px: 0.25, py: 0.25, color: 'text.primary', display: 'flex', flexDirection: 'column', gap: 0.5, '&:hover': { bgcolor: 'transparent' } }}>
-            <Box component="img" src={item.image} alt="" draggable={false} sx={{ width: 48, height: 48, objectFit: 'contain' }} />
-            <Typography component="span" sx={{ minHeight: 28, fontSize: 14, lineHeight: 1.2, textAlign: 'center', fontWeight: 500, display: 'flex', alignItems: 'flex-start', justifyContent: 'center' }}>{item.label}</Typography>
-          </Button>
-        ))}
-      </Box>
-    </Box>
-  );
-}
-
-function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void> }) {
-  const [category, setCategory] = React.useState('전체');
+function HomePage({ onPageChange, onNotice, onSearch, user, onEnterStore }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; onSearch: (query: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void> }) {
   const [query, setQuery] = React.useState('');
   const [activeNavigation, setActiveNavigation] = React.useState('홈');
-  const categories = ['전체', '한식', '중식', '일식', '양식', '카페', '분식', '디저트'];
 
   const selectNavigation = (item: string) => {
     setActiveNavigation(item);
@@ -259,10 +116,6 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
           </Button>
         </Stack>
 
-        <PromotionCarousel />
-
-        <QuickLinkBanners onNotice={onNotice} />
-
         <Box sx={{ pr: 2 }}>
           <Typography component="h1" variant="h5" fontWeight={600} letterSpacing="-0.045em" sx={{ mt: 6, lineHeight: 1.25 }}>
           오늘은 무엇을 먹을까요?
@@ -271,7 +124,7 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
 
         <Paper variant="outlined" sx={{ mt: 2, px: 1.5, py: 0.35, display: 'flex', alignItems: 'center', borderRadius: 2, boxShadow: 'none' }}>
           <Icon name="search" />
-          <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 1, flex: 1, minWidth: 0, py: 0.75, fontSize: 14 }} />
+          <InputBase value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && query.trim()) onSearch(query.trim()); }} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 1, flex: 1, minWidth: 0, py: 0.75, fontSize: 14 }} />
           {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')}>×</IconButton>}
         </Paper>
         <Button fullWidth variant="outlined" startIcon={<Icon name="spark" />} onClick={() => onNotice('AI 추천은 로그인 후 연결될 예정입니다.')} sx={{ mt: 1, borderRadius: 2, py: 1.1, color: 'text.primary', borderColor: '#dfe3df', fontWeight: 700 }}>
@@ -279,14 +132,6 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
         </Button>
 
       </Box>
-
-        <Stack direction="row" spacing={1} sx={{ mt: 2, pr: 2, overflowX: 'auto', pb: 0.6, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
-          {categories.map((item) => (
-            <Chip key={item} label={item} clickable onClick={() => setCategory(item)} color={category === item ? 'primary' : 'default'} variant={category === item ? 'filled' : 'outlined'} sx={{ flexShrink: 0, fontWeight: 700 }} />
-          ))}
-        </Stack>
-        <PlaceStrip title={category === '전체' ? '내 주변 음식점' : `내 주변 ${category} 음식점`} action="더 보기" items={category === '전체' ? restaurants : restaurants.filter((place) => place.category === category)} mt={2.5} onOpen={() => onPageChange('detail')} />
-
 
         <Box sx={{ pr: 2 }}>
           <Paper variant="outlined" sx={{ mt: 2.25, p: 1.5, borderRadius: 2.5, boxShadow: 'none' }}>
@@ -304,21 +149,6 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
           </Stack>
         </Paper>
 
-        </Box>
-        <PlaceStrip title="내 취향 맞춤 추천" action="더 보기" items={recommendations} onOpen={() => onPageChange('detail')} />
-
-        <Box sx={{ mt: 6, pr: 2 }}>
-          <SectionTitle title="진행 중인 이벤트 · 쿠폰" action="전체 보기" />
-          <Paper variant="outlined" sx={{ p: 1.5, display: 'flex', alignItems: 'center', gap: 1.5, borderRadius: 2.5, bgcolor: '#f8faf8', boxShadow: 'none' }}>
-            <Box sx={{ width: 44, height: 44, borderRadius: 2, bgcolor: '#e9f0eb', display: 'grid', placeItems: 'center', flexShrink: 0, color: 'primary.main' }}>
-              <Icon name="gift" size={23} />
-            </Box>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Typography variant="body2" fontWeight={800}>신규 회원 웰컴 쿠폰</Typography>
-              <Typography variant="caption" color="text.secondary">첫 예약 시 할인 혜택 · 예시</Typography>
-            </Box>
-            <Icon name="arrow" size={18} />
-          </Paper>
         </Box>
       </Box>
 
@@ -517,14 +347,16 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
 
 export function CustomerPages({ page, onPageChange, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const navigate = (next: CustomerPage) => { if (next === 'search') setSearchQuery(''); onPageChange(next); };
   const simplePages = ['home', 'login', 'signup'];
   const workPage = page as WorkPage;
   return (
     <>
-      {page === 'home' && <HomePage onPageChange={onPageChange} onNotice={setNotice} user={user} onEnterStore={onEnterStore} />}
+      {page === 'home' && <HomePage onPageChange={navigate} onNotice={setNotice} onSearch={(query) => { setSearchQuery(query); onPageChange('search'); }} user={user} onEnterStore={onEnterStore} />}
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
-      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} onNavigate={(next) => onPageChange(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}
+      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} initialSearchQuery={searchQuery} onNavigate={(next) => navigate(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}
       <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice('')} message={notice} />
     </>
   );

@@ -1,5 +1,6 @@
 export type StoreSettings = {
   store_id: string; name: string; address: string; timezone: string; is_published: boolean;
+  role_code: string;
   setup_progress: Record<string, boolean>;
 };
 export type StoreTable = {
@@ -28,6 +29,21 @@ export type HoursException = {
   ends_at: string | null; note: string | null;
 };
 export type StoreHours = { store_id: string; periods: WeeklyPeriod[]; exceptions: HoursException[] };
+export type StorePolicy = {
+  id: string; version: number; reservation_enabled: boolean; waitlist_enabled: boolean;
+  slot_minutes: number | null; occupancy_minutes: number | null;
+  no_show_grace_minutes: number | null; waitlist_call_grace_minutes: number | null;
+  effective_from: string; effective_to: string | null;
+};
+export type StorePolicyState = {
+  store_id: string; current_policy: StorePolicy | null; pending_policy: StorePolicy | null;
+  versions: StorePolicy[];
+};
+export type StorePublicationReadiness = {
+  store_id: string; is_published: boolean; ready: boolean; missing: string[];
+  checks: { key: string; step: string; count: number; required_min: number; complete: boolean }[];
+  evaluated_at: string;
+};
 
 export async function settingsRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -43,7 +59,15 @@ export async function settingsRequest<T>(path: string, init: RequestInit = {}): 
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     const code = payload?.error?.code || `HTTP_${response.status}`;
-    throw new Error(`요청 실패: ${code}`);
+    const messages: Record<string, string> = {
+      POLICY_PENDING_EXISTS: '이미 적용 예정인 정책이 있습니다. 적용 후 새 버전을 발행해 주세요.',
+      POLICY_EFFECTIVE_TIME_PAST: '적용 시각이 지났습니다. 미래 시각을 다시 선택해 주세요.',
+      POLICY_VERSION_CONFLICT: '정책 버전이 변경됐습니다. 서버에서 다시 조회해 주세요.',
+      POLICY_REQUEST_KEY_CONFLICT: '발행 요청 내용이 달라졌습니다. 다시 검토해 주세요.',
+      STORE_ACCESS_DENIED: '이 매장 정책을 변경할 권한이 없습니다.',
+      STORE_PUBLICATION_NOT_READY: '매장 공개에 필요한 설정이 부족합니다. 준비 상태를 확인해 주세요.',
+    };
+    throw new Error(messages[code] || `요청 실패: ${code}`);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

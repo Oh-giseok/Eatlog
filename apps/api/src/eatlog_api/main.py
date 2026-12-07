@@ -22,6 +22,8 @@ from .domains.store_settings import router as store_settings_router
 from .domains.store_hours import pos_router as store_pos_hours_router, router as store_hours_router
 from .domains.store_layout import router as store_layout_router
 from .domains.store_menu import router as store_menu_router
+from .domains.store_policies import router as store_policies_router
+from .domains.store_publication_readiness import router as store_publication_readiness_router
 from .domains.store_media import router as store_media_router
 from .domains.store_crm import router as store_crm_router
 from .social import router as social_router
@@ -53,6 +55,8 @@ app.include_router(store_hours_router)
 app.include_router(store_pos_hours_router)
 app.include_router(store_layout_router)
 app.include_router(store_menu_router)
+app.include_router(store_policies_router)
+app.include_router(store_publication_readiness_router)
 app.include_router(store_media_router)
 app.include_router(store_crm_router)
 

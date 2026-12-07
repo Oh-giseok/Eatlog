@@ -10,6 +10,9 @@ from psycopg import errors
 
 from eatlog_api import auth
 from eatlog_api.domains.store_visit_writes import authorize
+from eatlog_api.domains.store_publication_readiness import (
+    preserve_published_readiness, publication_guard_snapshot,
+)
 
 
 router = APIRouter(prefix="/stores/{store_id}/settings", tags=["store-layout"])
@@ -181,6 +184,7 @@ def update_table(store_id: UUID, table_id: UUID, request: TableUpdate,
             lock_store(conn, store_id)
             authorize(conn, account["id"], store_id, "stores.settings.manage")
             old = table_row(conn, store_id, table_id)
+            previous_missing = publication_guard_snapshot(conn, store_id)
             changes = request.model_dump(exclude_unset=True)
             next_row = {**old, **changes}
             if next_row["max_capacity"] < next_row["min_capacity"]:
@@ -193,6 +197,7 @@ def update_table(store_id: UUID, table_id: UUID, request: TableUpdate,
                 f"UPDATE seating_resources SET {assignments} WHERE id=%s AND store_id=%s",
                 (*changes.values(), table_id, store_id),
             )
+            preserve_published_readiness(conn, store_id, previous_missing)
             return table_row(conn, store_id, table_id)
     except errors.UniqueViolation as exc:
         raise HTTPException(409, detail={"code": "TABLE_LABEL_EXISTS"}) from exc

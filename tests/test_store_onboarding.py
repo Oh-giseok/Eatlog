@@ -440,11 +440,16 @@ class StoreOnboardingTests(unittest.TestCase):
                 pos_menu = owner.get(f"/stores/{store_id}/pos/menu").json()[0]
                 self.assertIn(asset_id, pos_menu["image_url"])
                 self.assertEqual(owner.get(pos_menu["image_url"]).status_code, 200)
+                backup_menu = owner.post(f"/stores/{store_id}/settings/menu", json={
+                    "name": "보조 메뉴", "current_price": "7000",
+                })
+                self.assertEqual(backup_menu.status_code, 201, backup_menu.text)
                 with psycopg.connect(self.dsn) as conn:
                     conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store_id,))
                 detail = owner.get(f"/customer/stores/{store_id}")
                 self.assertEqual(detail.status_code, 200, detail.text)
-                self.assertEqual(detail.json()["menu"][0]["image_url"], public_path)
+                self.assertEqual(next(item for item in detail.json()["menu"]
+                                      if item["name"] == "이미지 메뉴")["image_url"], public_path)
                 self.assertEqual(owner.get(public_path).status_code, 200)
                 owner.patch(f"/stores/{store_id}/settings/menu/{menu.json()['menu_item_id']}",
                             json={"is_active": False})
@@ -546,6 +551,247 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertEqual(other.get(f"/stores/{store_id}/pos/hours").status_code, 403)
         self.assertEqual(other.put(path, json=weekly).status_code, 403)
         self.assertEqual(other.put(exception_path, json={"is_closed": True}).status_code, 403)
+
+    def test_policy_versions_publish_without_rewriting_existing_reservations_or_waitlist(self):
+        from eatlog_api.domains.booking.booking_schedule import active_policy_id
+
+        owner, account_id = self.social_account()
+        created = owner.post(
+            "/stores", json={"name": "정책 매장 " + uuid4().hex[:8], "address": "서울"},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        store_id = created.json()["store_id"]
+        path = f"/stores/{store_id}/settings/policies"
+        self.assertIsNone(owner.get(path).json()["current_policy"])
+        first_body = {
+            "request_key": str(uuid4()), "activation": "now",
+            "reservation_enabled": True, "waitlist_enabled": True,
+            "confirmation_mode": "instant", "booking_unit": "table",
+            "slot_minutes": 30, "occupancy_minutes": 90,
+            "no_show_grace_minutes": 15, "waitlist_call_grace_minutes": 10,
+        }
+        self.assertEqual(owner.post(path, json={**first_body, "slot_minutes": None}).status_code, 422)
+        first_response = owner.post(path, json=first_body)
+        self.assertEqual(first_response.status_code, 201, first_response.text)
+        first = first_response.json()["current_policy"]
+        self.assertEqual(first_response.json()["published_policy"]["id"], first["id"])
+        self.assertEqual(first["version"], 1)
+        self.assertTrue(owner.get(f"/stores/{store_id}/settings").json()["setup_progress"]["effective_policy"])
+
+        reservation_id, waitlist_id = uuid4(), uuid4()
+        tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+        with psycopg.connect(self.dsn, row_factory=psycopg.rows.dict_row) as conn:
+            conn.execute(
+                """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,
+                   scheduled_start,scheduled_end,status) VALUES (%s,%s,%s,%s,2,%s,%s,'confirmed')""",
+                (reservation_id, store_id, account_id, first["id"], tomorrow,
+                 tomorrow + timedelta(minutes=90)),
+            )
+            conn.execute(
+                """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,
+                   service_date,queue_number,party_size,status,registered_at)
+                   VALUES (%s,%s,%s,%s,%s,1,2,'waiting',now())""",
+                (waitlist_id, store_id, account_id, first["id"], tomorrow.date()),
+            )
+
+        second_body = {**first_body, "request_key": str(uuid4()),
+                       "reservation_enabled": False, "waitlist_enabled": False,
+                       "slot_minutes": None, "occupancy_minutes": None,
+                       "no_show_grace_minutes": None, "waitlist_call_grace_minutes": None}
+        second_response = owner.post(path, json=second_body)
+        self.assertEqual(second_response.status_code, 201, second_response.text)
+        second = second_response.json()["current_policy"]
+        self.assertEqual(second["version"], 2)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(owner.post(path, json=second_body).json()["current_policy"]["id"], second["id"])
+        self.assertEqual(owner.post(path, json={**second_body, "waitlist_enabled": True,
+                                                "waitlist_call_grace_minutes": 12}).status_code, 409)
+
+        with psycopg.connect(self.dsn, row_factory=psycopg.rows.dict_row) as conn:
+            self.assertEqual(str(active_policy_id(conn, UUID(store_id))), second["id"])
+            original = conn.execute(
+                "SELECT no_show_grace_minutes,waitlist_call_grace_minutes,effective_to FROM operating_policies WHERE id=%s",
+                (first["id"],),
+            ).fetchone()
+            self.assertEqual(original["no_show_grace_minutes"], 15)
+            self.assertEqual(original["waitlist_call_grace_minutes"], 10)
+            self.assertIsNotNone(original["effective_to"])
+            self.assertEqual(str(conn.execute("SELECT policy_id FROM reservations WHERE id=%s",
+                                              (reservation_id,)).fetchone()["policy_id"]), first["id"])
+            self.assertEqual(str(conn.execute("SELECT policy_id FROM waitlist_entries WHERE id=%s",
+                                              (waitlist_id,)).fetchone()["policy_id"]), first["id"])
+            with self.assertRaises(psycopg.errors.ExclusionViolation):
+                conn.execute(
+                    """INSERT INTO operating_policies(id,store_id,version,reservation_enabled,
+                       waitlist_enabled,confirmation_mode,booking_unit,effective_from)
+                       VALUES (%s,%s,99,false,false,'test','table',now())""",
+                    (uuid4(), store_id),
+                )
+            conn.rollback()
+
+        pending_body = {**first_body, "request_key": str(uuid4()), "activation": "scheduled",
+                        "effective_from": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()}
+        pending_response = owner.post(path, json=pending_body)
+        self.assertEqual(pending_response.status_code, 201, pending_response.text)
+        self.assertEqual(pending_response.json()["current_policy"]["id"], second["id"])
+        self.assertEqual(pending_response.json()["pending_policy"]["version"], 3)
+        self.assertEqual(owner.post(path, json=first_body).json()["published_policy"]["id"], first["id"])
+        self.assertEqual(owner.post(path, json={**pending_body, "request_key": str(uuid4())}).status_code, 409)
+        self.assertEqual(owner.post(path, json={**pending_body, "effective_from": tomorrow.isoformat(),
+                                                "request_key": str(uuid4())}).status_code, 409)
+        other, other_id = self.social_account()
+        self.assertEqual(other.get(path).status_code, 403)
+        self.assertEqual(other.post(path, json=first_body).status_code, 403)
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                """INSERT INTO store_staff(id,store_id,account_id,role_code,status,permissions)
+                   VALUES (%s,%s,%s,'manager','active','{"stores.settings.read": true}'::jsonb)""",
+                (uuid4(), store_id, other_id),
+            )
+        self.assertEqual(other.get(path).status_code, 200)
+
+        self.assertEqual(other.post(path, json=first_body).status_code, 403)
+
+    def test_publication_readiness_requires_real_menu_table_plan_hours_and_policy(self):
+        owner, _ = self.social_account()
+        created = owner.post(
+            "/stores", json={"name": "공개 준비 " + uuid4().hex[:8], "address": "서울"},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        store_id = created.json()["store_id"]
+        root = f"/stores/{store_id}/settings"
+        path = f"{root}/publication-readiness"
+
+        initial = owner.get(path)
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertFalse(initial.json()["ready"])
+        self.assertFalse(initial.json()["is_published"])
+        self.assertEqual(set(initial.json()["missing"]), {
+            "active_tables", "published_floor_plan", "active_menu_items",
+            "operating_hours", "effective_policy",
+        })
+        premature = owner.post(f"{root}/publication")
+        self.assertEqual(premature.status_code, 409)
+        self.assertEqual(premature.json()["error"]["code"], "STORE_PUBLICATION_NOT_READY")
+        self.assertFalse(owner.get(f"{root}").json()["is_published"])
+
+        menu_name = "메뉴 " + uuid4().hex[:8]
+        menu = owner.post(f"{root}/menu", json={"name": menu_name, "current_price": "9000"})
+        self.assertEqual(menu.status_code, 201, menu.text)
+        table = owner.post(f"{root}/tables", json={
+            "label": "T1", "min_capacity": 1, "max_capacity": 4,
+        })
+        self.assertEqual(table.status_code, 201, table.text)
+        self.assertIn("published_floor_plan", owner.get(path).json()["missing"])
+        plan = owner.post(f"{root}/floor-plans/drafts", json={
+            "canvas_width": 600, "canvas_height": 400,
+        })
+        self.assertEqual(plan.status_code, 201, plan.text)
+        plan_id = plan.json()["floor_plan_id"]
+        placed = owner.put(f"{root}/floor-plans/{plan_id}/placements", json={
+            "placements": [{"table_id": table.json()["table_id"],
+                            "x": 20, "y": 20, "width": 80, "height": 80}],
+        })
+        self.assertEqual(placed.status_code, 200, placed.text)
+        self.assertIn("published_floor_plan", owner.get(path).json()["missing"])
+        self.assertEqual(owner.post(f"{root}/floor-plans/{plan_id}/publish").status_code, 200)
+        hours = {"periods": [{"weekday": 0, "period_kind": "open",
+                              "starts_at": "09:00", "ends_at": "18:00"}]}
+        self.assertEqual(owner.put(f"{root}/hours", json=hours).status_code, 200)
+        policy = owner.post(f"{root}/policies", json={
+            "request_key": str(uuid4()), "activation": "now", "reservation_enabled": True,
+            "waitlist_enabled": True, "confirmation_mode": "instant", "booking_unit": "table",
+            "slot_minutes": 30, "occupancy_minutes": 90,
+            "no_show_grace_minutes": 15, "waitlist_call_grace_minutes": 10,
+        })
+        self.assertEqual(policy.status_code, 201, policy.text)
+
+        ready = owner.get(path)
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertTrue(ready.json()["ready"])
+        self.assertEqual(ready.json()["missing"], [])
+        self.assertTrue(all(check["complete"] for check in ready.json()["checks"]))
+        self.assertFalse(ready.json()["is_published"])
+        self.assertEqual(owner.get(f"/customer/stores/{store_id}").status_code, 404)
+
+        menu_id = menu.json()["menu_item_id"]
+        self.assertEqual(owner.patch(f"{root}/menu/{menu_id}", json={"is_active": False}).status_code, 200)
+        self.assertEqual(owner.get(path).json()["missing"], ["active_menu_items"])
+        self.assertEqual(owner.patch(f"{root}/menu/{menu_id}", json={"is_active": True}).status_code, 200)
+        self.assertEqual(owner.patch(f"{root}/tables/{table.json()['table_id']}",
+                                     json={"is_active": False}).status_code, 200)
+        self.assertIn("published_floor_plan", owner.get(path).json()["missing"])
+        self.assertEqual(owner.patch(f"{root}/tables/{table.json()['table_id']}",
+                                     json={"is_active": True}).status_code, 200)
+        self.assertEqual(owner.put(f"{root}/hours", json={"periods": []}).status_code, 200)
+        self.assertEqual(owner.get(path).json()["missing"], ["operating_hours"])
+        self.assertEqual(owner.put(f"{root}/hours", json=hours).status_code, 200)
+        self.assertTrue(owner.get(path).json()["ready"])
+
+        other, other_id = self.social_account()
+        self.assertEqual(other.get(path).status_code, 403)
+        self.assertEqual(TestClient(self.app).get(path).status_code, 401)
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                """INSERT INTO store_staff(id,store_id,account_id,role_code,status,permissions)
+                   VALUES (%s,%s,%s,'manager','active','{"stores.settings.read": true, "stores.settings.manage": true}'::jsonb)""",
+                (uuid4(), store_id, other_id),
+            )
+        self.assertEqual(other.get(path).status_code, 200)
+        self.assertEqual(other.post(f"{root}/publication").status_code, 403)
+
+        session_cookie = owner.cookies.get("eatlog_session")
+        def publish_concurrently():
+            client = TestClient(self.app)
+            client.cookies.set("eatlog_session", session_cookie)
+            return client.post(f"{root}/publication")
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            published = list(executor.map(lambda _: publish_concurrently(), range(2)))
+        self.assertEqual([response.status_code for response in published], [200, 200])
+        self.assertTrue(all(response.json()["is_published"] and response.json()["ready"]
+                            for response in published))
+        self.assertEqual(owner.post(f"{root}/publication").status_code, 200)
+        self.assertEqual(len(owner.get(f"/customer/stores?q={created.json()['name']}").json()), 1)
+        self.assertEqual([row["id"] for row in owner.get(f"/customer/stores?q={menu_name}").json()], [store_id])
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM store_publication_events WHERE store_id=%s AND actor_account_id=%s",
+                (store_id, owner.get("/auth/me").json()["account"]["id"]),
+            ).fetchone()[0], 1)
+        self.assertEqual(owner.get(f"/customer/stores/{store_id}").status_code, 200)
+        self.assertEqual(owner.patch(f"{root}/menu/{menu_id}",
+                                     json={"is_active": False}).json()["error"]["code"],
+                         "PUBLISHED_STORE_REQUIRES_SETTINGS")
+        self.assertEqual(owner.delete(f"{root}/menu/{menu_id}").status_code, 409)
+        self.assertEqual(owner.patch(f"{root}/tables/{table.json()['table_id']}",
+                                     json={"is_active": False}).status_code, 409)
+        self.assertEqual(owner.put(f"{root}/hours", json={"periods": []}).status_code, 409)
+        self.assertTrue(owner.get(path).json()["ready"])
+        extra = owner.post(f"{root}/menu", json={"name": "추가 메뉴", "current_price": "8000"})
+        self.assertEqual(extra.status_code, 201, extra.text)
+        self.assertEqual(owner.patch(f"{root}/menu/{menu_id}",
+                                     json={"is_active": False}).status_code, 200)
+        self.assertEqual(owner.patch(f"{root}/menu/{extra.json()['menu_item_id']}",
+                                     json={"is_active": False}).status_code, 409)
+
+    def test_legacy_public_store_can_improve_but_cannot_lose_its_last_menu(self):
+        owner, _ = self.social_account()
+        created = owner.post(
+            "/stores", json={"name": "기존 공개 " + uuid4().hex[:8], "address": "서울"},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        store_id = created.json()["store_id"]
+        root = f"/stores/{store_id}/settings"
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store_id,))
+        menu = owner.post(f"{root}/menu", json={"name": "첫 메뉴", "current_price": "9000"})
+        self.assertEqual(menu.status_code, 201, menu.text)
+        self.assertFalse(owner.get(f"{root}/publication-readiness").json()["ready"])
+        self.assertEqual(owner.delete(f"{root}/menu/{menu.json()['menu_item_id']}").status_code, 409)
+        self.assertEqual(len(owner.get(f"{root}/menu").json()), 1)
 
 
 if __name__ == "__main__":

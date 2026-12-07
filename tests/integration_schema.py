@@ -53,10 +53,20 @@ def main():
             "INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,confirmation_mode,booking_unit,effective_from) "
             "VALUES (%s,%s,1,true,true,'unconfigured','table',%s)", (policy, store, start),
         )
+        rejected(conn,
+            "INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,confirmation_mode,booking_unit,effective_from) "
+            "VALUES (%s,%s,2,true,true,'unconfigured','table',%s)",
+            (uuid4(), store, start + timedelta(minutes=1)), "23P01")
         conn.execute(
             "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','Mock customer')",
             (account,),
         )
+        publication_insert = (
+            "INSERT INTO store_publication_events(id,store_id,actor_account_id) VALUES (%s,%s,%s)"
+        )
+        conn.execute(publication_insert, (uuid4(), store, account))
+        rejected(conn, publication_insert, (uuid4(), store, account), "23505")
+        rejected(conn, publication_insert, (uuid4(), other_store, uuid4()), "23503")
         conn.execute(
             "INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,queue_number,party_size,status,registered_at) "
             "VALUES (%s,%s,%s,%s,%s,1,2,'waiting',%s)", (first_waitlist, store, account, policy, start.date(), start),
@@ -430,7 +440,7 @@ def main():
         conn.execute(event_insert, (uuid4(), old_store, old_order, old_account, start))
         rejected(conn, event_insert, (uuid4(), old_store, old_order, old_account, start), "23505")
         conn.rollback()
-    print("fresh 0001-0013 schema and existing 0009-to-0013 upgrade passed; menu deletion preserves order snapshots and retry IDs")
+    print("fresh 0001-0015 schema and existing 0009-to-0015 upgrade passed; publication event uniqueness, policy overlaps and menu history validated")
 
 
 if __name__ == "__main__":

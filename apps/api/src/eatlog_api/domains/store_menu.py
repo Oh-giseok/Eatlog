@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from eatlog_api import auth
 from eatlog_api.domains.store_media import remove_asset_files
+from eatlog_api.domains.store_publication_readiness import (
+    preserve_published_readiness, publication_guard_snapshot,
+)
 from eatlog_api.domains.store_visit_writes import authorize
 
 
@@ -154,6 +157,7 @@ def update_menu_item(
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         read_menu(conn, store_id, menu_item_id)
+        previous_missing = publication_guard_snapshot(conn, store_id)
         changes = request.model_dump(exclude_unset=True)
         if "image_asset_id" in changes:
             require_image(conn, store_id, changes["image_asset_id"])
@@ -164,6 +168,7 @@ def update_menu_item(
         )
         if "image_asset_id" in changes:
             retain_image(conn, store_id, changes["image_asset_id"])
+        preserve_published_readiness(conn, store_id, previous_missing)
         return read_menu(conn, store_id, menu_item_id)
 
 
@@ -177,6 +182,7 @@ def delete_menu_item(
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         menu = read_menu(conn, store_id, menu_item_id)
+        previous_missing = publication_guard_snapshot(conn, store_id)
         conn.execute(
             """UPDATE sales_order_items SET menu_item_id=NULL
                WHERE store_id=%s AND menu_item_id=%s""",
@@ -195,6 +201,7 @@ def delete_menu_item(
                 (asset_id, store_id),
             ).fetchone()
             orphan_asset_id = orphan["id"] if orphan else None
+        preserve_published_readiness(conn, store_id, previous_missing)
     if orphan_asset_id is not None:
         remove_asset_files(orphan_asset_id)
 
