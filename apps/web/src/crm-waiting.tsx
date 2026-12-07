@@ -5,6 +5,7 @@ import {
 } from '@mui/material';
 import { bookingRequest as request, localDate, type LiveTable, type StoreDay, type Waiting } from './crm-booking-data';
 import { settingsColors } from './crm-settings-theme';
+import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
 
 const strokes = {
   people: 'M16 10a4 4 0 1 0-8 0 4 4 0 1 0 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2M5 6a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6M2 18a4 4 0 0 1 3-4m17 4a4 4 0 0 0-3-4',
@@ -136,15 +137,14 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
   const healthy = automatic && !failed && last !== null;
   const eligibleTables = tables.filter((table) => selected && selected.party_size >= table.min_capacity && selected.party_size <= table.max_capacity);
 
-  return <Stack spacing={2.25} sx={{ p: { xs: 2, md: 3 }, minWidth: 0, color: settingsColors.navy }}>
-    <Stack direction={{ xs: 'column', lg: 'row' }} justifyContent="space-between" alignItems={{ lg: 'center' }} gap={1.5}>
-      <Box><Typography component="h1" variant="h4" fontWeight={900}>웨이팅 관리</Typography><Typography color="text.secondary">매장의 웨이팅 등록, 호출, 입장, 취소 현황을 확인하세요.</Typography></Box>
+  return <Stack spacing={2.25} sx={{ p: crmPagePadding, minWidth: 0, color: settingsColors.navy }}>
+    <CrmPageHeading title="웨이팅 관리" description="매장의 웨이팅 등록, 호출, 입장, 취소 현황을 확인하세요.">
       <Stack direction="row" gap={1} flexWrap="wrap">
         <Button variant="outlined" onClick={() => void reload(true)}>새로고침</Button><Button variant="outlined" onClick={onExport}>내보내기</Button>
         <Button variant="outlined" startIcon={<Glyph name="phone" />} onClick={() => setDialog(true)}>현장 웨이팅 등록</Button>
         <Button variant="contained" startIcon={<Glyph name="qr" />} onClick={() => setNotice({ text: '현재 매장별 QR 웨이팅 기능은 연결되어 있지 않습니다. 고객은 앱 매장 상세에서 웨이팅을 신청할 수 있습니다.' })}>QR 웨이팅 안내</Button>
       </Stack>
-    </Stack>
+    </CrmPageHeading>
     {notice && <Alert severity={notice.error ? 'error' : 'info'} onClose={() => setNotice(undefined)}>{notice.text}</Alert>}
     <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))' }}>
       {metrics.map(({ icon, title, value, note }) => <Card key={title} sx={{ p: 2, minHeight: 118, borderRadius: 3 }}>
@@ -154,7 +154,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
     </Box>
     <Box sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}>
       <Tabs value={Number(live)} onChange={(_, value) => { setLive(Boolean(value)); select(''); if (value) void reload(); }} aria-label="웨이팅 보기" TabIndicatorProps={{ sx: { display: 'none' } }}
-        sx={{ minHeight: 44, '& .MuiTab-root': { minHeight: 44, minWidth: { sm: 175 }, px: { xs: 1.5, sm: 3 }, fontSize: 16, fontWeight: 800, borderRadius: 2, bgcolor: 'white', textTransform: 'none' }, '& .MuiTab-root.Mui-selected': { bgcolor: settingsColors.navy, color: 'white' } }}>
+        sx={crmTabStyle}>
         <Tab id="waitlist-tab" aria-controls="waitlist-panel" label="웨이팅 목록" /><Tab id="live-waitlist-tab" aria-controls="waitlist-panel" label="웨이팅 현황(실시간)" />
       </Tabs>
     </Box>
@@ -164,7 +164,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
         <Typography variant="body2" sx={{ flex: 1 }}>마지막 갱신 {last ? new Date(last).toLocaleString('ko-KR', { timeZone: day?.timezone }) : '—'}</Typography>
         <Button variant="outlined" onClick={() => void reload(true)}>지금 갱신</Button>
         <Stack direction="row" alignItems="center"><Typography component="label" htmlFor="wait-auto">자동 갱신</Typography><Switch id="wait-auto" color="success" checked={automatic} onChange={(_, checked) => { setAutomatic(checked); if (checked) void reload(true); }} /></Stack>
-      </Stack> : <Card sx={{ p: 1.5, borderRadius: 2 }}>
+      </Stack> : <Card sx={crmFilterStyle}>
         <Stack direction="row" gap={1.25} alignItems="center" flexWrap="wrap">
           <Typography fontWeight={800}>등록일</Typography>
           <TextField size="small" type="date" label="시작일" InputLabelProps={{ shrink: true }} value={start} onChange={(e) => setStart(e.target.value)} />
@@ -173,7 +173,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
             <MenuItem value="">전체</MenuItem>{Object.entries(labels).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField>
           <TextField select size="small" label="인원" value={size} onChange={(e) => setSize(e.target.value)} sx={{ minWidth: 100 }}>
             <MenuItem value="">전체</MenuItem>{[...new Set(rows.map((row) => row.party_size))].sort((a, b) => a - b).map((n) => <MenuItem key={n} value={String(n)}>{n}명</MenuItem>)}</TextField>
-          <TextField size="small" label="고객명 또는 호칭 검색" value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flex: '1 1 195px' }} />
+          <TextField size="small" label="고객명 또는 호칭 검색" value={search} onChange={(e) => setSearch(e.target.value)} InputProps={crmSearchAdornment} sx={{ flex: '1 1 195px' }} />
         </Stack>
       </Card>}
       {failed && <Alert severity="error">{last ? '새로고침에 실패했습니다. 마지막 조회 내역을 표시합니다.' : '웨이팅 목록을 불러오지 못했습니다.'}</Alert>}
@@ -181,7 +181,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
         <Card sx={{ borderRadius: 3, minHeight: 350 }}>
           <TableContainer tabIndex={0} role="region" aria-label="웨이팅 표" sx={{ maxHeight: 580 }}>
             <Table stickyHeader size="small" sx={{ minWidth: 620, '& .MuiTableCell-root': { whiteSpace: 'nowrap', fontSize: 15 }, '& .MuiTableCell-head': { py: 1.4 } }}>
-              <TableHead><TableRow sx={{ '& th': { bgcolor: '#EBF0F8', fontWeight: 800 } }}>
+              <TableHead><TableRow sx={{ '& th': { bgcolor: settingsColors.tableHeader, fontWeight: 800 } }}>
                 <TableCell>{live ? '대기순번' : '대기번호'}</TableCell>
                 <TableCell sortDirection={live ? false : newest ? 'desc' : 'asc'}>{live ? '등록시간' : <Button size="small" color="inherit" onClick={() => setNewest(!newest)}>등록시간 {newest ? '↓' : '↑'}</Button>}</TableCell>
                 {['고객명', '연락처', '인원', ...(live ? ['대기 시간', '상태'] : ['상태', '대기시간'])].map((label) => <TableCell key={label}>{label}</TableCell>)}
@@ -196,10 +196,11 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
                   {live ? [wait, state] : [state, wait]}
                 </TableRow>;
               })}{!visible.length && <TableRow><TableCell colSpan={7} align="center" sx={{ py: 5 }}>
-                <Stack alignItems="center" spacing={1.3}><Box sx={{ bgcolor: '#E5EEFC', borderRadius: '50%', p: 2.2, display: 'grid' }}><Glyph name="people" size={49} /></Box>
-                  <Typography variant="h6" fontWeight={900}>{failed ? '웨이팅 조회에 실패했습니다.' : !last ? '웨이팅을 불러오는 중입니다.' : live ? '현재 대기 중인 팀이 없습니다.' : '웨이팅 내역이 없습니다.'}</Typography>
-                  {last && !failed && <><Typography color="text.secondary">{!live && rows.length ? '검색 조건에 맞는 웨이팅이 없습니다.' : '표시할 웨이팅이 없습니다.'}</Typography><Button variant="contained" onClick={() => setDialog(true)}>＋ 웨이팅 등록하기</Button></>}
-                </Stack>
+                <CrmEmptyState icon={<Glyph name="people" size={40} />}
+                  title={failed ? '웨이팅 조회에 실패했습니다.' : !last ? '웨이팅을 불러오는 중입니다.' : live ? '현재 대기 중인 팀이 없습니다.' : '웨이팅 내역이 없습니다.'}
+                  detail={last && !failed ? (!live && rows.length ? '검색 조건에 맞는 웨이팅이 없습니다.' : '표시할 웨이팅이 없습니다.') : undefined}>
+                  {last && !failed && <Button variant="contained" onClick={() => setDialog(true)}>＋ 웨이팅 등록하기</Button>}
+                </CrmEmptyState>
               </TableCell></TableRow>}</TableBody>
             </Table>
           </TableContainer>

@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Button, Card, CardContent, Chip, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
 import { bookingRequest, localDate, reservationName, reservationStatus, type LiveTable, type Reservation, type StoreDay, type Waiting } from './crm-booking-data';
 import { settingsColors } from './crm-settings-theme';
+import { CrmEmptyState, CrmPageHeading, crmPagePadding } from './crm-page-ui';
 
 type Visit = { arrived_at: string; party_size: number };
 type DashboardData = {
@@ -30,10 +31,7 @@ function DashboardIcon({ name }: { name: keyof typeof iconPath }) {
 }
 
 function EmptyPanel({ icon, label, detail }: { icon: keyof typeof iconPath; label: string; detail?: string }) {
-  return <Stack spacing={1} alignItems="center" justifyContent="center" sx={{ textAlign: 'center', minHeight: 126, py: 2 }}>
-    <DashboardIcon name={icon} /><Typography fontWeight={800}>{label}</Typography>
-    {detail && <Typography variant="body2" color="text.secondary">{detail}</Typography>}
-  </Stack>;
+  return <CrmEmptyState title={label} detail={detail} icon={<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={iconPath[icon]} /></svg>} />;
 }
 
 const valueOf = <T,>(result: PromiseSettledResult<T>) => result.status === 'fulfilled' ? result.value : null;
@@ -82,16 +80,15 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
     { label: '오늘 방문', icon: 'shop', value: amount(visits?.reduce((sum, row) => sum + row.party_size, 0) ?? null, '명', data.visits?.length === 100), detail: visits ? '입장 확인된 방문 인원' : failed },
     { label: '오늘 매출', icon: 'sales', value: '—', detail: '매출 집계 미연결' },
   ] as const;
-  return <Stack spacing={2} sx={{ p: { xs: 2, md: 3 }, minWidth: 0 }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} gap={1.5} justifyContent="space-between" alignItems={{ md: 'center' }}>
-      <Box><Typography component="h1" variant="h4" fontWeight={900}>대시보드</Typography><Typography color="text.secondary">{storeName} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
+  return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
+    <CrmPageHeading title="대시보드" description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
         {day && <Chip icon={<span aria-hidden>▦</span>} label={new Date(`${day.local_date}T00:00:00Z`).toLocaleDateString('ko-KR', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' })} variant="outlined" />}
         <Button variant="outlined" onClick={onOpenPos}>가상 POS 열기</Button>
         <Button variant="outlined" onClick={onExport}>내보내기</Button>
         <Button variant="contained" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>새로고침</Button>
       </Stack>
-    </Stack>
+    </CrmPageHeading>
     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 195px), 1fr))', gap: 1.5 }}>
       {indicators.map((item) => <Card key={item.label}><CardContent><Stack direction="row" spacing={1.5}>
         <DashboardIcon name={item.icon} /><Stack sx={{ minWidth: 0 }}><Typography fontWeight={800}>{item.label}</Typography>

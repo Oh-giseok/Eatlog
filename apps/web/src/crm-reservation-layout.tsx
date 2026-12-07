@@ -1,4 +1,5 @@
 import React from 'react';
+import { CrmEmptyState } from './crm-page-ui';
 import { Alert, Box, Button, Card, CardContent, Chip, Stack, Typography } from '@mui/material';
 import { bookingRequest, seatColor, seatState, type LiveTable } from './crm-booking-data';
 import { settingsColors } from './crm-settings-theme';
@@ -28,7 +29,7 @@ export function CrmReservationLayout({ base, refresh, onEdit, onOpenPos }: {
       </Stack>
       {loading ? <Typography color="text.secondary">불러오는 중입니다.</Typography> :
         !tables ? <Alert severity="error">테이블 목록을 불러오지 못했습니다.</Alert> :
-        !tables.length ? <Typography color="text.secondary">발행된 테이블이 없습니다.</Typography> :
+        !tables.length ? <CrmEmptyState title="발행된 테이블이 없습니다." /> :
         <Stack component="ul" spacing={0.5} sx={{ p: 0, m: 0, listStyle: 'none' }}>{tables.map((table) => <Box component="li" key={table.table_id}>
           <Button fullWidth aria-pressed={selectedId === table.table_id} onClick={() => setSelectedId(table.table_id)} sx={{ justifyContent: 'space-between', gap: 1, bgcolor: selectedId === table.table_id ? settingsColors.selected : undefined }}>
             <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{table.label} · {table.max_capacity}인</Box>
@@ -38,7 +39,7 @@ export function CrmReservationLayout({ base, refresh, onEdit, onOpenPos }: {
     </Stack></CardContent></Card>
     <Card sx={{ minWidth: 0 }}><CardContent><Stack spacing={1.5}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} flexWrap="wrap"><Typography variant="h6" fontWeight={900}>좌석 배치도</Typography><Chip size="small" label="발행된 좌석 보기" variant="outlined" /></Stack>
-      {canvas ? <Box sx={{ position: 'relative', aspectRatio: `${canvas.canvas_width} / ${canvas.canvas_height}`, width: '100%', bgcolor: '#F5F7FA', border: '1px solid #CBD5E1', borderRadius: 1 }}>
+      {canvas ? <Box className="crm-floor-plan-canvas" sx={{ position: 'relative', aspectRatio: `${canvas.canvas_width} / ${canvas.canvas_height}`, width: '100%', bgcolor: '#F5F7FA', border: '1px solid #CBD5E1', borderRadius: 1 }}>
         {tables?.map((table) => <Button key={table.table_id} variant="outlined" aria-label={`${table.label} · ${table.max_capacity}인 · ${seatState(table)}`} aria-pressed={selectedId === table.table_id} onClick={() => setSelectedId(table.table_id)}
           sx={{ position: 'absolute', left: `${Number(table.x) / canvas.canvas_width * 100}%`, top: `${Number(table.y) / canvas.canvas_height * 100}%`, width: `${Number(table.width) / canvas.canvas_width * 100}%`, height: `${Number(table.height) / canvas.canvas_height * 100}%`, transform: `rotate(${Number(table.rotation)}deg)`, minWidth: 0, p: 0, flexDirection: 'column', lineHeight: 1.15, bgcolor: seatColor(table), borderWidth: selectedId === table.table_id ? 2 : 1, overflow: 'clip' }}>
           <Typography component="span" fontWeight={900} fontSize={{ xs: 10, sm: 13 }} noWrap>{table.label}</Typography><Typography component="span" fontSize={{ xs: 9, sm: 12 }}>{table.max_capacity}인</Typography>
