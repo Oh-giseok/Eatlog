@@ -4,6 +4,12 @@
 
 **2026-12-07 C05~C06·M02~M04 3단계 예약·좌석 설정 연동:** 고객 `reservation-slots`는 점주가 저장한 영업시간·날짜 예외·예약 간격/체류 정책·발행 배치도·테이블 정원/점유를 읽어 현지 영업 날짜별 가능한 시각과 테이블 수를 제공한다. CRM 전화 예약 테이블 조회는 현재 발행 배치도의 활성 테이블만 표시한다. 기존 `reservation-floor-plan`과 고객 예약 신청은 지난 시각을 거부하고, 신청·변경·CRM 전화 예약은 저장 시 정책·배치·좌석 충돌을 재검사한다. `operating_hours`·`operating_exceptions`·`operating_policies`·`floor_plan_versions`·`floor_plan_placements`·`seating_resources`·`seat_allocations`·`reservations`·`reservation_events`를 재사용하며 새 마이그레이션은 없다. [3단계 계약](../architecture/reservation-settings-stage-3-contract.md)·[V40](verification-scenarios.md). 고객 시간 선택 화면과 CRM 연속 브라우저 시현은 미구현이다.
 
+**2026-12-07 웨이팅 디자인 대조 (B03·B04·B35, C07·M04~M06):** B03의 목록과 실시간 현황은 C07·M04~M06의 기존 매장 웨이팅 API를 사용한다. 현장 등록과 앱 접수는 같은 `waitlist_entries` 목록에 표시하며, 호출과 입장은 기존 `seat_allocations` 및 `visits`를 통해 B04·B35의 POS 방문으로 연결한다. 격리 DB에서 현장·앱 접수, 자동·수동 조회, 조회 실패 후 재시도, 호출, 입장과 POS 연결을 확인했다. 매장 QR 접수, 정보 변경 및 매장 측 취소는 미연결 상태다.
+
+**2026-12-07 대시보드·예약/좌석 디자인 대조 (B01·B02, M02·M04~M06):** `EatLog_CRM_Dashboard_Reservations.pdf` 기준으로 기존 매장 예약·웨이팅·방문·POS 좌석 API의 조회 결과를 대시보드에 표시한다. 집계 미연결·조회 오류와 정상 0건을 구분한다. 전화 접수·입장→POS 흐름은 `reservations`, `seat_allocations`, `visits` 기존 계약을 유지한다. 좌석 탭은 발행된 배치도를 읽고 편집은 기존 매장 설정 1B로 연결한다. [V22·V26](verification-scenarios.md)
+
+**2026-12-07 매장 설정 디자인 대조 (M01~M03, B20):** `EatLog_CRM_Store_Settings.pdf` 마지막 페이지 기준으로 1A~1E 조회·수정, 1F 초기 준비 및 고객 공개 화면을 정리했다. 매장 기본 정보와 운영 데이터는 기존 매장 설정 API·엔터티를 사용한다. 1B 삭제 확인은 초안에서 배치를 제외하며 등록 테이블과 기존 예약을 보존한다. 매장 대표 사진·분류·연락처·소개는 설정 API에서 지원하지 않아 입력을 추가하지 않았다. 기존 [V25·V34·V35·V38·V39](verification-scenarios.md) 흐름에 맞춰 설정 조회·저장·발행·권한 경계를 유지한다.
+
 **2026-12-07 M01·C02·C04/B20·CM03 2단계 공개·검색:** 점주 `POST /stores/{store_id}/settings/publication`은 1F 준비 검사와 매장 잠금 후 `stores.is_published`를 전환하고 `store_publication_events`에 한 번 기록한다. 미준비·타 매장·직원은 거부하며 재요청은 중복 이력을 만들지 않는다. CRM 매장 설정 상단은 점주 전용 공개 버튼·상태를, 1F 탭은 준비 항목을 표시한다. 기존 고객 검색·상세 API는 공개 활성 매장만 조회하므로 공개 후 매장명·활성 메뉴명 검색과 상세에서 같은 `store_id`가 노출된다. 고객 홈 검색어 Enter는 실제 검색 화면에 전달한다. 고객 홈의 고정 예시 매장·추천·혜택은 제거했다. [2단계 계약](../architecture/store-publication-stage-2-contract.md)·[V38·V39](verification-scenarios.md).
 
 **2026-12-07 A01·A02 인증 상태 조회 타임아웃:** 웹의 인증 API 요청이 12초 내 응답하지 않으면 로딩을 종료하고 API 실행 상태·프록시 포트를 확인하라는 메시지를 표시한다. OAuth/DB 스키마와 마이그레이션은 변경하지 않았다. [V37](verification-scenarios.md)는 미실행이다.
@@ -82,7 +88,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | C06 | 예약 내역 관리 | 고객 화면·마이페이지 | booking | reservations, reservation_events, notifications | 부분 구현: 고객 예약 조회·변경·취소. 알림·지각 재응대 미구현 |
 | C07 | 웨이팅 이용 | 고객 화면·마이페이지 | booking, store_waitlist_calls | waitlist_entries, waitlist_events, visits, notifications, notification_deliveries, seat_allocations | 부분 구현: 고객 신청·조회·취소·명시적 재웨이팅과 매장 호출·만료·재호출·실제 입장 API. 알림·화면 연동 미구현. [호출·입장 API](../architecture/store-waitlist-call-api.md), [재웨이팅 계약](../architecture/rewait-walkin-pos-api.md) |
 | C08 | 방문·이용 음식 이력 확인 | 고객 화면·마이페이지 CM15 | customer_crm, store_reservation_writes | visits, visit_customers, store_customers, item_customer_attributions, payment_customer_attributions | 부분 구현: 예약 입장→확인 앱 계정→`GET /customer/me/visits`→본인 이용기록 화면. 개인 메뉴와 결제는 명시 귀속만 표시하고 빈 결과·조회 오류를 구분한다. 환불 미구현, [V21·V39](verification-scenarios.md) API/DB 일부 검증·웹 빌드 확인 |
-| C09 | 이벤트·쿠폰 이용 | 고객 화면·마이페이지 | customer_crm | promotions, coupon_templates, issued_coupons, coupon_redemptions | 미구현 |
+| C09 | 이벤트·쿠폰 이용 | 고객 하단 메뉴 마이 → 마이페이지 → 이벤트·쿠폰 | customer_crm | promotions, coupon_templates, issued_coupons, coupon_redemptions | 진입 화면만 제공. 조회·사용 API는 미구현. 하단 마이에서 이벤트·쿠폰 화면에 진입하고 다시 하단 메뉴로 이동하는지 확인 |
 | C10 | 매장 멤버십 가입·연결 | 고객 화면·마이페이지 | customer_crm | store_customers, store_memberships, membership_events, membership_policies, identity_verifications, customer_account_links | 미구현 |
 | C11 | 관심사·홍보 수신 설정 | 고객 화면·마이페이지 | customer_crm | food_preferences, visit_time_preferences, customer_consents, notification_settings | 미구현 |
 | C12 | 불편 접수·처리 결과 확인 | 고객 화면·마이페이지 | complaints | complaints, complaint_messages, complaint_events | 백엔드 구현: 본인 방문/예약 접수·조회, 공개 답변·처리 상태 조회. 화면 및 첨부파일 미구현. [V41](verification-scenarios.md) |

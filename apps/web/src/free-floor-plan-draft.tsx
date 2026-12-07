@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, IconButton, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Stack, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 
 export type DraftTable = {
   id: number;
@@ -17,8 +17,11 @@ export type DraftTable = {
 type Props = {
   tables: DraftTable[];
   setTables: React.Dispatch<React.SetStateAction<DraftTable[]>>;
-  onAdd: () => void;
-  onSaveTable: (table: DraftTable) => void;
+  onAdd: () => number;
+  editing: boolean;
+  dirty: boolean;
+  onEdit: () => void;
+  onCancel: () => void;
   onSaveDraft: () => void;
   onPublish: () => void;
   busy: boolean;
@@ -38,8 +41,12 @@ function limit(value: number, maximum: number): number {
   return Math.min(Math.max(Math.round(value), 0), maximum);
 }
 
-export function FreeFloorPlanDraft({ tables, setTables, onAdd, onSaveTable, onSaveDraft, onPublish,
+export function FreeFloorPlanDraft({ tables, setTables, onAdd, editing, dirty, onEdit, onCancel, onSaveDraft, onPublish,
   busy, planStatus, previewOnly, canvasWidth, canvasHeight }: Props) {
+  const [selectedId, setSelectedId] = React.useState<number | null>(null);
+  const [list, setList] = React.useState(false);
+  const [remove, setRemove] = React.useState<DraftTable | null>(null);
+  const selected = tables.find((table) => table.id === selectedId);
   const drag = React.useRef<{ id: number; pointerId: number; x: number; y: number; clientX: number; clientY: number; width: number } | null>(null);
   const placed = tables.filter((table) => table.x !== null && table.y !== null);
   const overlappingIds = new Set<number>();
@@ -58,8 +65,9 @@ export function FreeFloorPlanDraft({ tables, setTables, onAdd, onSaveTable, onSa
   }));
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>, table: DraftTable) => {
-    if (table.x === null || table.y === null) return;
-    const canvas = event.currentTarget.parentElement;
+    setSelectedId(table.id);
+    if (!editing || table.x === null || table.y === null) return;
+    const canvas = event.currentTarget.parentElement?.parentElement;
     if (!canvas) return;
     drag.current = { id: table.id, pointerId: event.pointerId, x: table.x, y: table.y,
       clientX: event.clientX, clientY: event.clientY, width: canvas.getBoundingClientRect().width };
@@ -91,50 +99,89 @@ export function FreeFloorPlanDraft({ tables, setTables, onAdd, onSaveTable, onSa
     return rows;
   });
 
-  return <Stack spacing={2}>
-    <Card><CardContent>
-      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}>
-        <Box><Typography variant="h6" fontWeight={900}>1B 테이블 목록</Typography><Typography variant="body2" color="text.secondary">테이블을 저장한 뒤 배치도를 저장·발행하면 POS에 반영됩니다.</Typography></Box>
-        <Button variant="outlined" onClick={onAdd}>＋ 임시 테이블 추가</Button>
-      </Stack>
-      {tables.length === 0 ? <Paper variant="outlined" sx={{ p: 3, mt: 2, textAlign: 'center', color: 'text.secondary' }}>등록된 테이블이 없습니다. 테이블을 추가해 자유 배치를 시작하세요.</Paper> :
-        <Stack spacing={1.5} sx={{ mt: 2 }}>{tables.map((table) => <Paper variant="outlined" key={table.id} sx={{ p: 1.5 }}>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }}>
-            <TextField label="테이블 이름" size="small" value={table.name} onChange={(event) => changeTable(table.id, { name: event.target.value })} sx={{ flex: 2 }} />
-            <TextField label="최소 인원" type="number" size="small" value={table.minimum} onChange={(event) => changeTable(table.id, { minimum: event.target.value })} inputProps={{ min: 1 }} sx={{ flex: 1 }} />
-            <TextField label="최대 인원" type="number" size="small" value={table.maximum} onChange={(event) => changeTable(table.id, { maximum: event.target.value })} inputProps={{ min: 1 }} sx={{ flex: 1 }} />
-            <TextField select label="사용 상태" size="small" value={table.status} onChange={(event) => changeTable(table.id, { status: event.target.value })} sx={{ flex: 1, minWidth: 105 }}>
-              <MenuItem value="">선택</MenuItem><MenuItem value="active">사용</MenuItem><MenuItem value="inactive">미사용</MenuItem>
-            </TextField>
-            <Button variant="outlined" onClick={() => togglePlacement(table.id)}>{table.x === null ? '캔버스에 배치' : '배치 해제'}</Button>
-            <Button variant="contained" disabled={busy || previewOnly} onClick={() => onSaveTable(table)}>{table.tableId ? '테이블 수정 저장' : '테이블 등록'}</Button>
-            {!table.tableId && <IconButton aria-label={`${table.name || '임시 테이블'} 삭제`} onClick={() => setTables((rows) => rows.filter((row) => row.id !== table.id))}>×</IconButton>}
-          </Stack>
-          {table.x !== null && table.y !== null && <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }}>
-            {(['x', 'y', 'width', 'height'] as const).map((field) => <TextField key={field} size="small" type="number" label={{ x: '가로 위치', y: '세로 위치', width: '너비', height: '높이' }[field]} value={table[field]} onChange={(event) => changeTable(table.id, { [field]: Number(event.target.value) })} inputProps={{ min: field === 'width' || field === 'height' ? 1 : 0, step: 1 }} sx={{ width: 120 }} />)}
-            {overlappingIds.has(table.id) && <Chip color="warning" label="다른 테이블과 겹침" />}
-          </Stack>}
-        </Paper>)}</Stack>}
-      {previewOnly && <Typography variant="caption" color="text.secondary">개발 미리보기에서는 저장하지 않습니다.</Typography>}
-    </CardContent></Card>
+  const displayed = list ? tables : placed;
+  const tableStatus = (table: DraftTable) => table.status === 'active' ? '사용' : '미사용';
+  const selectRow = (table: DraftTable) => setSelectedId(table.id);
+  const removeFromDraft = () => {
+    if (!remove) return;
+    if (remove.tableId) changeTable(remove.id, { x: null, y: null });
+    else setTables((rows) => rows.filter((row) => row.id !== remove.id));
+    setSelectedId(null);
+    setRemove(null);
+  };
 
-    <Card><CardContent>
-      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}>
-        <Box><Typography variant="h6" fontWeight={900}>자유 배치도 초안</Typography><Typography variant="body2" color="text.secondary">테이블을 드래그하거나 좌표를 입력하세요. 캔버스 {canvasWidth} × {canvasHeight}. 현재 상태: {planStatus === 'none' ? '미생성' : planStatus === 'draft' ? '초안' : '발행됨'}.</Typography></Box>
-        <Stack direction="row" spacing={1}><Button variant="outlined" disabled={busy || previewOnly || placed.length === 0 || overlappingIds.size > 0} onClick={onSaveDraft}>{planStatus === 'draft' ? '초안 저장' : '새 초안 저장'}</Button><Button variant="contained" disabled={busy || previewOnly || planStatus !== 'draft'} onClick={onPublish}>배치도 발행</Button></Stack>
-      </Stack>
-      {overlappingIds.size > 0 && <Alert severity="warning" sx={{ mt: 1.5 }}>테이블이 겹쳐 있습니다. 위치를 조정해 주세요.</Alert>}
-      <Box sx={{ mt: 2, width: '100%', maxWidth: 960, mx: 'auto', aspectRatio: `${canvasWidth} / ${canvasHeight}`, position: 'relative', overflow: 'hidden', border: '1px dashed', borderColor: 'divider', borderRadius: 1, bgcolor: '#fafcfb' }}>
-        {placed.length === 0 && <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center', p: 2 }}><Typography color="text.secondary">테이블을 추가한 뒤 ‘캔버스에 배치’를 누르세요.<br />고정된 칸 없이 원하는 위치로 이동할 수 있습니다.</Typography></Box>}
-        {placed.map((table) => <Paper key={table.id} variant="outlined" role="button" tabIndex={0} aria-label={`${table.name || '이름 없는 테이블'} 위치 조정`} onPointerDown={(event) => startDrag(event, table)} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={(event) => {
-          if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-          event.preventDefault();
-          changeTable(table.id, { x: table.x! + (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0), y: table.y! + (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0) });
-        }} sx={{ position: 'absolute', left: `${table.x! / canvasWidth * 100}%`, top: `${table.y! / canvasHeight * 100}%`, width: `${table.width / canvasWidth * 100}%`, height: `${table.height / canvasHeight * 100}%`, minWidth: 0, p: 0.5, display: 'grid', placeItems: 'center', textAlign: 'center', touchAction: 'none', cursor: 'grab', userSelect: 'none', bgcolor: overlappingIds.has(table.id) ? '#fff1e8' : '#e8f4f1', borderColor: overlappingIds.has(table.id) ? 'warning.main' : '#70a89b' }}>
-          <Box sx={{ overflow: 'hidden' }}><Typography variant="caption" fontWeight={800} noWrap display="block">{table.name || '이름 없는 테이블'}</Typography><Typography variant="caption" color="text.secondary">{table.maximum || '?'}인</Typography></Box>
-        </Paper>)}
-      </Box>
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>화살표 키로 선택한 테이블을 1단위씩 이동할 수 있습니다. 초안을 저장하고 발행해야 예약·POS에 반영됩니다.</Typography>
-    </CardContent></Card>
+  return <Stack spacing={2}>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2.5fr) minmax(0, 1fr)' }, gap: 2 }}>
+      <Card sx={{ minWidth: 0 }}><CardContent>
+        <Stack direction="row" justifyContent="space-between" gap={1} flexWrap="wrap">
+          <Typography variant="h6" fontWeight={800}>매장 배치도</Typography>
+          {editing ? <Button variant="contained" disabled={busy} onClick={() => {
+            const id = onAdd();
+            setList(false);
+            setSelectedId(id);
+            togglePlacement(id);
+          }}>＋ 테이블 추가</Button> : <Button variant="outlined" onClick={onEdit} disabled={busy}>수정하기</Button>}
+        </Stack>
+        <Tabs value={list} onChange={(_, value: boolean) => setList(value)} aria-label="배치도 보기">
+          <Tab value={false} label="배치도 관리" /><Tab value={true} label="테이블 목록" />
+        </Tabs>
+        {list ? <TableContainer sx={{ mt: 2 }}><Table size="small" aria-label="테이블 목록">
+          <TableHead sx={{ bgcolor: '#F5F7FA' }}><TableRow>{['테이블 이름', '최소 인원', '최대 인원', '사용 상태'].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+          <TableBody>{displayed.map((table) => <TableRow key={table.id} selected={selectedId === table.id}>
+            <TableCell><Button onClick={() => selectRow(table)}>{table.name || '이름 없는 테이블'}</Button></TableCell><TableCell>{table.minimum}명</TableCell><TableCell>{table.maximum}명</TableCell><TableCell>{tableStatus(table)}</TableCell>
+          </TableRow>)}</TableBody>
+        </Table></TableContainer> : <>
+          <Box sx={{ mt: 2, width: '100%', maxWidth: 960, mx: 'auto', aspectRatio: `${canvasWidth} / ${canvasHeight}`, position: 'relative', border: '1px solid #E2E8F0', bgcolor: '#F5F7FA' }}>
+            {!placed.length && <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center', p: 2 }}><Typography color="text.secondary">배치된 테이블이 없습니다.</Typography></Box>}
+            {placed.map((table) => {
+              const picked = selectedId === table.id;
+              return <Box key={table.id} sx={{ position: 'absolute', left: `${table.x! / canvasWidth * 100}%`, top: `${table.y! / canvasHeight * 100}%`, width: `${table.width / canvasWidth * 100}%`, height: `${table.height / canvasHeight * 100}%` }}>
+                {[{ top: -5, left: '18%' }, { top: -5, right: '18%' }, { bottom: -5, left: '18%' }, { bottom: -5, right: '18%' }].slice(0, Number(table.maximum)).map((position, index) => <Box key={index} aria-hidden sx={{ position: 'absolute', ...position, width: '20%', height: 5, bgcolor: '#CBD5E1', borderRadius: '1px' }} />)}
+                <Box role="button" tabIndex={0} aria-pressed={picked} aria-label={table.name || '이름 없는 테이블'} onClick={() => selectRow(table)} onPointerDown={(event) => startDrag(event, table)} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectRow(table); return; }
+                  if (!editing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                  event.preventDefault(); selectRow(table);
+                  changeTable(table.id, { x: table.x! + (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0), y: table.y! + (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0) });
+                }} sx={{ position: 'absolute', inset: 0, border: '1px solid', borderRadius: '3px', borderColor: overlappingIds.has(table.id) ? 'error.main' : '#AABDCF', bgcolor: picked ? '#E5EBF2' : '#fff', display: 'grid', placeContent: 'center', textAlign: 'center', touchAction: editing ? 'none' : 'auto', cursor: editing ? 'grab' : 'pointer', userSelect: 'none' }}>
+                  <Typography variant="caption" fontWeight={800} noWrap>{table.name || '새 테이블'}</Typography><Typography variant="caption">{table.maximum}인</Typography>
+                </Box>
+                {editing && picked && <IconButton aria-label="배치도에서 테이블 제거" onClick={() => setRemove(table)} sx={{ position: 'absolute', right: -8, top: -8, width: 16, height: 16, p: 0, zIndex: 1, bgcolor: '#102841', color: '#fff', fontSize: 12, '&:hover': { bgcolor: '#233C55' } }}>×</IconButton>}
+              </Box>;
+            })}
+          </Box>
+          {editing && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>끌어서 이동하거나 화살표 키로 위치를 조정할 수 있습니다.</Typography>}
+        </>}
+      </CardContent></Card>
+      <Card><CardContent><Stack spacing={2}>
+        <Typography variant="h6" fontWeight={800}>선택한 테이블</Typography>
+        {!selected ? <Typography color="text.secondary">테이블을 선택해 주세요.</Typography> : editing ? <>
+          <TextField label="테이블 이름" size="small" value={selected.name} onChange={(event) => changeTable(selected.id, { name: event.target.value })} />
+          <TextField label="최소 인원" type="number" size="small" value={selected.minimum} onChange={(event) => changeTable(selected.id, { minimum: event.target.value })} inputProps={{ min: 1 }} />
+          <TextField label="최대 인원" type="number" size="small" value={selected.maximum} onChange={(event) => changeTable(selected.id, { maximum: event.target.value })} inputProps={{ min: 1 }} />
+          <TextField select label="사용 상태" size="small" value={selected.status} onChange={(event) => changeTable(selected.id, { status: event.target.value })}><MenuItem value="active">사용</MenuItem><MenuItem value="inactive">미사용</MenuItem></TextField>
+          {selected.x === null ? <Button variant="outlined" onClick={() => togglePlacement(selected.id)}>캔버스에 배치</Button> : <>
+            <Typography fontWeight={800}>위치 및 크기</Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1 }}>
+              {(['x', 'y', 'width', 'height'] as const).map((field) => <TextField key={field} label={{ x: '가로 위치', y: '세로 위치', width: '너비', height: '높이' }[field]} type="number" size="small" value={selected[field]} onChange={(event) => changeTable(selected.id, { [field]: Number(event.target.value) })} inputProps={{ min: field === 'width' || field === 'height' ? 1 : 0, step: 1 }} />)}
+            </Box>
+          </>}
+          {overlappingIds.has(selected.id) && <Chip color="warning" label="다른 테이블과 겹침" />}
+        </> : <Stack component="dl" spacing={1} sx={{ m: 0 }}>
+          {([['테이블 이름', selected.name], ['최소 인원', `${selected.minimum}명`], ['최대 인원', `${selected.maximum}명`], ['사용 상태', tableStatus(selected)]]).map(([label, value]) => <Stack key={label} direction="row" justifyContent="space-between" gap={1}><Typography component="dt" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }} fontWeight={700}>{value}</Typography></Stack>)}
+        </Stack>}
+        {planStatus === 'draft' && <Alert severity="info">저장된 배치도 초안입니다.</Alert>}
+      </Stack></CardContent></Card>
+    </Box>
+    {overlappingIds.size > 0 && <Alert severity="warning">테이블이 겹쳐 있습니다. 위치를 조정해 주세요.</Alert>}
+    {editing && <Stack direction="row" justifyContent="flex-end" gap={1} flexWrap="wrap">
+      <Button variant="outlined" disabled={busy} onClick={onCancel}>취소</Button>
+      <Button variant="outlined" disabled={busy || previewOnly || overlappingIds.size > 0} onClick={onSaveDraft}>초안 저장</Button>
+      <Button variant="contained" disabled={busy || previewOnly || dirty || planStatus !== 'draft'} onClick={onPublish}>배치도 발행</Button>
+    </Stack>}
+    <Dialog open={Boolean(remove)} onClose={() => setRemove(null)} fullWidth maxWidth="xs" aria-labelledby="remove-draft-table">
+      <DialogTitle id="remove-draft-table" sx={{ textAlign: 'center' }}>테이블을 삭제하시겠습니까?</DialogTitle>
+      <DialogContent sx={{ textAlign: 'center' }}><Typography>{remove?.name || '새 테이블'}을(를) 편집 중인 배치도에서 제거합니다. 등록된 테이블과 기존 예약은 유지됩니다.</Typography></DialogContent>
+      <DialogActions sx={{ justifyContent: 'center', pb: 3 }}><Button variant="outlined" onClick={() => setRemove(null)}>취소</Button><Button variant="contained" color="error" onClick={removeFromDraft}>삭제하기</Button></DialogActions>
+    </Dialog>
   </Stack>;
 }
