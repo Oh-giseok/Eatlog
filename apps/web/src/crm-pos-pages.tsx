@@ -1,4 +1,5 @@
 import React from 'react';
+import { CrmEmptyState } from './crm-page-ui';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Divider,
   IconButton, MenuItem, Paper, Popover, Stack, TextField, Typography,
@@ -455,7 +456,7 @@ export function CrmPosPages({ active, store, focusVisitId = null }: { active: st
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
         <Card sx={{ width: { xs: '100%', md: 380 }, flexShrink: 0 }}><CardContent>
           <Typography fontWeight={800} sx={{ mb: 1 }}>매장 고객 ({customers.length})</Typography>
-          {customers.length === 0 && !loading ? <Typography color="text.secondary">조회 가능한 고객이 없습니다.</Typography> : customers.map((customer) => <Paper key={customer.id} variant="outlined" onClick={() => setSelectedCustomerId(customer.id)} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderColor: selectedCustomerId === customer.id ? 'primary.main' : 'divider' }}><Stack direction="row" justifyContent="space-between"><Typography fontWeight={700}>{customer.display_name}</Typography><Chip size="small" label={`${customer.visit_count}회 방문`} /></Stack><Typography variant="caption" color="text.secondary">최근 방문 {toLocalTime(customer.last_visited_at)}</Typography></Paper>)}
+          {customers.length === 0 && !loading ? <CrmEmptyState title="조회 가능한 고객이 없습니다." /> : customers.map((customer) => <Paper key={customer.id} variant="outlined" onClick={() => setSelectedCustomerId(customer.id)} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderColor: selectedCustomerId === customer.id ? 'primary.main' : 'divider' }}><Stack direction="row" justifyContent="space-between"><Typography fontWeight={700}>{customer.display_name}</Typography><Chip size="small" label={`${customer.visit_count}회 방문`} /></Stack><Typography variant="caption" color="text.secondary">최근 방문 {toLocalTime(customer.last_visited_at)}</Typography></Paper>)}
         </CardContent></Card>
         <Card sx={{ flex: 1, width: '100%' }}><CardContent>
           <Typography variant="h6" fontWeight={800}>고객 메모</Typography>

@@ -1,38 +1,19 @@
 import React from 'react';
-import { Alert, Button, Card, CardContent, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, MenuItem, Stack, Tab, Tabs, Table as DataTable, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import type { StoreAccess } from './auth-client';
+import { bookingRequest as request, localDate, reservationName, reservationStatus, type Reservation, type StoreDay } from './crm-booking-data';
+import { CrmReservationLayout } from './crm-reservation-layout';
+import { settingsColors } from './crm-settings-theme';
+import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
 
-type Reservation = {
-  reservation_id: string; status: string; party_size: number; scheduled_start: string;
-  booked_by_account_id: string | null; account_name: string | null;
-  contact_name_snapshot: string | null; contact_phone_snapshot: string | null;
-  table_id: string | null; table_label: string | null; visit_id: string | null;
-};
-type Waiting = {
-  entry_id: string; status: string; party_size: number; queue_number: number;
-  requested_by_account_id: string | null; display_name: string | null;
-  contact_snapshot: string | null; table_id: string | null;
-  table_label: string | null; visit_id: string | null;
-};
 type Table = { table_id: string; label: string; min_capacity: number; max_capacity: number };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...init, credentials: 'include', headers: { 'Content-Type': 'application/json', ...init?.headers },
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body?.error?.code || body?.detail?.code || body?.detail || `HTTP ${response.status}`);
-  return body as T;
-}
-
-const time = (value: string) => new Date(value).toLocaleString('ko-KR');
-
-export function CrmBookingPages({ kind, store, onOpenPos }: {
-  kind: '예약·좌석' | '웨이팅'; store: StoreAccess; onOpenPos: (visitId: string) => void;
+export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEditLayout, onExport }: {
+  store: StoreAccess; onOpenPos: (visitId: string) => void;
+  initialLayout?: boolean; onEditLayout?: () => void; onExport?: () => void;
 }) {
   const base = `/stores/${encodeURIComponent(store.store_id)}`;
   const [reservations, setReservations] = React.useState<Reservation[]>([]);
-  const [waiting, setWaiting] = React.useState<Waiting[]>([]);
   const [tables, setTables] = React.useState<Table[]>([]);
   const [message, setMessage] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -41,22 +22,35 @@ export function CrmBookingPages({ kind, store, onOpenPos }: {
   const [start, setStart] = React.useState('');
   const [party, setParty] = React.useState(2);
   const [tableId, setTableId] = React.useState('');
-  const [walkInName, setWalkInName] = React.useState('');
-  const [walkInParty, setWalkInParty] = React.useState(2);
   const [selectedTables, setSelectedTables] = React.useState<Record<string, string>>({});
+  const [layout, setLayout] = React.useState(initialLayout);
+  const [layoutRefresh, setLayoutRefresh] = React.useState(0);
+  const [listState, setListState] = React.useState<'loading' | 'ready' | 'error'>('loading');
+  const [tableError, setTableError] = React.useState(false);
+  const [timezone, setTimezone] = React.useState<string>();
+  const [query, setQuery] = React.useState('');
+  const [rangeStart, setRangeStart] = React.useState('');
+  const [rangeEnd, setRangeEnd] = React.useState('');
+  const [status, setStatus] = React.useState('');
+  const phoneForm = React.useRef<HTMLDivElement>(null);
   const reservationKey = React.useRef(crypto.randomUUID());
-  const waitlistKey = React.useRef(crypto.randomUUID());
 
   const reload = React.useCallback(async () => {
-    try {
-      const [r, w, t] = await Promise.all([
-        request<Reservation[]>(`${base}/reservations`),
-        request<Waiting[]>(`${base}/waitlist`),
-        request<Table[]>(`${base}/reservations/tables`),
+      const [r, t] = await Promise.allSettled([
+        request<Reservation[]>(`${base}/reservations`), request<Table[]>(`${base}/reservations/tables`),
       ]);
-      setReservations(r); setWaiting(w); setTables(t);
-      setMessage('');
-    } catch (error) { setMessage(error instanceof Error ? error.message : '목록을 불러오지 못했습니다.'); }
+      if (r.status === 'fulfilled') setReservations(r.value);
+      setListState(r.status === 'fulfilled' ? 'ready' : 'error');
+      setTables(t.status === 'fulfilled' ? t.value : []);
+      setTableError(t.status === 'rejected');
+  }, [base]);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void request<StoreDay>(`${base}/pos/hours`, { signal: controller.signal }).then((day) => {
+      if (!controller.signal.aborted) setTimezone(day.timezone);
+    }).catch(() => {});
+    return () => controller.abort();
   }, [base]);
 
   React.useEffect(() => {
@@ -80,14 +74,28 @@ export function CrmBookingPages({ kind, store, onOpenPos }: {
         <MenuItem key={t.table_id} value={t.table_id}>{t.label} · {t.max_capacity}인</MenuItem>)}
     </TextField>
   );
+  const visibleReservations = reservations.filter((row) => {
+    const day = localDate(row.scheduled_start, timezone);
+    const term = query.trim().toLocaleLowerCase();
+    return (!rangeStart || day >= rangeStart) && (!rangeEnd || day <= rangeEnd)
+      && (!status || row.status === status)
+      && (!term || reservationName(row).toLocaleLowerCase().includes(term)
+        || (/^[\d+()\s-]+$/.test(term) && /\d/.test(term)
+          && (row.contact_phone_snapshot ?? '').replace(/\D/g, '').includes(term.replace(/\D/g, ''))));
+  });
+  const refreshAll = () => { void reload(); setLayoutRefresh((value) => value + 1); };
 
-  return <Stack spacing={2}>
+  return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
+    <CrmPageHeading title="예약·좌석" description="매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.">
+      <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
+    </CrmPageHeading>
     <Alert severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</Alert>
     {message && <Alert severity="warning" onClose={() => setMessage('')}>{message}</Alert>}
-    <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>
-    {kind === '예약·좌석' ? <>
-      <Card><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>전화 예약 접수</Typography>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
+    {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
+
+      {!layout && <Card ref={phoneForm}><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>전화 예약 접수</Typography>
+        {tableError && <Alert severity="error" sx={{ mb: 1 }}>예약 가능한 테이블 목록을 불러오지 못했습니다.</Alert>}
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', xl: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(76px, .45fr) minmax(115px, .85fr) auto' }, gap: 1 }}>
           <TextField label="예약자 이름" value={name} onChange={e => setName(e.target.value)} size="small" required />
           <TextField label="연락처" value={phone} onChange={e => setPhone(e.target.value)} size="small" required />
           <TextField label="예약 일시" type="datetime-local" value={start} onChange={e => setStart(e.target.value)} size="small" InputLabelProps={{ shrink: true }} required />
@@ -104,46 +112,46 @@ export function CrmBookingPages({ kind, store, onOpenPos }: {
               }) });
               reservationKey.current = crypto.randomUUID(); setName(''); setPhone(''); setStart(''); setTableId('');
             }, '전화 예약을 접수했습니다.')} sx={{ whiteSpace: 'nowrap' }}>예약 등록</Button>
+        </Box>
+      </CardContent></Card>}
+      <Card><CardContent>
+      <Tabs value={layout} onChange={(_, value: boolean) => setLayout(value)} aria-label="예약·좌석 화면" variant="scrollable" sx={crmTabStyle}>
+        <Tab value={false} label="예약 목록" id="reservation-list-tab" aria-controls="reservation-list-panel" /><Tab value={true} label="좌석 배치도 관리" id="reservation-layout-tab" aria-controls="reservation-layout-panel" />
+      </Tabs>
+      {!layout && <Box role="tabpanel" id="reservation-list-panel" aria-labelledby="reservation-list-tab" sx={{ pt: 2 }}>
+        <Stack direction="row" gap={1} flexWrap="wrap" sx={{ ...crmFilterStyle, mb: 2 }}>
+          <TextField label="예약 시작일" size="small" type="date" value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} InputLabelProps={{ shrink: true }} />
+          <TextField label="예약 종료일" size="small" type="date" value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} InputLabelProps={{ shrink: true }} />
+          <TextField select label="예약 상태" size="small" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 125 }}><MenuItem value="">전체</MenuItem>{[...new Set(reservations.map((row) => row.status))].map((value) => <MenuItem key={value} value={value}>{reservationStatus(value)}</MenuItem>)}</TextField>
+          <TextField label="예약자명 또는 연락처 검색" size="small" value={query} onChange={(e) => setQuery(e.target.value)} InputProps={crmSearchAdornment} sx={{ flex: '1 1 210px' }} />
         </Stack>
-      </CardContent></Card>
-      {reservations.length === 0 && <Alert severity="info">표시할 예약이 없습니다.</Alert>}
-      {reservations.map(r => <Card key={r.reservation_id}><CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography fontWeight={800}>{r.account_name || r.contact_name_snapshot || '예약 고객'} · {r.party_size}명</Typography><Chip label={r.status} size="small" /></Stack>
-        <Typography variant="body2">{time(r.scheduled_start)} · {r.table_label || '좌석 미배정'} · {r.booked_by_account_id ? '앱 예약' : '전화 예약'}</Typography>
-        {r.contact_phone_snapshot && <Typography variant="body2">연락처 {r.contact_phone_snapshot}</Typography>}
+      {listState === 'loading' ? <Alert severity="info">예약을 불러오는 중입니다.</Alert> : listState === 'error' ? <Alert severity="error">예약 목록을 불러오지 못했습니다. 다시 조회해 주세요.</Alert> :
+      <TableContainer role="region" tabIndex={0} aria-label="예약 목록 표"><DataTable size="small" sx={{ minWidth: 720 }}>
+        <TableHead sx={{ bgcolor: settingsColors.selected }}><TableRow>{['예약번호', '예약일시', '예약자명', '연락처', '인원', '테이블', '예약 상태', '관리'].map((label) => <TableCell key={label} sx={{ whiteSpace: 'nowrap', fontWeight: 800 }}>{label}</TableCell>)}</TableRow></TableHead>
+        <TableBody>{visibleReservations.map(r => <TableRow key={r.reservation_id}>
+        <TableCell title={r.reservation_id}>{r.reservation_id.slice(0, 8)}</TableCell>
+        <TableCell sx={{ whiteSpace: 'nowrap' }}>{new Date(r.scheduled_start).toLocaleString('ko-KR', { timeZone: timezone })}</TableCell>
+        <TableCell component="th" scope="row">{reservationName(r)}<Typography variant="caption" display="block" color="text.secondary">{r.booked_by_account_id ? '앱 예약' : '전화 예약'}</Typography></TableCell>
+        <TableCell>{r.contact_phone_snapshot || '—'}</TableCell><TableCell>{r.party_size}명</TableCell><TableCell>{r.table_label || '미배정'}</TableCell>
+        <TableCell><Chip label={reservationStatus(r.status)} size="small" /></TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>
         {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
-          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+          <Stack direction="row" spacing={1}>
             {r.status === 'grace_expired' && selectTable(r.reservation_id, r.party_size)}
             <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id])}
               onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/admit`, {
                 method: 'POST', body: JSON.stringify(r.status === 'grace_expired' ? { table_id: selectedTables[r.reservation_id] } : {}),
               }), '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button>
           </Stack>}
-      </CardContent></Card>)}
-    </> : <>
-      <Card><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>현장 웨이팅 접수</Typography>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <TextField size="small" label="이름 또는 호칭 (선택)" value={walkInName} onChange={e => setWalkInName(e.target.value)} />
-          <TextField size="small" label="인원" type="number" value={walkInParty} onChange={e => setWalkInParty(Number(e.target.value))} inputProps={{ min: 1 }} sx={{ width: 100 }} />
-          <Button variant="contained" disabled={busy || walkInParty < 1} onClick={() => void perform(async () => {
-            await request(`${base}/waitlist`, { method: 'POST', body: JSON.stringify({ request_key: waitlistKey.current, party_size: walkInParty, contact_name: walkInName.trim() || null }) });
-            waitlistKey.current = crypto.randomUUID(); setWalkInName('');
-          }, '현장 웨이팅을 접수했습니다.')}>웨이팅 등록</Button>
-        </Stack>
+        </TableCell></TableRow>)}
+        {!visibleReservations.length && <TableRow><TableCell colSpan={8} align="center" sx={{ py: 4 }}>
+          <CrmEmptyState title="예약 내역이 없습니다." detail={reservations.length ? '검색 조건과 일치하는 예약이 없습니다.' : '등록된 예약이 없습니다.'}>
+            <Button variant="contained" onClick={() => phoneForm.current?.querySelector('input')?.focus()}>예약 등록하기</Button>
+          </CrmEmptyState>
+        </TableCell></TableRow>}
+        </TableBody>
+      </DataTable></TableContainer>}
+      </Box>}
       </CardContent></Card>
-      {waiting.length === 0 && <Alert severity="info">표시할 웨이팅이 없습니다.</Alert>}
-      {waiting.map(w => <Card key={w.entry_id}><CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography fontWeight={800}>#{w.queue_number} · {w.display_name || w.contact_snapshot || '익명 고객'} · {w.party_size}명</Typography><Chip label={w.status} size="small" /></Stack>
-        <Typography variant="body2">{w.requested_by_account_id ? '앱 이용 고객' : '현장 익명 고객'}{w.table_label ? ` · ${w.table_label}` : ''}</Typography>
-        {w.visit_id ? <Button onClick={() => onOpenPos(w.visit_id!)}>POS 방문 열기</Button> : w.status === 'called' ?
-          <Stack direction="row" spacing={1} sx={{ mt: 1 }}><Button variant="contained" disabled={busy} onClick={() => void perform(() => request(`${base}/waitlist/${encodeURIComponent(w.entry_id)}/admit`, { method: 'POST', body: '{}' }), '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button><Button disabled={busy} onClick={() => void perform(() => request(`${base}/waitlist/${encodeURIComponent(w.entry_id)}/call-expire`, { method: 'POST', body: '{}' }), '호출을 만료했습니다.')}>호출 만료</Button></Stack> :
-          (w.status === 'waiting' || (w.status === 'call_expired' && w.requested_by_account_id)) && <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-            {selectTable(w.entry_id, w.party_size)}<Button variant="contained" disabled={busy || !selectedTables[w.entry_id]}
-              onClick={() => void perform(() => request(`${base}/waitlist/${encodeURIComponent(w.entry_id)}/call`, {
-                method: 'POST', body: JSON.stringify({ table_id: selectedTables[w.entry_id] }),
-              }), '고객을 호출했습니다.')}>호출</Button>
-          </Stack>}
-      </CardContent></Card>)}
-    </>}
+      {layout && onEditLayout && <Box role="tabpanel" id="reservation-layout-panel" aria-labelledby="reservation-layout-tab"><CrmReservationLayout base={base} refresh={layoutRefresh} onEdit={onEditLayout} onOpenPos={onOpenPos} /></Box>}
   </Stack>;
 }

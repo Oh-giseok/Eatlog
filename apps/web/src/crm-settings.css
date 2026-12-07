@@ -1,0 +1,37 @@
+@font-face {
+  font-family: "SUIT Variable";
+  src: url("/fonts/SUIT-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+.crm-workspace {
+  --crm-card-radius: 18px;
+  --crm-control-radius: 8px;
+  --crm-control-height: 40px;
+}
+
+.crm-workspace :where(.crm-main) .MuiCard-root {
+  border-radius: var(--crm-card-radius);
+}
+
+.crm-workspace :where(.crm-main) :is(.MuiButton-contained, .MuiButton-outlined):not(.crm-floor-plan-canvas *) {
+  min-height: var(--crm-control-height);
+  border-radius: var(--crm-control-radius);
+  font-size: 0.875rem;
+}
+
+.crm-workspace :where(.crm-main) .MuiButton-outlinedPrimary:not(.crm-floor-plan-canvas *) {
+  border-color: #ced9e5;
+}
+
+.crm-workspace :where(.crm-main) .MuiOutlinedInput-root {
+  min-height: var(--crm-control-height);
+  border-radius: var(--crm-control-radius);
+  background: #fff;
+}
+
+.crm-workspace :where(.crm-main) .MuiTableCell-head {
+  background: #ebf0f8;
+  font-weight: 800;
+}
