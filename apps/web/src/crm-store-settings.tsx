@@ -1,11 +1,12 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, Divider, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import type { StoreAccess } from './auth-client';
 import { FreeFloorPlanDraft, type DraftTable } from './free-floor-plan-draft';
 import { settingsRequest, uploadMenuImage } from './store-settings-client';
 import type { FloorPlan, HoursException, StoreHours, StoreMenu, StoreSettings, StoreTable, WeeklyPeriod } from './store-settings-client';
 
-type Step = '1A' | '1B' | '1C' | '1D';
+type Step = '1A' | '1B' | '1C' | '1D' | '1E';
+type PolicyDraft = { reservation_enabled: '' | 'enabled' | 'disabled'; waitlist_enabled: '' | 'enabled' | 'disabled'; slot_minutes: string; occupancy_minutes: string; no_show_grace_minutes: string; waitlist_call_grace_minutes: string; effective_from: string };
 type Day = { mode: 'unset' | 'open' | 'closed'; open: string; close: string; breakStart: string; breakEnd: string; overnight: boolean };
 type MenuRow = StoreMenu & { localId: string };
 type ExceptionRow = { localId: string; saved: boolean; date: string; is_closed: boolean; starts_at: string; ends_at: string; note: string };
@@ -15,7 +16,15 @@ const stepInfo: { id: Step; title: string; summary: string }[] = [
   { id: '1B', title: '테이블·배치도', summary: '자유 배치 · 발행' },
   { id: '1C', title: '메뉴·가격', summary: '이미지 · 판매 상태' },
   { id: '1D', title: '영업시간·예외', summary: '주간 영업 · 날짜 예외' },
+  { id: '1E', title: '예약·웨이팅 정책', summary: '사용 여부 · 간격 · 유예시간' },
 ];
+const blankPolicy = (): PolicyDraft => ({ reservation_enabled: '', waitlist_enabled: '', slot_minutes: '', occupancy_minutes: '', no_show_grace_minutes: '', waitlist_call_grace_minutes: '', effective_from: '' });
+const policyMinuteOptions = {
+  reservationInterval: [15, 30, 60],
+  occupancyDuration: [60, 90, 120, 150, 180],
+  reservationGrace: [5, 10, 15, 20, 30],
+  waitlistCallGrace: [3, 5, 10, 15],
+};
 const weekdays = ['월요일', '화요일', '수요일', '목요일', '금요일', '토요일', '일요일'];
 const blankDay = (mode: Day['mode'] = 'unset'): Day => ({ mode, open: '', close: '', breakStart: '', breakEnd: '', overnight: false });
 const shortTime = (value: string | null) => value?.slice(0, 5) ?? '';
@@ -57,7 +66,10 @@ function buildWeekly(week: Day[]): WeeklyPeriod[] {
 }
 
 export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange }: { store: StoreAccess | null; previewOnly?: boolean; onStoreNameChange?: (name: string) => void }) {
-  const [active, setActive] = React.useState<Step>(() => previewOnly && new URLSearchParams(window.location.search).get('step') === '1B' ? '1B' : '1A');
+  const [active, setActive] = React.useState<Step>(() => {
+    const requested = new URLSearchParams(window.location.search).get('step');
+    return previewOnly && (requested === '1B' || requested === '1E') ? requested : '1A';
+  });
   const [loading, setLoading] = React.useState(!previewOnly);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -74,6 +86,9 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
   const [week, setWeek] = React.useState<Day[]>(() => Array.from({ length: 7 }, () => blankDay()));
   const [weekUnsupported, setWeekUnsupported] = React.useState(false);
   const [exceptions, setExceptions] = React.useState<ExceptionRow[]>([]);
+  const [policy, setPolicy] = React.useState<PolicyDraft>(blankPolicy);
+  const [policyReviewOpen, setPolicyReviewOpen] = React.useState(false);
+  const [policyConfirmed, setPolicyConfirmed] = React.useState(false);
   const nextTableId = React.useRef(1);
   const base = store ? `/stores/${encodeURIComponent(store.store_id)}` : '';
 
@@ -311,5 +326,154 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
         </Stack></Paper>)}
       </Stack></CardContent></Card>
     </Stack>}
+
+    {active === '1E' && <Stack spacing={2.5}>
+      <Paper elevation={0} sx={{ p: { xs: 2, sm: 2.5 }, borderRadius: 3, border: '1px solid #dcebe3', background: 'linear-gradient(120deg, #edf7f1 0%, #f8fbf9 72%)' }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }} justifyContent="space-between" spacing={1.5}>
+          <Stack direction="row" spacing={1.5} alignItems="center">
+            <Box sx={{ width: 48, height: 48, borderRadius: 2.5, bgcolor: '#275f4f', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 900, fontSize: 18, flexShrink: 0 }}>1E</Box>
+            <Box><Typography variant="h5" fontWeight={900} letterSpacing="-.04em">예약·웨이팅 정책</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: .4 }}>매장 운영 방식에 맞게 예약 간격과 입장 기준을 설정해요.</Typography></Box>
+          </Stack>
+          <Chip label="정책 API 연결 대기" size="small" sx={{ bgcolor: '#fff', color: '#55645d', fontWeight: 700, alignSelf: { xs: 'flex-start', sm: 'center' } }} />
+        </Stack>
+      </Paper>
+      <Alert severity="info" sx={{ borderRadius: 2 }}>현재 입력값은 미리보기용 임시 상태입니다. 정책 API 연결 전에는 서버 저장이나 고객 예약·웨이팅에 반영되지 않습니다.</Alert>
+
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2 }}>
+        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+          <Stack direction="row" spacing={1.25} alignItems="center"><Box sx={{ width: 36, height: 36, borderRadius: 2, bgcolor: '#e9f4ee', color: '#275f4f', display: 'grid', placeItems: 'center', fontWeight: 900 }}>01</Box><Box><Typography variant="h6" fontWeight={900}>예약 운영</Typography><Typography variant="caption" color="text.secondary">예약 접수와 좌석 운영 기준</Typography></Box></Stack>
+          <TextField select label="예약" value={policy.reservation_enabled} onChange={(event) => setPolicy((value) => ({ ...value, reservation_enabled: event.target.value as PolicyDraft['reservation_enabled'] }))} size="small" fullWidth>
+            <MenuItem value="">선택해 주세요</MenuItem><MenuItem value="enabled">사용</MenuItem><MenuItem value="disabled">사용 안 함</MenuItem>
+          </TextField>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+            <TextField select label="예약 간격" value={policy.slot_minutes} onChange={(event) => setPolicy((value) => ({ ...value, slot_minutes: event.target.value }))} size="small" fullWidth helperText="고객이 선택할 시작 시간 간격">
+              <MenuItem value="">간격 선택</MenuItem>{policyMinuteOptions.reservationInterval.map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
+            </TextField>
+            <TextField select label="예상 체류시간" value={policy.occupancy_minutes} onChange={(event) => setPolicy((value) => ({ ...value, occupancy_minutes: event.target.value }))} size="small" fullWidth helperText="좌석 점유 계산 기준">
+              <MenuItem value="">체류시간 선택</MenuItem>{policyMinuteOptions.occupancyDuration.map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
+            </TextField>
+          </Box>
+          <TextField select label="예약 입장 유예시간" value={policy.no_show_grace_minutes} onChange={(event) => setPolicy((value) => ({ ...value, no_show_grace_minutes: event.target.value }))} size="small" fullWidth helperText="유예 만료와 노쇼 확정은 별도 처리됩니다.">
+            <MenuItem value="">유예시간 선택</MenuItem>{policyMinuteOptions.reservationGrace.map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
+          </TextField>
+        </Stack></CardContent></Card>
+
+        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+          <Stack direction="row" spacing={1.25} alignItems="center"><Box sx={{ width: 36, height: 36, borderRadius: 2, bgcolor: '#edf1fb', color: '#465d94', display: 'grid', placeItems: 'center', fontWeight: 900 }}>02</Box><Box><Typography variant="h6" fontWeight={900}>웨이팅 운영</Typography><Typography variant="caption" color="text.secondary">현장 대기와 호출 후 응답 기준</Typography></Box></Stack>
+          <TextField select label="웨이팅" value={policy.waitlist_enabled} onChange={(event) => setPolicy((value) => ({ ...value, waitlist_enabled: event.target.value as PolicyDraft['waitlist_enabled'] }))} size="small" fullWidth>
+            <MenuItem value="">선택해 주세요</MenuItem><MenuItem value="enabled">사용</MenuItem><MenuItem value="disabled">사용 안 함</MenuItem>
+          </TextField>
+          <TextField select label="호출 후 입장 유예시간" value={policy.waitlist_call_grace_minutes} onChange={(event) => setPolicy((value) => ({ ...value, waitlist_call_grace_minutes: event.target.value }))} size="small" fullWidth helperText="호출 후 고객 응답을 기다리는 시간">
+            <MenuItem value="">유예시간 선택</MenuItem>{policyMinuteOptions.waitlistCallGrace.map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
+          </TextField>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8f9fc', borderColor: '#e8ebf4' }}>
+            <Typography variant="body2" fontWeight={800} sx={{ mb: .5 }}>호출 만료 안내</Typography><Typography variant="caption" color="text.secondary">호출 유예가 지나도 자동으로 노쇼 처리하지 않으며, 직원이 상태를 확인합니다.</Typography>
+          </Paper>
+        </Stack></CardContent></Card>
+      </Box>
+
+      <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+        <Box><Typography variant="h6" fontWeight={900}>새 정책 적용</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: .4 }}>적용 시각부터 신규 접수에 사용됩니다. 기존 예약은 예약 당시 정책을 유지합니다.</Typography></Box>
+        <PolicyEffectiveDatePicker value={policy.effective_from} timezone={timezone} onChange={(effective_from) => setPolicy((value) => ({ ...value, effective_from }))} />
+        <Alert severity="warning" sx={{ borderRadius: 2 }}>영업 종료만으로 예약을 노쇼 확정하거나 방문 처리하지 않습니다.</Alert>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={1.5}>
+          <Stack spacing={.5}><Chip label="현재 정책 · API 연결 후 표시" size="small" variant="outlined" sx={{ alignSelf: 'flex-start', fontWeight: 700 }} /><Typography variant="caption" color="text.secondary">정책 버전과 실제 적용 시각은 서버 조회값으로 표시할 예정입니다.</Typography></Stack>
+          <Button variant="contained" disabled={!policyComplete(policy)} onClick={() => { setPolicyConfirmed(false); setPolicyReviewOpen(true); }} sx={{ minHeight: 44, px: 2.5, borderRadius: 2, fontWeight: 800, boxShadow: '0 4px 10px #275f4f2b' }}>발행 내용 검토</Button>
+        </Stack>
+      </Stack></CardContent></Card>
+
+      <Dialog open={policyReviewOpen} onClose={() => setPolicyReviewOpen(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
+        <DialogTitle sx={{ bgcolor: '#f1f7f3', fontWeight: 900 }}>새 정책 버전 발행 전 확인</DialogTitle>
+        <DialogContent><Stack spacing={1.25} sx={{ pt: 2 }}>
+          <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#fbfcfb' }}><Typography variant="body2" fontWeight={700}>예약 {policy.reservation_enabled === 'enabled' ? '사용' : '사용 안 함'} · 간격 {policy.slot_minutes}분 · 체류 {policy.occupancy_minutes}분 · 입장 유예 {policy.no_show_grace_minutes}분</Typography><Typography variant="body2" fontWeight={700} sx={{ mt: 1 }}>웨이팅 {policy.waitlist_enabled === 'enabled' ? '사용' : '사용 안 함'} · 호출 유예 {policy.waitlist_call_grace_minutes}분</Typography><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>적용 시각 · {policy.effective_from.replace('T', ' ')}</Typography></Paper>
+          <Alert severity="info" sx={{ borderRadius: 2 }}>발행 API가 연결되면 서버가 새 버전을 저장합니다. 현재는 실제로 발행되지 않습니다.</Alert>
+          <Button variant={policyConfirmed ? 'contained' : 'outlined'} onClick={() => setPolicyConfirmed((value) => !value)} sx={{ justifyContent: 'flex-start', borderRadius: 2 }}>{policyConfirmed ? '✓ 기존 예약 정책 보존을 확인했습니다' : '기존 예약은 기존 정책으로 유지됨을 확인'}</Button>
+        </Stack></DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={() => setPolicyReviewOpen(false)}>닫기</Button><Button variant="contained" disabled aria-label="정책 버전 발행 API 미연결">정책 발행 · API 연결 대기</Button></DialogActions>
+      </Dialog>
+    </Stack>}
   </Stack>;
+}
+
+function policyComplete(policy: PolicyDraft) {
+  const positive = (value: string) => /^\d+$/.test(value) && Number(value) > 0;
+  const nonNegative = (value: string) => /^\d+$/.test(value);
+  return policy.reservation_enabled !== '' && policy.waitlist_enabled !== ''
+    && positive(policy.slot_minutes) && positive(policy.occupancy_minutes)
+    && nonNegative(policy.no_show_grace_minutes) && nonNegative(policy.waitlist_call_grace_minutes)
+    && Boolean(policy.effective_from);
+}
+
+function localDateKey(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function PolicyEffectiveDatePicker({ value, timezone, onChange }: { value: string; timezone: string; onChange: (value: string) => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [viewDate, setViewDate] = React.useState(() => new Date());
+  const [draftDate, setDraftDate] = React.useState('');
+  const [period, setPeriod] = React.useState<'오전' | '오후'>('오전');
+  const [draftHour, setDraftHour] = React.useState('');
+  const today = localDateKey(new Date());
+  const firstDay = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1);
+  const offset = (firstDay.getDay() + 6) % 7;
+  const days = Array.from({ length: 42 }, (_, index) => new Date(viewDate.getFullYear(), viewDate.getMonth(), index - offset + 1));
+  const hour24 = draftHour ? (Number(draftHour) % 12) + (period === '오후' ? 12 : 0) : null;
+  const selectedTime = hour24 === null ? '' : `${String(hour24).padStart(2, '0')}:00`;
+  const selectedMoment = draftDate && selectedTime ? new Date(`${draftDate}T${selectedTime}`) : null;
+  const canApply = Boolean(selectedMoment && selectedMoment.getTime() > Date.now());
+  const openPicker = () => {
+    const nextDate = value.slice(0, 10) || today;
+    const [year, month, day] = nextDate.split('-').map(Number);
+    setViewDate(new Date(year, month - 1, 1));
+    const currentHour = Number(value.slice(11, 13));
+    setDraftDate(value.slice(0, 10));
+    setPeriod(currentHour >= 12 ? '오후' : '오전');
+    setDraftHour(value ? String(currentHour % 12 || 12) : '');
+    setOpen(true);
+  };
+  const formattedValue = value
+    ? new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })
+    : '적용할 날짜와 시간을 선택해 주세요';
+  return <>
+    <Button variant="outlined" onClick={openPicker} sx={{ width: '100%', minHeight: 76, justifyContent: 'flex-start', textAlign: 'left', px: 2, py: 1.25, borderRadius: 2.5, borderColor: '#d5e2da', bgcolor: '#fbfdfb', color: 'text.primary', '&:hover': { borderColor: '#275f4f', bgcolor: '#f5faf6' } }}>
+      <Box sx={{ width: 42, height: 42, mr: 1.5, borderRadius: 2, bgcolor: '#e9f4ee', color: '#275f4f', display: 'grid', placeItems: 'center', flexShrink: 0 }}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17"/></svg></Box>
+      <Box sx={{ flex: 1, minWidth: 0 }}><Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>새 정책 적용 시각 · {timezone}</Typography><Typography fontWeight={800} sx={{ mt: .25, overflow: 'hidden', textOverflow: 'ellipsis' }}>{formattedValue}</Typography></Box>
+      <Typography aria-hidden="true" sx={{ ml: 1, color: '#60746a', fontSize: 20 }}>›</Typography>
+    </Button>
+    <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
+      <DialogTitle sx={{ bgcolor: '#275f4f', color: '#fff', py: 2 }}><Typography fontWeight={900}>적용 날짜와 시각</Typography><Typography variant="caption" sx={{ color: '#d9ebe1' }}>매장 시간대 · {timezone}</Typography></DialogTitle>
+      <DialogContent sx={{ pt: 2.5 }}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+          <Button aria-label="이전 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() - 1, 1))} sx={{ minWidth: 40, fontSize: 20 }}>‹</Button>
+          <Typography fontWeight={900}>{viewDate.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long' })}</Typography>
+          <Button aria-label="다음 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() + 1, 1))} sx={{ minWidth: 40, fontSize: 20 }}>›</Button>
+        </Stack>
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', mb: .75 }}>{['월', '화', '수', '목', '금', '토', '일'].map((day) => <Typography key={day} variant="caption" align="center" color="text.secondary" fontWeight={800} sx={{ py: .75 }}>{day}</Typography>)}</Box>
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: .5 }}>{days.map((date) => {
+          const key = localDateKey(date); const inMonth = date.getMonth() === viewDate.getMonth(); const selected = key === draftDate;
+          return <Button key={key} disabled={key < today || !inMonth} aria-label={key} aria-pressed={selected} onClick={() => setDraftDate(key)} sx={{ minWidth: 0, aspectRatio: '1 / 1', p: 0, borderRadius: 2, color: selected ? '#fff' : key === today ? '#275f4f' : 'text.primary', fontWeight: selected || key === today ? 900 : 500, bgcolor: selected ? '#275f4f' : 'transparent', '&:hover': { bgcolor: selected ? '#1e4c3e' : '#edf5ef' }, '&.Mui-disabled': { color: 'text.disabled' } }}>{date.getDate()}</Button>;
+        })}</Box>
+        <Stack spacing={1.25} sx={{ mt: 2 }}>
+          <Box>
+            <Typography variant="body2" fontWeight={800} sx={{ mb: .75 }}>적용 시간 · 1시간 단위</Typography>
+            <Stack direction="row" spacing={1} sx={{ mb: 1.25 }}>
+              {(['오전', '오후'] as const).map((item) => <Button key={item} fullWidth variant={period === item ? 'contained' : 'outlined'} onClick={() => setPeriod(item)} sx={{ minHeight: 40, borderRadius: 2, fontWeight: 800 }}>{item}</Button>)}
+            </Stack>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: .75 }}>
+              {Array.from({ length: 12 }, (_, index) => index + 1).map((hour) => {
+                const as24Hour = (hour % 12) + (period === '오후' ? 12 : 0);
+                const hourMoment = draftDate ? new Date(`${draftDate}T${String(as24Hour).padStart(2, '0')}:00`) : null;
+                const disabled = Boolean(draftDate === today && hourMoment && hourMoment.getTime() <= Date.now());
+                return <Button key={hour} variant={draftHour === String(hour) ? 'contained' : 'outlined'} disabled={disabled} aria-pressed={draftHour === String(hour)} onClick={() => setDraftHour(String(hour))} sx={{ minWidth: 0, minHeight: 40, borderRadius: 2, fontWeight: 700 }}>{period} {hour}시</Button>;
+              })}
+            </Box>
+          </Box>
+          {draftDate && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: '#f7faf8', borderColor: '#e3ece6' }}><Typography variant="caption" color="text.secondary">선택한 적용 시각</Typography><Typography fontWeight={800}>{draftDate}{draftHour ? ` · ${period} ${draftHour}시` : ''}</Typography></Paper>}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={() => setOpen(false)}>취소</Button><Button variant="contained" disabled={!canApply} onClick={() => { onChange(`${draftDate}T${selectedTime}`); setOpen(false); }} sx={{ borderRadius: 2, px: 2 }}>적용 시각 선택</Button></DialogActions>
+    </Dialog>
+  </>;
 }

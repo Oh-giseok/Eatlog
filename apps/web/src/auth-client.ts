@@ -10,24 +10,32 @@ export class AuthApiError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  let response: Response;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 12_000);
   try {
-    response = await fetch(`/api${path}`, {
+    const response = await fetch(`/api${path}`, {
       ...init,
+      signal: init.signal ?? controller.signal,
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', ...init.headers },
     });
-  } catch {
-    throw new AuthApiError(0, 'NETWORK_ERROR', '인증 서버에 연결할 수 없습니다. API 실행 상태를 확인해 주세요.');
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      const error = body?.error || {};
+      const code = error.code || `HTTP_${response.status}`;
+      throw new AuthApiError(response.status, code, authErrorMessage(code));
+    }
+    if (response.status === 204) return undefined as T;
+    return await response.json() as T;
+  } catch (cause) {
+    if (cause instanceof AuthApiError) throw cause;
+    if (controller.signal.aborted) {
+      throw new AuthApiError(0, 'REQUEST_TIMEOUT', '인증 서버 응답이 12초 넘게 없습니다. API 실행 상태와 웹 프록시 포트를 확인해 주세요.');
+    }
+    throw new AuthApiError(0, 'NETWORK_ERROR', '인증 서버에 연결할 수 없습니다. API 실행 상태와 웹 프록시 포트를 확인해 주세요.');
+  } finally {
+    window.clearTimeout(timeout);
   }
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const error = body?.error || {};
-    const code = error.code || `HTTP_${response.status}`;
-    throw new AuthApiError(response.status, code, authErrorMessage(code));
-  }
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
 }
 
 export function authErrorMessage(code: string): string {
