@@ -21,7 +21,6 @@ import { CustomerBrand } from './customer-brand';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
-const pageForNavigation: Record<string, CustomerPage> = { '홈': 'home', '검색': 'search', '예약·웨이팅': 'booking-list', '이용기록': 'history', '이벤트·쿠폰': 'coupons' };
 
 type IconName = 'my' | 'search' | 'pin' | 'spark' | 'calendar' | 'bell' | 'user' | 'arrow' | 'home' | 'clock' | 'plate' | 'ticket' | 'gift' | 'menu' | 'history';
 
@@ -49,16 +48,9 @@ function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { na
     </svg>
   );
 }
-const navigationItems = ['홈', '검색', '예약·웨이팅', '이용기록', '이벤트·쿠폰'];
 
 function HomePage({ onPageChange, onNotice, onSearch, user, onEnterStore }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; onSearch: (query: string) => void; user: CurrentUser | null; onEnterStore: () => Promise<void> }) {
   const [query, setQuery] = React.useState('');
-  const [activeNavigation, setActiveNavigation] = React.useState('홈');
-
-  const selectNavigation = (item: string) => {
-    setActiveNavigation(item);
-    onPageChange(pageForNavigation[item] || 'home');
-  };
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>
@@ -71,42 +63,15 @@ function HomePage({ onPageChange, onNotice, onSearch, user, onEnterStore }: { on
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, height: 56 }}>
           <CustomerBrand />
           <Stack direction="row" alignItems="center" spacing={0.5}>
-            <IconButton aria-label="검색" size="small" onClick={() => selectNavigation('검색')}><Icon name="search" /></IconButton>
+            <IconButton aria-label="검색" size="small" onClick={() => onPageChange('search')}><Icon name="search" /></IconButton>
             <Button size="small" onClick={() => onPageChange(user ? 'account' : 'login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>{user ? `${user.account.display_name}님` : '로그인'}</Button>
             {user && <Button size="small" onClick={() => void onEnterStore()} sx={{ color: 'text.primary', fontWeight: 700 }}>매장 전환</Button>}
             <IconButton aria-label="알림" size="small"><Icon name="bell" /></IconButton>
           </Stack>
         </Stack>
-        <Box component="nav" aria-label="고객 주요 메뉴" sx={{ height: 44, overflowX: 'auto', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
-          <Stack direction="row" justifyContent="space-around" sx={{ minWidth: '100%', height: '100%', px: 0.5 }}>
-            {navigationItems.map((item) => (
-              <Button
-                key={item} disableRipple
-                onClick={() => selectNavigation(item)}
-                aria-current={activeNavigation === item ? 'page' : undefined}
-                sx={{
-                  minWidth: 'auto',
-                  px: 1.1,
-                  flexShrink: 0,
-                  borderRadius: 0,
-                  color: activeNavigation === item ? 'text.primary' : 'text.secondary',
-                  fontSize: 14,
-                  fontWeight: activeNavigation === item ? 800 : 600,
-                  borderBottom: activeNavigation === item ? '2px solid #275f4f' : '2px solid transparent',
-                  '&:hover': { bgcolor: 'transparent' },
-                  '&:active': { bgcolor: 'transparent' },
-                  '&:focus': { bgcolor: 'transparent' },
-                  '&.Mui-focusVisible': { bgcolor: 'transparent', outline: '2px solid #275f4f', outlineOffset: '-2px' },
-                }}
-              >
-                {item}
-              </Button>
-            ))}
-          </Stack>
-        </Box>
       </Paper>
 
-      <Box sx={{ pl: 2, pr: 0, pt: '112px', pb: 12 }}>
+      <Box sx={{ pl: 2, pr: 0, pt: '68px', pb: 12 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pr: 2 }}>
           <Button size="small" startIcon={<Icon name="pin" size={17} />} onClick={() => onNotice('지역 선택 화면은 다음 단계에서 연결됩니다.')} sx={{ borderRadius: 20, px: 1.25, color: 'text.primary', border: '1px solid #e3e6e3' }}>
             전국

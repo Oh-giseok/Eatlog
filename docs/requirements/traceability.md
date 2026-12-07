@@ -78,7 +78,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | C06 | 예약 내역 관리 | 고객 화면·마이페이지 | booking | reservations, reservation_events, notifications | 부분 구현: 고객 예약 조회·변경·취소. 알림·지각 재응대 미구현 |
 | C07 | 웨이팅 이용 | 고객 화면·마이페이지 | booking, store_waitlist_calls | waitlist_entries, waitlist_events, visits, notifications, notification_deliveries, seat_allocations | 부분 구현: 고객 신청·조회·취소·명시적 재웨이팅과 매장 호출·만료·재호출·실제 입장 API. 알림·화면 연동 미구현. [호출·입장 API](../architecture/store-waitlist-call-api.md), [재웨이팅 계약](../architecture/rewait-walkin-pos-api.md) |
 | C08 | 방문·이용 음식 이력 확인 | 고객 화면·마이페이지 CM15 | customer_crm, store_reservation_writes | visits, visit_customers, store_customers, item_customer_attributions, payment_customer_attributions | 부분 구현: 예약 입장→확인 앱 계정→`GET /customer/me/visits`→본인 이용기록 화면. 개인 메뉴와 결제는 명시 귀속만 표시하고 빈 결과·조회 오류를 구분한다. 환불 미구현, [V21·V39](verification-scenarios.md) API/DB 일부 검증·웹 빌드 확인 |
-| C09 | 이벤트·쿠폰 이용 | 고객 화면·마이페이지 | customer_crm | promotions, coupon_templates, issued_coupons, coupon_redemptions | 미구현 |
+| C09 | 이벤트·쿠폰 이용 | 고객 하단 메뉴 마이 → 마이페이지 → 이벤트·쿠폰 | customer_crm | promotions, coupon_templates, issued_coupons, coupon_redemptions | 진입 화면만 제공. 조회·사용 API는 미구현. 하단 마이에서 이벤트·쿠폰 화면에 진입하고 다시 하단 메뉴로 이동하는지 확인 |
 | C10 | 매장 멤버십 가입·연결 | 고객 화면·마이페이지 | customer_crm | store_customers, store_memberships, membership_events, membership_policies, identity_verifications, customer_account_links | 미구현 |
 | C11 | 관심사·홍보 수신 설정 | 고객 화면·마이페이지 | customer_crm | food_preferences, visit_time_preferences, customer_consents, notification_settings | 미구현 |
 | C12 | 불편 접수·처리 결과 확인 | 고객 화면·마이페이지 | support | complaints, complaint_messages, complaint_events, complaint_actions, complaint_attachments | 미구현 |

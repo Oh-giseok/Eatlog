@@ -110,7 +110,6 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
       <CustomerBrand />
       <Button onClick={() => go('home')}>홈</Button>
     </Stack>
-    <Stack direction="row" spacing={1} sx={{ mb: 3 }}><Button onClick={() => go('search')}>매장 찾기</Button><Button onClick={() => go('booking-list')}>내 예약</Button></Stack>
     {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
     {page === 'booking-list' ? <>
       <Typography variant="h6" fontWeight={800} gutterBottom>내 예약</Typography>
