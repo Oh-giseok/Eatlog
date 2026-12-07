@@ -75,6 +75,51 @@ class SeatLifecycleFlowTests(unittest.TestCase):
             "SELECT count(*) AS n FROM sales_orders WHERE visit_id=%s", (visit_id,),
         ).fetchone()["n"], 2)
 
+    def test_last_payment_completes_visit_and_releases_table_once(self):
+        visit = self.client.post(
+            f"/stores/{self.store}/visits/walk-in",
+            json={"source_key": "auto-close-visit", "table_id": str(self.table), "party_size": 2},
+        )
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        menu = self.add_menu("결제 테스트", "10000.00")
+        orders = []
+        for number in (1, 2):
+            result = self.client.post(f"/stores/{self.store}/visits/{visit_id}/orders", json={
+                "source_key": f"auto-close-order-{number}",
+                "items": [{"menu_item_id": str(menu), "quantity": 1}],
+            })
+            self.assertEqual(result.status_code, 201, result.text)
+            orders.append(result.json()["order_id"])
+        def pay(order_id, number):
+            return self.client.post(
+                f"/stores/{self.store}/visits/{visit_id}/orders/{order_id}/payments",
+                json={"source_key": f"auto-close-payment-{number}", "amount": "10000.00",
+                      "method_code": "card"},
+            )
+        first = pay(orders[0], 1)
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertFalse(first.json()["visit_completed"])
+        occupied = next(row for row in self.client.get(f"/stores/{self.store}/visits/tables").json()
+                        if row["table_id"] == str(self.table))
+        self.assertTrue(occupied["is_occupied"])
+        second = pay(orders[1], 2)
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertTrue(second.json()["visit_completed"])
+        released = next(row for row in self.client.get(f"/stores/{self.store}/visits/tables").json()
+                        if row["table_id"] == str(self.table))
+        self.assertFalse(released["is_occupied"])
+        self.assertEqual(self.conn.execute("SELECT status FROM visits WHERE id=%s", (visit_id,)).fetchone()["status"], "completed")
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM visit_events WHERE visit_id=%s AND event_type='visit_auto_departed_after_payment'", (visit_id,)).fetchone()["n"], 1)
+        replay = pay(orders[1], 2)
+        self.assertEqual(replay.json()["payment_id"], second.json()["payment_id"])
+        self.assertTrue(replay.json()["visit_completed"])
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM payments WHERE store_id=%s AND source_key='auto-close-payment-2'", (self.store,)).fetchone()["n"], 1)
+        denied = self.client.post(f"/stores/{self.store}/visits/{visit_id}/orders", json={
+            "source_key": "after-auto-close", "items": [{"menu_item_id": str(menu), "quantity": 1}],
+        })
+        self.assertEqual(denied.status_code, 409, denied.text)
+
     def test_split_payments_separate_visit_total_from_confirmed_people(self):
         primary_customer = uuid4()
         self.conn.execute(

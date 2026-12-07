@@ -62,7 +62,11 @@ def operating_windows(conn: Connection, store_id: UUID, at: datetime):
         opens = ([bounds(day, row, row["ends_at"] < row["starts_at"]) for row in overrides]
                  if overrides else [bounds(day, row, row["crosses_midnight"])
                                     for row in periods if row["period_kind"] == "open"])
-        breaks = [bounds(day, row, row["crosses_midnight"]) for row in periods if row["period_kind"] == "break"]
+        # A dated special opening replaces that service day's regular timetable,
+        # including its regular breaks. Closure replaces the day altogether.
+        breaks = ([] if overrides else
+                  [bounds(day, row, row["crosses_midnight"]) for row in periods
+                   if row["period_kind"] == "break"])
         windows.extend((day, start, end, breaks) for start, end in opens)
     return windows
 

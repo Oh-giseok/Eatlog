@@ -1,11 +1,12 @@
 import React from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Divider, IconButton,
+  Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, Divider, IconButton,
   InputAdornment, Paper, Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
+import { CrmStoreSettings } from './crm-store-settings';
 import { CustomerBookingFlow } from './customer-booking-flow';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
@@ -98,9 +99,14 @@ function FormNotice({ text, onChange }: { text: string; onChange: (x: string) =>
 
 export function CustomerWorkPage({ page, onNavigate, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
-const crmNav = ['대시보드', '예약·좌석', '웨이팅', '방문·주문', '고객 CRM', '이벤트·쿠폰', '불편 접수', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
+const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
 export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: () => void }) {
   const [active, setActive] = React.useState(crmNav[0]);
+  const [storeName, setStoreName] = React.useState(store.name);
+  React.useEffect(() => setStoreName(store.name), [store.store_id, store.name]);
+  const currentStore = React.useMemo(() => ({ ...store, name: storeName }), [store, storeName]);
+  const [posOpen, setPosOpen] = React.useState(false);
+  const [posFocusVisitId, setPosFocusVisitId] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState(0);
   const [toast, setToast] = React.useState('');
   const [chatOpen, setChatOpen] = React.useState(false);
@@ -113,20 +119,20 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
       <Paper square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, borderRight: '1px solid #e8eeea', display: { xs: 'none', md: 'block' } }}>
         <Typography fontSize={22} fontWeight={900} color={green} sx={{ mb: 3 }}>EatLog <Typography component="span" color="text.secondary" fontSize={13}>CRM</Typography></Typography>
         <Button fullWidth sx={{ justifyContent: 'flex-start', mb: 2 }} onClick={onExit}>← 고객 화면</Button>
-        <Stack spacing={0.5}>{crmNav.map((label) => <Button key={label} onClick={() => setActive(label)} variant={active === label ? 'contained' : 'text'} sx={{ justifyContent: 'flex-start' }}>{label === '방문·주문' ? '가상 POS · 방문/주문' : label}</Button>)}</Stack>
-        <Box sx={{ position: 'absolute', bottom: 18, left: 18 }}><Typography variant="caption" color="text.secondary">{store.name} · {store.role_code}</Typography></Box>
+        <Stack spacing={0.5}>{crmNav.map((label) => <Button key={label} onClick={() => setActive(label)} variant={active === label ? 'contained' : 'text'} sx={{ justifyContent: 'flex-start' }}>{label}</Button>)}</Stack>
+        <Box sx={{ position: 'absolute', bottom: 18, left: 18 }}><Typography variant="caption" color="text.secondary">{storeName} · {store.role_code}</Typography></Box>
       </Paper>
       <Box sx={{ ml: { xs: 0, md: '230px' }, width: '100%', p: { xs: 2, md: 4 }, maxWidth: 1440, mx: { xs: 0, md: 'auto' } }}>
         <Stack component="nav" aria-label="매장 CRM 메뉴" direction="row" spacing={1} sx={{ display: { xs: 'flex', md: 'none' }, overflowX: 'auto', pb: 1.5, mb: 1.5 }}>
-          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => setActive(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label === '방문·주문' ? '가상 POS' : label}</Button>)}
+          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => setActive(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</Button>)}
         </Stack>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
-          <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active === '방문·주문' ? '가상 POS · 방문/주문' : active}</Typography><Typography variant="body2" color="text.secondary">{store.name} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
+          <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active}</Typography><Typography variant="body2" color="text.secondary">{storeName} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
           <Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => setToast('최신 매장 정보를 불러왔습니다.')}>새로고침</Button><Button variant="contained" onClick={() => setToast('내보내기 파일을 준비했습니다.')}>내보내기</Button></Stack>
         </Stack>
         {isDashboard ? (
           <>
-            <Button variant="contained" onClick={() => setActive('방문·주문')} sx={{ mb: 2 }}>가상 POS 열기</Button>
+            <Button variant="contained" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ mb: 2 }}>가상 POS 열기</Button>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2.5 }}>{['오늘 예약', '현재 웨이팅', '오늘 방문', '오늘 매출'].map((label) => <Card key={label} sx={{ flex: 1 }}><CardContent><Typography color="text.secondary">{label}</Typography><Typography variant="h4" fontWeight={900} sx={{ my: 1 }}>—</Typography><Chip size="small" label="실제 데이터 연결 전" /></CardContent></Card>)}</Stack>
             <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
               <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800}>매출 · 방문 추이</Typography><Box sx={{ height: 220, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>분석 API 연결 후 표시됩니다.</Box></CardContent></Card>
@@ -135,9 +141,11 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
             <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>다음 고객관리 행동</Typography><Alert severity="info">고객 방문 기록이 쌓이면 이 영역에서 확인할 수 있습니다.</Alert></CardContent></Card>
           </>
         ) : active === '예약·좌석' || active === '웨이팅' ? (
-          <CrmBookingPages kind={active} store={store} onOpenPos={() => setActive('방문·주문')} />
-        ) : active === '방문·주문' || active === '고객 CRM' ? (
-          <CrmPosPages active={active} store={store} />
+          <CrmBookingPages kind={active} store={currentStore} onOpenPos={(visitId) => { setPosFocusVisitId(visitId); setPosOpen(true); }} />
+        ) : active === '고객 CRM' ? (
+          <CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} />
+        ) : active === '매장 설정' ? (
+          <CrmStoreSettings store={store} onStoreNameChange={setStoreName} />
         ) : (
           <>
             <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 2 }}>{['전체', '진행 중', '완료'].map((label) => <Tab key={label} label={label} />)}</Tabs>
@@ -152,11 +160,18 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
         )}
         {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', bottom: 20, right: 20, zIndex: 20 }}>{toast}</Alert>}
       </Box>
-      {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={8} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 92, width: { xs: 'calc(100vw - 24px)', sm: 380 }, height: 500, maxHeight: 'calc(100dvh - 120px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: 3 }}>
+      <Dialog open={posOpen} onClose={() => setPosOpen(false)} maxWidth="xl" fullWidth PaperProps={{ sx: { m: { xs: 0, sm: 2 }, width: { xs: '100vw', sm: 'calc(100vw - 32px)' }, height: { xs: '100dvh', sm: 'calc(100dvh - 32px)' }, maxHeight: 'none', borderRadius: { xs: 0, sm: 2 } } }}>
+        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, borderBottom: '1px solid', borderColor: 'divider' }}><Box><Typography variant="h6" fontWeight={900}>가상 POS</Typography><Typography variant="body2" color="text.secondary">{storeName} · 테이블, 메뉴, 방문과 결제</Typography></Box><IconButton aria-label="POS 닫기" onClick={() => setPosOpen(false)}>×</IconButton></DialogTitle>
+        <DialogContent dividers sx={{ p: { xs: 1.5, sm: 2 }, bgcolor: '#f7faf9' }}><CrmPosPages active="방문·주문" store={currentStore} focusVisitId={posFocusVisitId} /></DialogContent>
+      </Dialog>
+      {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={8} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 380 }, height: 500, maxHeight: 'calc(100dvh - 188px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: 3 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.5, bgcolor: green, color: '#fff' }}><Box><Typography fontWeight={800}>EatLog 매장 AI</Typography><Typography variant="caption" sx={{ opacity: .8 }}>운영 브리핑 · 고객관리 도우미</Typography></Box><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22 }}>×</IconButton></Stack>
         <Stack spacing={1.25} sx={{ flex: 1, overflowY: 'auto', p: 1.5, bgcolor: '#f7f9f8' }}>{chatMessages.length ? chatMessages.map((item, index) => <Box key={`${item.from}-${index}`} sx={{ alignSelf: item.from === 'user' ? 'flex-end' : 'flex-start', maxWidth: '88%', p: 1.25, borderRadius: 2, bgcolor: item.from === 'user' ? green : '#fff', color: item.from === 'user' ? '#fff' : 'text.primary' }}><Typography variant="body2">{item.text}</Typography></Box>) : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', textAlign: 'center', color: 'text.secondary' }}><Typography variant="body2">매장 AI API 연결 전입니다.<br />연결되면 운영 데이터 기반으로 답변합니다.</Typography></Box>}</Stack>
         <Box component="form" onSubmit={sendChat} sx={{ display: 'flex', gap: 1, p: 1.25, borderTop: '1px solid #e8eeea' }}><TextField fullWidth size="small" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="매장 AI API 연결 전" inputProps={{ 'aria-label': '챗봇 메시지 입력' }} disabled /><Button type="submit" variant="contained" disabled>전송</Button></Box>
       </Paper>}
+      <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: green, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
+        <Stack alignItems="center" spacing={0}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M6 7V4h12v3M6 11h12M7 16h3M14 16h3" /></svg><Typography component="span" fontSize={10} lineHeight={1} fontWeight={900}>POS</Typography></Stack>
+      </IconButton>
       <IconButton aria-label={chatOpen ? '챗봇 닫기' : '매장 AI 챗봇 열기'} onClick={() => setChatOpen((open) => !open)} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 24, width: 56, height: 56, borderRadius: '50%', bgcolor: green, color: '#fff', boxShadow: 4, '&:hover': { bgcolor: green } }}>
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.2A7.5 7.5 0 1 1 20 11.5Z" /><path d="M8 11h.01M12 11h.01M16 11h.01" /></svg>
       </IconButton>

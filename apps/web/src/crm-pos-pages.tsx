@@ -1,9 +1,10 @@
 import React from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider,
-  MenuItem, Paper, Stack, TextField, Typography,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Divider,
+  IconButton, MenuItem, Paper, Popover, Stack, TextField, Typography,
 } from '@mui/material';
 import type { StoreAccess } from './auth-client';
+import type { StoreHours } from './store-settings-client';
 
 type Visit = { id: string; store_id: string; party_size: number; entry_channel: string; status: string; arrived_at: string; completed_at?: string | null };
 type Customer = { id: string; display_name: string; visit_count: number | string; last_visited_at?: string | null; status: string };
@@ -13,7 +14,16 @@ type CrmVisit = { visit: Visit; customers: VisitCustomer[]; orders: { id: string
 type PosVisit = { visit: { visit_id: string; store_id: string; status: string; table_id: string; verified_store_customer_id?: string | null }; orders: PosOrder[] };
 type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: { id: string; amount: string; currency: string; method_code: string; status: string; paid_at: string }[] };
 type MenuLine = { menu_item_id: string; quantity: string };
-type PosTable = { table_id: string; label: string; min_capacity: number; max_capacity: number };
+type PosTable = {
+  table_id: string; label: string; min_capacity: number; max_capacity: number;
+  canvas_width: number; canvas_height: number;
+  x: number | string; y: number | string; width: number | string; height: number | string;
+  is_blocked: boolean; is_occupied: boolean; visit_id: string | null; current_party_size: number | null;
+};
+type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null };
+type PosHours = StoreHours & { timezone: string; local_date: string; current_status: 'open' | 'break' | 'closed' | 'unset' };
+const hourWeekdays = ['월', '화', '수', '목', '금', '토', '일'];
+const formatHours = (start: string, end: string, overnight = false) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
 
 class CrmApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -56,6 +66,8 @@ function describeError(status: number, code: string) {
     PAYMENT_SOURCE_KEY_CONFLICT: '결제 재시도 정보가 달라졌습니다. 최신 내역을 새로고침해 주세요.',
     ORDER_SOURCE_KEY_CONFLICT: '주문 재시도 정보가 달라졌습니다. 최신 내역을 새로고침해 주세요.',
     MENU_ITEM_UNAVAILABLE: '해당 매장의 판매 중인 메뉴 ID인지 확인해 주세요.',
+    STORE_NOT_OPEN_FOR_SEATING: '설정된 영업시간 밖입니다. 매장 설정의 영업시간을 확인해 주세요.',
+    TABLE_UNAVAILABLE: '선택한 테이블은 현재 이용할 수 없습니다. 테이블 상태를 다시 확인해 주세요.',
     ORDER_CURRENCY_MISMATCH: '통화가 다른 메뉴는 한 주문에 함께 담을 수 없습니다.',
     NOTE_BODY_REQUIRED: '메모 내용을 입력해 주세요.',
     STORE_CUSTOMER_NOT_FOUND: '이 매장의 고객을 찾을 수 없습니다.',
@@ -71,24 +83,29 @@ function errorText(error: unknown, permission: string) {
 
 const pathId = (value: string) => encodeURIComponent(value);
 const toLocalTime = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR') : '—';
+const visitStatusLabel = (status: string) => status === 'arrived' ? '이용 중' : status === 'completed' ? '이용 완료' : status;
 const currency = (amount: string | number, unit: string) => `${new Intl.NumberFormat('ko-KR').format(Number(amount) || 0)} ${unit}`;
 const makeKey = () => crypto.randomUUID();
 
-export function CrmPosPages({ active, store }: { active: string; store: StoreAccess }) {
-  const [demoMode, setDemoMode] = React.useState(false);
+export function CrmPosPages({ active, store, focusVisitId = null }: { active: string; store: StoreAccess; focusVisitId?: string | null }) {
+  const [showHelp, setShowHelp] = React.useState(false);
   const [visits, setVisits] = React.useState<Visit[]>([]);
-  const [selectedVisitId, setSelectedVisitId] = React.useState('');
+  const [selectedVisitId, setSelectedVisitId] = React.useState(focusVisitId || '');
   const [crmVisit, setCrmVisit] = React.useState<CrmVisit | null>(null);
   const [posVisit, setPosVisit] = React.useState<PosVisit | null>(null);
   const [customers, setCustomers] = React.useState<Customer[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = React.useState('');
   const [notes, setNotes] = React.useState<Note[]>([]);
   const [posTables, setPosTables] = React.useState<PosTable[]>([]);
+  const [posMenu, setPosMenu] = React.useState<PosMenu[]>([]);
+  const [posHours, setPosHours] = React.useState<PosHours | null>(null);
+  const [hoursAnchor, setHoursAnchor] = React.useState<HTMLElement | null>(null);
   const [walkInTable, setWalkInTable] = React.useState('');
   const [walkInParty, setWalkInParty] = React.useState(2);
+  const [walkInCustomerId, setWalkInCustomerId] = React.useState('');
   const walkInKey = React.useRef(makeKey());
   const [noteDraft, setNoteDraft] = React.useState('');
-  const [lines, setLines] = React.useState<MenuLine[]>([{ menu_item_id: '', quantity: '1' }]);
+  const [lines, setLines] = React.useState<MenuLine[]>([]);
   const [paymentAmounts, setPaymentAmounts] = React.useState<Record<string, string>>({});
   const [paymentMethods, setPaymentMethods] = React.useState<Record<string, string>>({});
   const [payerIds, setPayerIds] = React.useState<Record<string, string>>({});
@@ -101,14 +118,37 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
   const paymentKeys = React.useRef(new Map<string, string>());
   const cancelKeys = React.useRef(new Map<string, string>());
 
-  const loadVisits = React.useCallback(async () => {
-    setLoading(true); setError('');
+  const loadVisits = React.useCallback(async (quiet = false) => {
+    if (!quiet) { setLoading(true); setError(''); }
     try {
       const rows = await api<Visit[]>(`/stores/${pathId(store.store_id)}/crm/visits?limit=100`);
       setVisits(rows);
-      setSelectedVisitId((current) => current && rows.some((row) => row.id === current) ? current : rows[0]?.id || '');
+      setSelectedVisitId((current) => quiet && !current ? '' : current && (rows.some((row) => row.id === current) || current === focusVisitId) ? current : rows[0]?.id || '');
     } catch (cause) { setVisits([]); setError(errorText(cause, 'visits.read')); }
-    finally { setLoading(false); }
+    finally { if (!quiet) setLoading(false); }
+  }, [store.store_id, focusVisitId]);
+
+  const loadPosTables = React.useCallback(async () => {
+    try { setPosTables(await api<PosTable[]>(`/stores/${pathId(store.store_id)}/visits/tables`)); }
+    catch (cause) { setPosTables([]); setError(errorText(cause, 'seating.manage')); }
+  }, [store.store_id]);
+
+  const loadPosMenu = React.useCallback(async () => {
+    try {
+      const rows = await api<PosMenu[]>(`/stores/${pathId(store.store_id)}/pos/menu`);
+      setPosMenu(rows);
+      setLines((current) => current.filter((line) => rows.some((item) => item.menu_item_id === line.menu_item_id)));
+    } catch (cause) { setPosMenu([]); setError(errorText(cause, 'pos.manage')); }
+  }, [store.store_id]);
+
+  const loadPosHours = React.useCallback(async () => {
+    try { setPosHours(await api<PosHours>(`/stores/${pathId(store.store_id)}/pos/hours`)); }
+    catch (cause) { setPosHours(null); setError(errorText(cause, 'pos.manage')); }
+  }, [store.store_id]);
+
+  const loadPosCustomers = React.useCallback(async () => {
+    try { setCustomers(await api<Customer[]>(`/stores/${pathId(store.store_id)}/crm/customers?limit=100`)); }
+    catch { setCustomers([]); }
   }, [store.store_id]);
 
   const loadCustomers = React.useCallback(async () => {
@@ -127,21 +167,31 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
     setError(''); setNotice('');
     if (active === '방문·주문') {
       void loadVisits();
-      void api<PosTable[]>(`/stores/${pathId(store.store_id)}/visits/tables`).then(setPosTables).catch(() => setPosTables([]));
+      void loadPosTables();
+      void loadPosMenu();
+      void loadPosHours();
+      void loadPosCustomers();
     }
     if (active === '고객 CRM') void loadCustomers();
-  }, [active, loadVisits, loadCustomers]);
+  }, [active, loadVisits, loadCustomers, loadPosTables, loadPosMenu, loadPosHours, loadPosCustomers]);
+
+  React.useEffect(() => {
+    if (active !== '방문·주문') return;
+    const timer = window.setInterval(() => { void loadPosTables(); void loadPosMenu(); void loadPosHours(); void loadVisits(true); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [active, loadPosTables, loadPosMenu, loadPosHours, loadVisits]);
 
   const createWalkIn = async () => {
     if (!walkInTable || walkInParty < 1) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const visit = await api<{ visit_id: string }>(`/stores/${pathId(store.store_id)}/visits/walk-in`, {
-        method: 'POST', body: JSON.stringify({ source_key: walkInKey.current, table_id: walkInTable, party_size: walkInParty }),
+        method: 'POST', body: JSON.stringify({ source_key: walkInKey.current, table_id: walkInTable,
+          party_size: walkInParty, verified_store_customer_id: walkInCustomerId || null }),
       });
-      walkInKey.current = makeKey(); setWalkInTable('');
-      await loadVisits(); setSelectedVisitId(visit.visit_id);
-      setNotice('현장 방문을 등록했습니다. 같은 테이블의 예약은 차단됩니다.');
+      walkInKey.current = makeKey(); setWalkInTable(''); setWalkInCustomerId('');
+      await Promise.all([loadVisits(), loadPosTables()]); setSelectedVisitId(visit.visit_id);
+      setNotice('선택한 테이블에 인원을 기록했습니다. 주문을 입력할 수 있습니다.');
     } catch (cause) { setError(errorText(cause, 'seating.manage')); }
     finally { setBusy(false); }
   };
@@ -179,14 +229,14 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
   const createOrder = async () => {
     if (!selectedVisitId) return;
     const valid = lines.map((line) => ({ menu_item_id: line.menu_item_id.trim(), quantity: Number(line.quantity) })).filter((line) => line.menu_item_id && Number.isInteger(line.quantity) && line.quantity > 0);
-    if (!valid.length) { setError('판매 중인 메뉴의 ID와 수량을 입력해 주세요.'); return; }
+    if (!valid.length) { setError('판매 중인 메뉴와 수량을 선택해 주세요.'); return; }
     const fingerprint = JSON.stringify({ visit: selectedVisitId, items: valid });
     const source_key = orderKeys.current.get(fingerprint) || makeKey(); orderKeys.current.set(fingerprint, source_key);
     setBusy(true); setError(''); setNotice('');
     try {
       const result = await api<{ order_id: string; net_amount: string; currency: string }>(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders`, { method: 'POST', body: JSON.stringify({ source_key, items: valid }) });
       setNotice(`주문을 저장했습니다. 서버 계산 금액 ${currency(result.net_amount, result.currency)}`);
-      orderKeys.current.delete(fingerprint); setLines([{ menu_item_id: '', quantity: '1' }]); await refreshPos();
+      orderKeys.current.delete(fingerprint); setLines([]); await refreshPos();
     } catch (cause) { setError(errorText(cause, 'pos.manage')); }
     finally { setBusy(false); }
   };
@@ -210,9 +260,13 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
     const source_key = paymentKeys.current.get(fingerprint) || makeKey(); paymentKeys.current.set(fingerprint, source_key);
     setBusy(true); setError(''); setNotice('');
     try {
-      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/payments`, { method: 'POST', body: JSON.stringify({ source_key, amount, method_code, visit_customer_id }) });
-      paymentKeys.current.delete(fingerprint); setNotice('결제를 기록했습니다. 개인 귀속은 선택한 방문 고객에게, 미선택 결제는 미귀속으로 저장됩니다.');
-      setPaymentAmounts((current) => ({ ...current, [order.id]: '' })); await refreshPos();
+      const result = await api<{ visit_completed: boolean }>(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/payments`, { method: 'POST', body: JSON.stringify({ source_key, amount, method_code, visit_customer_id }) });
+      paymentKeys.current.delete(fingerprint);
+      setPaymentAmounts((current) => ({ ...current, [order.id]: '' }));
+      await Promise.all([refreshPos(), loadPosTables(), loadVisits(true)]);
+      setNotice(result.visit_completed
+        ? '방문의 모든 주문 결제가 완료되어 테이블 이용을 종료하고 좌석을 비웠습니다.'
+        : '결제를 기록했습니다. 방문에 남은 미결제 주문이 있으면 테이블 이용이 유지됩니다.');
     } catch (cause) { setError(errorText(cause, 'pos.manage')); }
     finally { setBusy(false); }
   };
@@ -248,51 +302,123 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
     finally { setBusy(false); }
   };
 
-  if (active === '방문·주문' && demoMode) return <PosDemoPreview storeName={store.name} onShowLive={() => setDemoMode(false)} />;
+  const selectedTable = posTables.find((table) => table.table_id === walkInTable);
+  const planWidth = posTables[0]?.canvas_width || 800;
+  const planHeight = posTables[0]?.canvas_height || 500;
+  const addMenuLine = (menuItemId: string) => setLines((current) => {
+    const existing = current.find((line) => line.menu_item_id === menuItemId);
+    return existing
+      ? current.map((line) => line.menu_item_id === menuItemId ? { ...line, quantity: String(Number(line.quantity || 0) + 1) } : line)
+      : [...current, { menu_item_id: menuItemId, quantity: '1' }];
+  });
+  const selectedCurrencies = new Set(lines.map((line) => posMenu.find((item) => item.menu_item_id === line.menu_item_id)?.currency).filter(Boolean));
+  const orderCurrency = selectedCurrencies.values().next().value || 'KRW';
+  const estimatedTotal = lines.reduce((sum, line) => {
+    const item = posMenu.find((menu) => menu.menu_item_id === line.menu_item_id);
+    return sum + (item?.currency === orderCurrency ? Number(item.current_price) * Number(line.quantity || 0) : 0);
+  }, 0);
+  const mixedCurrencies = selectedCurrencies.size > 1;
+  const localWeekday = posHours?.local_date
+    ? (new Date(`${posHours.local_date}T12:00:00Z`).getUTCDay() + 6) % 7 : -1;
+  const todayException = posHours?.exceptions.find((item) => item.service_date === posHours.local_date);
+  const todayOpen = posHours?.periods.filter((item) => item.weekday === localWeekday && item.period_kind === 'open') ?? [];
+  const todayBreaks = todayException ? [] : posHours?.periods.filter((item) => item.weekday === localWeekday && item.period_kind === 'break') ?? [];
+  const todayHours = !posHours ? '불러오는 중' : todayException?.is_closed ? '휴무'
+    : todayException?.starts_at && todayException.ends_at
+      ? formatHours(todayException.starts_at, todayException.ends_at, todayException.ends_at < todayException.starts_at)
+      : todayOpen.length ? todayOpen.map((item) => formatHours(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')
+      : '영업시간 미설정';
+  const statusText = posHours?.current_status === 'open' ? '영업 중' : posHours?.current_status === 'break' ? '브레이크 중'
+    : posHours?.current_status === 'closed' ? '영업 종료' : '미설정';
 
   return <Stack spacing={2}>
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
     {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
     {loading && <Stack direction="row" spacing={1} alignItems="center"><CircularProgress size={18} /><Typography variant="body2">매장 권한으로 데이터를 불러오는 중…</Typography></Stack>}
     {active === '방문·주문' ? <>
-      <Stack direction="row" justifyContent="flex-end"><Button size="small" variant="outlined" onClick={() => setDemoMode(true)}>가상 예시 화면 보기</Button></Stack>
-      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f5faf9', borderColor: '#dcebe8' }}>
+      <Stack direction="row" justifyContent="flex-end"><IconButton aria-label="POS 사용 방법" aria-expanded={showHelp} onClick={() => setShowHelp((visible) => !visible)} sx={{ width: 36, height: 36, border: '1px solid', borderColor: 'divider', fontWeight: 800, fontSize: 18 }}>?</IconButton></Stack>
+      <Collapse in={showHelp} unmountOnExit><Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f5faf9', borderColor: '#dcebe8' }}>
         <Stack direction={{ xs: 'column', md: 'row' }} alignItems={{ xs: 'stretch', md: 'center' }} spacing={1.5}>
-          {[['01', '방문 선택', '실제 도착한 방문을 선택'], ['02', '주문 입력', '메뉴와 수량을 등록'], ['03', '분할 결제', '결제 금액을 나눠 기록']].map(([number, title, caption], index) => <React.Fragment key={number}>
+          {[['01', '테이블 선택', '배치도에서 인원과 이용 상태 확인'], ['02', '주문 입력', '메뉴와 수량을 등록'], ['03', '분할 결제', '결제 금액을 나눠 기록']].map(([number, title, caption], index) => <React.Fragment key={number}>
             <Stack direction="row" spacing={1.25} alignItems="center" sx={{ flex: 1 }}><Box sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 1.5, bgcolor: index === 0 ? '#087f78' : '#e9f1f0', color: index === 0 ? '#fff' : '#607875', fontWeight: 900, fontSize: 18 }}>{number}</Box><Box><Typography fontWeight={800}>{title}</Typography><Typography variant="caption" color="text.secondary">{caption}</Typography></Box></Stack>
             {index < 2 && <Typography aria-hidden sx={{ display: { xs: 'none', md: 'block' }, color: '#9aa8a6', fontSize: 22 }}>→</Typography>}
           </React.Fragment>)}
         </Stack>
+      </Paper></Collapse>
+      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#edf7f4', borderColor: '#d8eae5' }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1.5}>
+          <Stack direction="row" alignItems="center" gap={1}><Typography aria-hidden fontSize={22}>◷</Typography><Typography fontWeight={900}>오늘 영업시간</Typography></Stack>
+          <Typography variant="h6" fontWeight={900}>{todayHours}</Typography>
+          {todayBreaks.length > 0 && <Typography variant="body2" color="text.secondary">브레이크 {todayBreaks.map((item) => formatHours(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}
+          {posHours && <Chip size="small" color={posHours.current_status === 'open' ? 'success' : 'default'} label={statusText} />}
+          <Box sx={{ flex: 1 }} />
+          <Button size="small" variant="outlined" disabled={!posHours} onClick={(event) => setHoursAnchor(event.currentTarget)}>전체 일정 보기</Button>
+        </Stack>
       </Paper>
+      <Popover open={Boolean(hoursAnchor)} anchorEl={hoursAnchor} onClose={() => setHoursAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+        <Box sx={{ p: 2, width: { xs: 280, sm: 330 }, maxHeight: '65vh', overflowY: 'auto' }}>
+          <Typography variant="caption" color="text.secondary">매장 현지 시각 기준 · {posHours?.timezone}</Typography>
+          {hourWeekdays.map((day, index) => {
+            const periods = posHours?.periods.filter((item) => item.weekday === index) ?? [];
+            const opens = periods.filter((item) => item.period_kind === 'open');
+            const breaks = periods.filter((item) => item.period_kind === 'break');
+            return <Stack key={day} direction="row" gap={1} sx={{ py: .8, borderBottom: '1px solid', borderColor: 'divider' }}><Typography fontWeight={800} sx={{ minWidth: 32 }}>{day}</Typography><Box><Typography variant="body2">{opens.length ? opens.map((item) => formatHours(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ') : '휴무'}</Typography>{breaks.length > 0 && <Typography variant="caption" color="text.secondary">브레이크 {breaks.map((item) => formatHours(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}</Box></Stack>;
+          })}
+          <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1.5 }}>날짜별 예외</Typography>
+          {posHours?.exceptions.length ? posHours.exceptions.map((item) => <Stack key={item.service_date} direction="row" justifyContent="space-between" gap={1} sx={{ py: .6 }}><Typography variant="body2">{item.service_date}</Typography><Typography variant="body2" fontWeight={700}>{item.is_closed ? '휴무' : item.starts_at && item.ends_at ? `특별 영업 ${formatHours(item.starts_at, item.ends_at, item.ends_at < item.starts_at)}` : '미설정'}</Typography></Stack>) : <Typography variant="body2" color="text.secondary">등록된 예외가 없습니다.</Typography>}
+        </Box>
+      </Popover>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'minmax(0,1fr) minmax(0,1fr)' }, gap: 2, alignItems: 'start' }}>
       <Card variant="outlined" sx={{ borderColor: '#d8e1e1' }}><CardContent>
         <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }} gap={1.5}>
-          <Box><Typography variant="h6" fontWeight={800}>01　테이블 · 방문 선택</Typography><Typography variant="body2" color="text.secondary">실제 입장 처리된 방문을 선택해야 주문과 결제를 기록할 수 있습니다.</Typography></Box>
-          <Button variant="outlined" disabled={loading} onClick={() => void loadVisits()}>새로고침</Button>
+          <Box><Typography variant="h6" fontWeight={800}>01　매장 테이블</Typography><Typography variant="body2" color="text.secondary">설정에서 발행한 배치도입니다. 빈 테이블을 누르고 인원을 입력하세요.</Typography></Box>
+          <Button variant="outlined" disabled={loading} onClick={() => { void loadVisits(); void loadPosTables(); }}>새로고침</Button>
         </Stack>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>예약·좌석 또는 웨이팅에서 입장 처리한 방문이 여기에 표시됩니다.</Typography>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 2 }}>
-          <TextField select size="small" label="현장 방문 테이블" value={walkInTable} onChange={event => setWalkInTable(event.target.value)} sx={{ minWidth: 170 }}>
-            {posTables.filter(table => walkInParty >= table.min_capacity && walkInParty <= table.max_capacity).map(table => <MenuItem key={table.table_id} value={table.table_id}>{table.label} · {table.max_capacity}인</MenuItem>)}
-          </TextField>
-          <TextField size="small" type="number" label="인원" value={walkInParty} onChange={event => setWalkInParty(Number(event.target.value))} inputProps={{ min: 1 }} sx={{ width: 100 }} />
-          <Button variant="contained" disabled={busy || !walkInTable || walkInParty < 1} onClick={() => void createWalkIn()}>현장 착석 등록</Button>
-        </Stack>
+        {posTables.length === 0 ? <Alert severity="info" sx={{ mt: 2 }}>발행된 테이블 배치도가 없습니다. 매장 설정에서 테이블을 배치하고 발행해 주세요.</Alert> : <>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5, mb: 1 }}><Chip size="small" label="이용 가능" color="success" variant="outlined" /><Chip size="small" label="이용 중 · 인원 표시" color="primary" /><Chip size="small" label="예약·호출 보류" color="warning" variant="outlined" /></Stack>
+          <Box sx={{ position: 'relative', width: '100%', aspectRatio: `${planWidth} / ${planHeight}`, border: '1px dashed', borderColor: 'divider', borderRadius: 1, bgcolor: '#f7faf9', overflow: 'hidden' }}>
+            {posTables.map((table) => {
+              const occupied = table.is_occupied;
+              const held = table.is_blocked && !occupied;
+              const selected = walkInTable === table.table_id;
+              return <Button key={table.table_id} variant="outlined" onClick={() => {
+                setWalkInTable(table.table_id);
+                setWalkInParty(Math.max(table.min_capacity, Math.min(walkInParty, table.max_capacity)));
+                setSelectedVisitId(table.visit_id || '');
+              }} sx={{ position: 'absolute', left: `${Number(table.x) / planWidth * 100}%`, top: `${Number(table.y) / planHeight * 100}%`, width: `${Number(table.width) / planWidth * 100}%`, height: `${Number(table.height) / planHeight * 100}%`, minWidth: 0, p: .5, display: 'flex', flexDirection: 'column', color: selected ? '#fff' : '#20332f', bgcolor: selected ? '#087f78' : occupied ? '#d9f2ef' : held ? '#f7edfc' : '#fff', borderColor: selected ? '#087f78' : 'divider', '&:hover': { bgcolor: selected ? '#087f78' : occupied ? '#d9f2ef' : held ? '#f7edfc' : '#eef7f4' } }}>
+                <Typography fontWeight={800} fontSize={{ xs: 11, sm: 14 }} noWrap>{table.label}</Typography>
+                <Typography variant="caption" noWrap>{occupied ? `${table.current_party_size}명 이용 중` : held ? '예약·호출 보류' : `${table.min_capacity}~${table.max_capacity}명`}</Typography>
+              </Button>;
+            })}
+          </Box>
+          {selectedTable && <Paper variant="outlined" sx={{ mt: 1.5, p: 1.5 }}><Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
+            <Typography fontWeight={800} sx={{ minWidth: 140 }}>{selectedTable.label}</Typography>
+            {selectedTable.is_occupied ? <Typography>현재 {selectedTable.current_party_size}명 이용 중 · 주문과 결제를 확인할 수 있습니다.</Typography>
+              : selectedTable.is_blocked ? <Typography>예약 또는 웨이팅 호출로 보류 중입니다. CRM에서 해당 고객의 입장을 확인해 주세요.</Typography>
+              : <><TextField size="small" type="number" label="앉은 인원" value={walkInParty} onChange={event => setWalkInParty(Number(event.target.value))} inputProps={{ min: selectedTable.min_capacity, max: selectedTable.max_capacity }} sx={{ width: 120 }} /><TextField select size="small" label="확인된 매장 고객 (선택)" value={walkInCustomerId} onChange={(event) => setWalkInCustomerId(event.target.value)} sx={{ minWidth: 170 }}><MenuItem value="">익명·미확인</MenuItem>{customers.map((customer) => <MenuItem key={customer.id} value={customer.id}>{customer.display_name}</MenuItem>)}</TextField><Button variant="contained" disabled={busy || walkInParty < selectedTable.min_capacity || walkInParty > selectedTable.max_capacity || !Number.isInteger(walkInParty)} onClick={() => void createWalkIn()}>이용 시작</Button></>}
+          </Stack></Paper>}
+        </>}
       </CardContent></Card>
-      {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#eef7f6', borderColor: '#cbe3df' }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center"><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#087f78', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posVisit?.visit?.table_id ? `테이블 ${posVisit.visit.table_id}` : '방문'} · {posVisit?.visit?.status === 'arrived' ? '이용 중' : posVisit?.visit?.status || '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary">{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · {selectedVisitId}</Typography></Stack><Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack>
-      </Paper>}
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: 'minmax(260px, .9fr) minmax(320px, 1.1fr) minmax(360px, 1.2fr)' }, gap: 2, alignItems: 'stretch' }}>
-        <Card variant="outlined" sx={{ borderColor: '#d8e1e1' }}><CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}><Typography variant="h6" fontWeight={800}>방문 목록</Typography><Chip size="small" label={`${visits.length}건`} /></Stack>
-          {visits.length === 0 && !loading ? <Alert severity="info">아직 실제 방문이 없습니다. 예약 입장 또는 테이블 착석 처리가 완료되면 여기에 표시됩니다.</Alert> : visits.map((visit) => <Paper key={visit.id} variant="outlined" role="button" tabIndex={0} onClick={() => setSelectedVisitId(visit.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedVisitId(visit.id); }} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderWidth: selectedVisitId === visit.id ? 2 : 1, borderColor: selectedVisitId === visit.id ? '#087f78' : 'divider', bgcolor: selectedVisitId === visit.id ? '#f3faf9' : '#fff' }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={700}>{visit.entry_channel === 'reservation' ? '예약 방문' : visit.entry_channel} · {visit.party_size}명</Typography><Chip size="small" color={visit.status === 'arrived' ? 'success' : 'default'} label={visit.status === 'arrived' ? '이용 중' : visit.status} /></Stack><Typography variant="caption" color="text.secondary">{toLocalTime(visit.arrived_at)}</Typography><Typography variant="caption" display="block" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>방문번호 {visit.id}</Typography></Paper>)}
-        </CardContent></Card>
+      <Stack spacing={2} sx={{ minWidth: 0 }}>
         <Card variant="outlined" sx={{ borderColor: '#d8e1e1', opacity: selectedVisitId ? 1 : .76 }}><CardContent>
           <Typography variant="h6" fontWeight={800}>02　주문 입력</Typography><Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>주문 금액은 메뉴 가격을 기준으로 서버가 계산합니다.</Typography>
-          {selectedVisitId ? <>
-            <Alert severity="info" sx={{ mb: 1.25 }}>현재 메뉴 조회 API가 없어 판매 중인 메뉴 ID를 입력해야 합니다.</Alert>
-            <Stack spacing={1}>{lines.map((line, index) => <Paper key={index} variant="outlined" sx={{ p: 1 }}><Stack direction="row" spacing={1} alignItems="center"><TextField fullWidth size="small" label="메뉴 ID" value={line.menu_item_id} onChange={(event) => setLines((current) => current.map((item, i) => i === index ? { ...item, menu_item_id: event.target.value } : item))} /><TextField size="small" type="number" label="수량" inputProps={{ min: 1, step: 1 }} value={line.quantity} onChange={(event) => setLines((current) => current.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item))} sx={{ width: 94 }} /><Button color="inherit" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>삭제</Button></Stack></Paper>)}</Stack>
-            <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}><Button fullWidth variant="outlined" onClick={() => setLines((current) => [...current, { menu_item_id: '', quantity: '1' }])}>＋ 메뉴 추가</Button><Button fullWidth variant="contained" disabled={busy || posVisit?.visit?.status !== 'arrived'} onClick={() => void createOrder()} sx={{ bgcolor: '#087f78', '&:hover, &:active': { bgcolor: '#087f78' } }}>주문 등록</Button></Stack>
-          </> : <Box sx={{ py: 5, textAlign: 'center', bgcolor: '#f7f9f9', borderRadius: 2 }}><Typography fontSize={28} sx={{ mb: 1 }}>🛒</Typography><Typography fontWeight={700}>방문을 먼저 선택해 주세요</Typography><Typography variant="caption" color="text.secondary">선택 후 주문을 입력할 수 있습니다.</Typography></Box>}
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}><Typography variant="subtitle2" fontWeight={800}>판매 중인 메뉴 {posMenu.length}개</Typography><Button size="small" onClick={() => void loadPosMenu()}>메뉴 새로고침</Button></Stack>
+          {posMenu.length === 0 ? <Alert severity="info">판매 중인 메뉴가 없습니다. 매장 설정에서 메뉴를 등록하고 ‘판매’ 상태로 저장해 주세요.</Alert> : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(150px,1fr))', gap: 1 }}>
+            {posMenu.map((item) => <Paper key={item.menu_item_id} variant="outlined" sx={{ p: 1, display: 'flex', flexDirection: 'column', gap: .75, minWidth: 0 }}>
+              {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: '100%', height: 90, objectFit: 'cover', borderRadius: 1 }} />}
+              <Typography fontWeight={800} variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography>
+              {item.description && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{item.description}</Typography>}
+              <Typography fontWeight={800} color="primary.main">{currency(item.current_price, item.currency)}</Typography>
+              <Button size="small" variant="outlined" disabled={busy || posVisit?.visit?.status !== 'arrived'} onClick={() => addMenuLine(item.menu_item_id)}>＋ 주문에 담기</Button>
+            </Paper>)}
+          </Box>}
+          {!selectedVisitId && <Alert severity="info" sx={{ mt: 1.5 }}>주문을 담으려면 먼저 이용 중인 테이블을 선택하거나 빈 테이블에서 인원을 입력해 주세요.</Alert>}
+          {lines.length > 0 && <Stack spacing={1} sx={{ mt: 1.5 }}><Typography fontWeight={800}>선택한 메뉴</Typography>{lines.map((line) => {
+            const item = posMenu.find((menu) => menu.menu_item_id === line.menu_item_id);
+            if (!item) return null;
+            return <Paper key={line.menu_item_id} variant="outlined" sx={{ p: 1 }}><Stack direction="row" spacing={1} alignItems="center"><Box sx={{ flex: 1, minWidth: 0 }}><Typography fontWeight={700} variant="body2">{item.name}</Typography><Typography variant="caption" color="text.secondary">{currency(item.current_price, item.currency)} / 개</Typography></Box><TextField size="small" type="number" label="수량" inputProps={{ min: 1, step: 1 }} value={line.quantity} onChange={(event) => setLines((current) => current.map((row) => row.menu_item_id === line.menu_item_id ? { ...row, quantity: event.target.value } : row))} sx={{ width: 94 }} /><Button color="inherit" onClick={() => setLines((current) => current.filter((row) => row.menu_item_id !== line.menu_item_id))}>삭제</Button></Stack></Paper>;
+          })}{!mixedCurrencies && <Typography textAlign="right" fontWeight={800}>예상 합계 {currency(estimatedTotal, orderCurrency || 'KRW')}</Typography>}</Stack>}
+          <Button fullWidth variant="contained" disabled={busy || posVisit?.visit?.status !== 'arrived' || lines.length === 0 || lines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1)} onClick={() => void createOrder()} sx={{ mt: 1.5, bgcolor: '#087f78', '&:hover, &:active': { bgcolor: '#087f78' } }}>주문 등록 · 서버 가격으로 계산</Button>
         </CardContent></Card>
         <Card variant="outlined" sx={{ borderColor: '#d8e1e1', opacity: selectedVisitId ? 1 : .76 }}><CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}><Typography variant="h6" fontWeight={800}>03　분할 결제</Typography><Button size="small" disabled={!selectedVisitId} onClick={() => void refreshPos()}>내역 새로고침</Button></Stack>
@@ -314,6 +440,16 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
             </Paper>;
           }) : <Alert severity="info">이 방문에 등록된 주문이 없습니다. 주문 입력 후 결제를 기록할 수 있습니다.</Alert>}
         </CardContent></Card>
+      </Stack>
+      </Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'minmax(0,1fr) minmax(0,1fr)' }, gap: 2 }}>
+        <Card variant="outlined" sx={{ borderColor: '#d8e1e1' }}><CardContent>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}><Typography variant="h6" fontWeight={800}>방문 상태</Typography><Chip size="small" label={`${visits.length}건`} /></Stack>
+          {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#eef7f6', borderColor: '#cbe3df' }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ minWidth: 0 }}><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#087f78', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posTables.find((table) => table.table_id === posVisit?.visit?.table_id)?.label || '방문'} · {posVisit?.visit?.status ? visitStatusLabel(posVisit.visit.status) : '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · 방문번호 {selectedVisitId.slice(0, 8)}</Typography></Stack><Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack>
+      </Paper>}
+          {visits.length === 0 && !loading ? <Alert severity="info">아직 실제 방문이 없습니다. 예약 입장 또는 테이블 이용 시작 후 여기에 표시됩니다.</Alert> : visits.map((visit) => <Paper key={visit.id} variant="outlined" role="button" tabIndex={0} onClick={() => setSelectedVisitId(visit.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedVisitId(visit.id); }} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderWidth: selectedVisitId === visit.id ? 2 : 1, borderColor: selectedVisitId === visit.id ? '#087f78' : 'divider', bgcolor: selectedVisitId === visit.id ? '#f3faf9' : '#fff' }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={700}>{visit.entry_channel === 'reservation' ? '예약 방문' : visit.entry_channel === 'walk_in' ? '현장 방문' : visit.entry_channel === 'waitlist' ? '웨이팅 방문' : visit.entry_channel} · {visit.party_size}명</Typography><Chip size="small" color={visit.status === 'arrived' ? 'success' : 'default'} label={visitStatusLabel(visit.status)} /></Stack><Typography variant="caption" color="text.secondary">{toLocalTime(visit.arrived_at)}</Typography><Typography variant="caption" display="block" color="text.secondary">방문번호 {visit.id.slice(0, 8)}</Typography></Paper>)}
+        </CardContent></Card>
       </Box>
     </> : <>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
@@ -330,66 +466,6 @@ export function CrmPosPages({ active, store }: { active: string; store: StoreAcc
         </CardContent></Card>
       </Stack>
     </>}
-  </Stack>;
-}
-
-const demoTables = [
-  { id: 'A1', seats: 4, status: '착석 중', visit: 'V-104' }, { id: 'A2', seats: 2, status: '이용 가능' }, { id: 'A3', seats: 4, status: '예약 보류', detail: '19:00' },
-  { id: 'B1', seats: 4, status: '이용 가능' }, { id: 'B2', seats: 4, status: '착석 중', visit: 'V-103' }, { id: 'B3', seats: 6, status: '이용 가능' },
-  { id: 'C1', seats: 2, status: '이용 가능' }, { id: 'C2', seats: 4, status: '이용 가능' }, { id: 'C3', seats: 4, status: '호출 보류', detail: '대기 2팀' },
-];
-const demoMenu = [
-  { id: 'm1', name: '시그니처 스테이크', category: '메인', price: 28000, emoji: '🥩' },
-  { id: 'm2', name: '해산물 파스타', category: '메인', price: 16000, emoji: '🍝' },
-  { id: 'm3', name: '오늘의 샐러드', category: '사이드', price: 12000, emoji: '🥗' },
-  { id: 'm4', name: '감자튀김', category: '사이드', price: 6000, emoji: '🍟' },
-  { id: 'm5', name: '아이스 아메리카노', category: '음료', price: 4000, emoji: '🥤' },
-  { id: 'm6', name: '레몬 에이드', category: '음료', price: 5500, emoji: '🍋' },
-];
-
-function PosDemoPreview({ storeName, onShowLive }: { storeName: string; onShowLive: () => void }) {
-  const [selectedTable, setSelectedTable] = React.useState('A1');
-  const [category, setCategory] = React.useState('전체');
-  const [cart, setCart] = React.useState<Record<string, number>>({ m1: 1, m2: 1, m5: 1 });
-  const [paidAmount, setPaidAmount] = React.useState(20000);
-  const [paymentInput, setPaymentInput] = React.useState('');
-  const [method, setMethod] = React.useState('카드');
-  const [notice, setNotice] = React.useState('');
-  const total = demoMenu.reduce((sum, item) => sum + item.price * (cart[item.id] || 0), 0);
-  const remaining = Math.max(0, total - paidAmount);
-  const visibleMenu = category === '전체' ? demoMenu : demoMenu.filter((item) => item.category === category);
-  const addMenu = (id: string) => setCart((current) => ({ ...current, [id]: (current[id] || 0) + 1 }));
-  const addPayment = () => {
-    const amount = Number(paymentInput);
-    if (!amount || amount <= 0 || amount > remaining) { setNotice(`결제 금액은 1원 이상, 잔여 금액 ${remaining.toLocaleString('ko-KR')}원 이하여야 합니다.`); return; }
-    setPaidAmount((current) => current + amount); setPaymentInput(''); setNotice(`${amount.toLocaleString('ko-KR')}원을 ${method} 시안 결제로 추가했습니다. 서버에는 저장되지 않습니다.`);
-  };
-
-  return <Stack spacing={2}>
-    <Alert severity="warning" icon={<span>◉</span>} sx={{ alignItems: 'center' }}><Typography fontWeight={800}>가상 POS 시안 데이터</Typography><Typography variant="body2">화면 구성을 확인하기 위한 예시입니다. 테이블·고객·메뉴·주문·결제는 실제 매장 데이터가 아니며 서버에 저장되지 않습니다.</Typography></Alert>
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f4faf9', borderColor: '#d5e9e6' }}><Stack direction={{ xs: 'column', md: 'row' }} alignItems={{ xs: 'stretch', md: 'center' }} spacing={1.5}>{[['01', '방문 생성', '테이블과 방문 선택'], ['02', '주문 입력', '메뉴 담기'], ['03', '분할 결제', '나눠서 결제']].map(([n, title, sub], index) => <React.Fragment key={n}><Stack direction="row" spacing={1.25} alignItems="center" sx={{ flex: 1 }}><Box sx={{ width: 42, height: 42, display: 'grid', placeItems: 'center', borderRadius: 1.5, bgcolor: index === 0 ? '#087f78' : '#e4efed', color: index === 0 ? '#fff' : '#496d69', fontSize: 18, fontWeight: 900 }}>{n}</Box><Box><Typography fontWeight={800}>{title}</Typography><Typography variant="caption" color="text.secondary">{sub}</Typography></Box></Stack>{index < 2 && <Typography sx={{ display: { xs: 'none', md: 'block' }, color: '#9aacaa', fontSize: 22 }}>→</Typography>}</React.Fragment>)}</Stack></Paper>
-    <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Box><Typography variant="h6" fontWeight={900}>가상 POS</Typography><Typography variant="body2" color="text.secondary">{storeName} · 방문 기반 주문 · 금액 기준 분할 결제</Typography></Box><Button variant="outlined" onClick={onShowLive}>실제 방문 데이터 보기</Button></Stack>
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: 'minmax(270px, .85fr) minmax(360px, 1.2fr) minmax(330px, 1fr)' }, gap: 2, alignItems: 'stretch' }}>
-      <Card variant="outlined" sx={{ borderColor: '#d7e1e1' }}><CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography variant="h6" fontWeight={900}>01　테이블 · 방문</Typography><Chip size="small" color="success" label="영업 중" /></Stack><Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>테이블을 선택해 방문 정보를 확인하세요.</Typography>
-        <Stack direction="row" spacing={1} sx={{ mb: 1 }}><Chip size="small" label="이용 가능" sx={{ bgcolor: '#e7f5f2' }} /><Chip size="small" label="착석 중" sx={{ bgcolor: '#c8eeea' }} /><Chip size="small" label="예약·호출 보류" sx={{ bgcolor: '#f4e8fb' }} /></Stack>
-        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: .8 }}>{demoTables.map((table) => <Button key={table.id} variant="outlined" onClick={() => setSelectedTable(table.id)} sx={{ minWidth: 0, minHeight: 76, px: .5, display: 'flex', flexDirection: 'column', bgcolor: selectedTable === table.id ? '#087f78' : table.status === '착석 중' ? '#d9f2ef' : table.status.includes('보류') ? '#f7edfc' : '#f8faf9', color: selectedTable === table.id ? '#fff' : '#20332f', borderColor: selectedTable === table.id ? '#087f78' : '#dce5e3', '&:hover, &:active': { bgcolor: selectedTable === table.id ? '#087f78' : table.status === '착석 중' ? '#d9f2ef' : table.status.includes('보류') ? '#f7edfc' : '#f8faf9' } }}><Typography fontWeight={900}>{table.id}</Typography><Typography variant="caption">{table.visit || `${table.seats}인`}</Typography><Typography variant="caption" sx={{ opacity: .8 }}>{table.status === '이용 가능' ? '이용 가능' : table.detail || table.status}</Typography></Button>)}</Box>
-        <Paper variant="outlined" sx={{ mt: 1.5, p: 1.25, bgcolor: '#f7faf9' }}><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography variant="subtitle2" fontWeight={900}>테이블 {selectedTable} · 착석 중</Typography><Typography variant="caption" color="text.secondary">방문 V-104 · 4명 · 18:24 입장</Typography></Box><Chip size="small" label="회원 확인" color="success" /></Stack><Divider sx={{ my: 1 }} /><Typography variant="body2">방문 고객　홍길동 외 3명</Typography><Typography variant="caption" color="text.secondary">요청 사항　창가 자리 · 탄산수 먼저 주세요</Typography></Paper>
-      </CardContent></Card>
-      <Card variant="outlined" sx={{ borderColor: '#d7e1e1' }}><CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography variant="h6" fontWeight={900}>02　주문 입력</Typography><Chip size="small" label="메뉴 6개" /></Stack><Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>메뉴를 눌러 주문에 담으세요.</Typography>
-        <Stack direction="row" spacing={.5} sx={{ mb: 1.25 }}>{['전체', '메인', '사이드', '음료'].map((item) => <Button key={item} size="small" variant={category === item ? 'contained' : 'outlined'} onClick={() => setCategory(item)} sx={category === item ? { bgcolor: '#087f78', '&:hover, &:active': { bgcolor: '#087f78' } } : {}}>{item}</Button>)}</Stack>
-        <Stack spacing={.8}>{visibleMenu.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 1, display: 'flex', alignItems: 'center', gap: 1 }}><Box sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: '#f1f5f4', borderRadius: 1, fontSize: 22 }}>{item.emoji}</Box><Box sx={{ flex: 1, minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{item.name}</Typography><Typography variant="caption" color="text.secondary">{item.price.toLocaleString('ko-KR')}원</Typography></Box>{cart[item.id] ? <Chip size="small" label={`${cart[item.id]}개 담김`} /> : null}<Button size="small" variant="outlined" onClick={() => addMenu(item.id)}>＋ 담기</Button></Paper>)}</Stack>
-      </CardContent></Card>
-      <Card variant="outlined" sx={{ borderColor: '#d7e1e1' }}><CardContent>
-        <Typography variant="h6" fontWeight={900}>03　주문 · 분할 결제</Typography><Paper variant="outlined" sx={{ p: 1.25, mt: 1, bgcolor: '#f7faf9' }}><Typography variant="subtitle2" fontWeight={900}>주문 내역 · V-104</Typography>{demoMenu.filter((item) => cart[item.id]).map((item) => <Stack key={item.id} direction="row" justifyContent="space-between" alignItems="center" sx={{ py: .7, borderBottom: '1px solid #e8eeec' }}><Box><Typography variant="body2">{item.name}</Typography><Typography variant="caption" color="text.secondary">{item.price.toLocaleString('ko-KR')}원 × {cart[item.id]}</Typography></Box><Stack direction="row" alignItems="center" spacing={.4}><Button size="small" onClick={() => setCart((current) => ({ ...current, [item.id]: Math.max(0, current[item.id] - 1) }))}>−</Button><Typography variant="body2" fontWeight={700}>{(item.price * cart[item.id]).toLocaleString('ko-KR')}원</Typography><Button size="small" onClick={() => addMenu(item.id)}>＋</Button></Stack></Stack>)}<Stack direction="row" justifyContent="space-between" sx={{ pt: 1 }}><Typography fontWeight={900}>주문 합계</Typography><Typography fontWeight={900}>{total.toLocaleString('ko-KR')}원</Typography></Stack></Paper>
-        <Stack direction="row" spacing={1} sx={{ mt: 1.25 }}><Button fullWidth variant="outlined" onClick={() => setNotice('가상 주문이 화면에 반영됐습니다. 서버에는 저장되지 않습니다.')}>주문 저장 시안</Button><Button fullWidth variant="contained" onClick={() => setNotice('예시 주문을 수정했습니다. 서버에는 저장되지 않습니다.')} sx={{ bgcolor: '#087f78', '&:hover, &:active': { bgcolor: '#087f78' } }}>주문 수정 시안</Button></Stack>
-        <Divider sx={{ my: 1.5 }} /><Typography variant="subtitle2" fontWeight={900}>분할 결제</Typography><Stack direction="row" spacing={1} sx={{ my: 1 }}><Paper variant="outlined" sx={{ p: 1, flex: 1, textAlign: 'center', bgcolor: '#f7faf9' }}><Typography variant="caption" color="text.secondary">기결제 금액</Typography><Typography fontWeight={900}>{paidAmount.toLocaleString('ko-KR')}원</Typography></Paper><Paper variant="outlined" sx={{ p: 1, flex: 1, textAlign: 'center', bgcolor: '#e9f7f5' }}><Typography variant="caption" color="text.secondary">잔여 결제 금액</Typography><Typography fontWeight={900} color="#087f78">{remaining.toLocaleString('ko-KR')}원</Typography></Paper></Stack>
-        <Stack spacing={1}><TextField fullWidth size="small" label="이번 결제 금액" value={paymentInput} onChange={(event) => setPaymentInput(event.target.value)} inputProps={{ inputMode: 'numeric' }} /><TextField fullWidth size="small" select label="결제 수단" value={method} onChange={(event) => setMethod(event.target.value)}><MenuItem value="카드">카드</MenuItem><MenuItem value="현금">현금</MenuItem><MenuItem value="간편결제">간편결제</MenuItem></TextField><Button fullWidth variant="contained" disabled={remaining <= 0} onClick={addPayment} sx={{ bgcolor: '#087f78', '&:hover, &:active': { bgcolor: '#087f78' } }}>결제 추가 시안</Button></Stack>
-        <Divider sx={{ my: 1.25 }} /><Typography variant="caption" fontWeight={800}>결제 기록</Typography><Stack direction="row" justifyContent="space-between" sx={{ mt: .6 }}><Typography variant="body2">1차 결제 · 카드 · 홍길동</Typography><Typography variant="body2" fontWeight={700}>{Math.min(20000, total).toLocaleString('ko-KR')}원</Typography></Stack>{paidAmount > 20000 && <Stack direction="row" justifyContent="space-between"><Typography variant="body2">추가 결제 · {method}</Typography><Typography variant="body2" fontWeight={700}>{(paidAmount - 20000).toLocaleString('ko-KR')}원</Typography></Stack>}
-      </CardContent></Card>
-    </Box>
-    {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
   </Stack>;
 }
 

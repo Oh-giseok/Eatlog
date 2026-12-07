@@ -160,7 +160,8 @@ def order_snapshot(conn, order_id: UUID, store_id: UUID) -> dict:
            FROM sales_orders WHERE id=%s AND store_id=%s""", (order_id, store_id),
     ).fetchone()
     items = conn.execute(
-        """SELECT id,menu_item_id,name_snapshot,quantity,unit_price,discount_amount,
+        """SELECT id,coalesce(menu_item_id,menu_item_id_snapshot) AS menu_item_id,
+                  name_snapshot,quantity,unit_price,discount_amount,
                   line_amount,status FROM sales_order_items
            WHERE order_id=%s AND store_id=%s ORDER BY created_at,id""",
         (order_id, store_id),
@@ -236,9 +237,35 @@ def list_pos_tables(
 ) -> list[dict]:
     with operation(store_id, account["id"], "seating.manage") as (conn, _):
         return [dict(row) for row in conn.execute(
-            """SELECT id AS table_id,label,min_capacity,max_capacity
-               FROM seating_resources WHERE store_id=%s AND is_active AND resource_kind='table'
-               ORDER BY label""", (store_id,),
+            """SELECT r.id AS table_id,r.label,r.min_capacity,r.max_capacity,
+                      f.canvas_width,f.canvas_height,
+                      p.x,p.y,p.width,p.height,p.rotation,p.shape_code,
+                      current_visit.visit_id,current_visit.party_size AS current_party_size,
+                      EXISTS(
+                        SELECT 1 FROM seat_allocations a
+                        WHERE a.store_id=r.store_id AND a.resource_id=r.id
+                          AND a.is_blocking AND a.starts_at<=statement_timestamp()
+                          AND a.ends_at>statement_timestamp()
+                      ) AS is_blocked,
+                      current_visit.visit_id IS NOT NULL AS is_occupied
+               FROM floor_plan_versions f
+               JOIN floor_plan_placements p ON (p.floor_plan_id,p.store_id)=(f.id,f.store_id)
+               JOIN seating_resources r ON (r.id,r.store_id)=(p.resource_id,p.store_id)
+               LEFT JOIN LATERAL (
+                 SELECT v.id AS visit_id,v.party_size
+                 FROM seat_allocations a
+                 JOIN visits v ON (v.id,v.store_id)=(a.visit_id,a.store_id)
+                 WHERE a.store_id=r.store_id AND a.resource_id=r.id
+                   AND a.is_blocking AND a.starts_at<=statement_timestamp()
+                   AND a.ends_at>statement_timestamp()
+                   AND v.status='arrived'
+                 ORDER BY a.starts_at DESC LIMIT 1
+               ) current_visit ON true
+               WHERE f.store_id=%s AND f.status='published'
+                 AND f.effective_from<=statement_timestamp()
+                 AND (f.effective_to IS NULL OR f.effective_to>statement_timestamp())
+                 AND r.is_active AND r.resource_kind='table'
+               ORDER BY r.label,r.id""", (store_id,),
         ).fetchall()]
 
 
@@ -259,7 +286,13 @@ def seat_walk_in(
                     or result.verified_store_customer_id != request.verified_store_customer_id):
                 raise conflict("WALK_IN_SOURCE_KEY_CONFLICT")
             return result
-        if not any(
+        has_operating_schedule = conn.execute(
+            """SELECT EXISTS(SELECT 1 FROM operating_hours WHERE store_id=%s)
+                      OR EXISTS(SELECT 1 FROM operating_exceptions WHERE store_id=%s)
+                      AS configured""",
+            (store_id, store_id),
+        ).fetchone()["configured"]
+        if has_operating_schedule and not any(
             opened <= now < closed and not any(b_start <= now < b_end for b_start, b_end in breaks)
             for _, opened, closed, breaks in booking_schedule.operating_windows(conn, store_id, now)
         ):
@@ -312,6 +345,31 @@ def seat_walk_in(
         )
 
 
+def complete_visit(conn, store_id: UUID, visit: dict, actor_id: UUID,
+                   now: datetime, event_type: str) -> dict:
+    if visit["status"] != "arrived":
+        raise conflict("VISIT_STATE_CONFLICT")
+    allocations = conn.execute(
+        """UPDATE seat_allocations SET is_blocking=false,status='released',released_at=%s,
+                  ends_at=%s
+           WHERE store_id=%s AND visit_id=%s AND is_blocking RETURNING id""",
+        (now, now, store_id, visit["id"]),
+    ).fetchall()
+    if not allocations:
+        raise conflict("VISIT_ALLOCATION_MISSING")
+    conn.execute(
+        "UPDATE visits SET status='completed',completed_at=%s WHERE id=%s AND store_id=%s",
+        (now, visit["id"], store_id),
+    )
+    conn.execute(
+        """INSERT INTO visit_events
+           (id,visit_id,actor_account_id,event_type,from_status,to_status,occurred_at)
+           VALUES (%s,%s,%s,%s,'arrived','completed',%s)""",
+        (uuid4(), visit["id"], actor_id, event_type, now),
+    )
+    return {**visit, "status": "completed", "completed_at": now}
+
+
 @router.post("/{visit_id}/depart", response_model=VisitState)
 def depart_visit(
     store_id: UUID, visit_id: UUID,
@@ -321,27 +379,8 @@ def depart_visit(
         visit = visit_for_store(conn, store_id, visit_id)
         if visit["completed_at"] is not None:
             return visit_state(conn, visit)
-        if visit["status"] != "arrived":
-            raise conflict("VISIT_STATE_CONFLICT")
-        allocations = conn.execute(
-            """UPDATE seat_allocations SET is_blocking=false,status='released',released_at=%s,
-                      ends_at=%s
-               WHERE store_id=%s AND visit_id=%s AND is_blocking RETURNING id""",
-            (now, now, store_id, visit_id),
-        ).fetchall()
-        if not allocations:
-            raise conflict("VISIT_ALLOCATION_MISSING")
-        conn.execute(
-            "UPDATE visits SET status='completed',completed_at=%s WHERE id=%s AND store_id=%s",
-            (now, visit_id, store_id),
-        )
-        conn.execute(
-            """INSERT INTO visit_events
-               (id,visit_id,actor_account_id,event_type,from_status,to_status,occurred_at)
-               VALUES (%s,%s,%s,'visit_departed','arrived','completed',%s)""",
-            (uuid4(), visit_id, account["id"], now),
-        )
-        return visit_state(conn, {**visit, "status": "completed", "completed_at": now})
+        completed = complete_visit(conn, store_id, visit, account["id"], now, "visit_departed")
+        return visit_state(conn, completed)
 
 
 @router.get("/{visit_id}")
@@ -381,7 +420,7 @@ def create_order(
         ).fetchone()
         if existing:
             items = conn.execute(
-                """SELECT menu_item_id,quantity
+                """SELECT coalesce(menu_item_id,menu_item_id_snapshot) AS menu_item_id,quantity
                    FROM sales_order_items WHERE store_id=%s AND order_id=%s ORDER BY created_at,id""",
                 (store_id, existing["id"]),
             ).fetchall()
@@ -412,7 +451,7 @@ def update_order(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     with operation(store_id, account["id"], "pos.manage") as (conn, now):
-        visit_for_store(conn, store_id, visit_id)
+        visit = visit_for_store(conn, store_id, visit_id)
         order = conn.execute(
             "SELECT * FROM sales_orders WHERE id=%s AND store_id=%s AND visit_id=%s FOR UPDATE",
             (order_id, store_id, visit_id),
@@ -487,7 +526,7 @@ def record_payment(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     with operation(store_id, account["id"], "pos.manage") as (conn, now):
-        visit_for_store(conn, store_id, visit_id)
+        visit = visit_for_store(conn, store_id, visit_id)
         order = conn.execute(
             "SELECT * FROM sales_orders WHERE id=%s AND store_id=%s AND visit_id=%s FOR UPDATE",
             (order_id, store_id, visit_id),
@@ -509,7 +548,8 @@ def record_payment(
                     or attributed_id != request.visit_customer_id):
                 raise conflict("PAYMENT_SOURCE_KEY_CONFLICT")
             return {"payment_id": existing["id"], "order_id": order_id,
-                    "visit_id": visit_id, "visit_customer_id": attributed_id}
+                    "visit_id": visit_id, "visit_customer_id": attributed_id,
+                    "visit_completed": visit["completed_at"] is not None}
         if order["status"] == "cancelled":
             raise conflict("ORDER_CANCELLED")
         if request.visit_customer_id is not None:
@@ -543,10 +583,22 @@ def record_payment(
                 (payment_id, order_id, store_id, visit_id, request.visit_customer_id,
                  account["id"], now),
             )
+        visit_completed = False
         if paid + request.amount == order["net_amount"]:
             conn.execute(
                 "UPDATE sales_orders SET status='paid' WHERE id=%s AND store_id=%s",
                 (order_id, store_id),
             )
+            unfinished = conn.execute(
+                """SELECT 1 FROM sales_orders
+                   WHERE store_id=%s AND visit_id=%s AND status NOT IN ('paid','cancelled')
+                   LIMIT 1""",
+                (store_id, visit_id),
+            ).fetchone()
+            if unfinished is None and visit["status"] == "arrived":
+                complete_visit(conn, store_id, visit, account["id"], now,
+                               "visit_auto_departed_after_payment")
+                visit_completed = True
         return {"payment_id": payment_id, "order_id": order_id,
-                "visit_id": visit_id, "visit_customer_id": request.visit_customer_id}
+                "visit_id": visit_id, "visit_customer_id": request.visit_customer_id,
+                "visit_completed": visit_completed}

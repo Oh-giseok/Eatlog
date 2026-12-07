@@ -28,7 +28,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const time = (value: string) => new Date(value).toLocaleString('ko-KR');
 
 export function CrmBookingPages({ kind, store, onOpenPos }: {
-  kind: '예약·좌석' | '웨이팅'; store: StoreAccess; onOpenPos: () => void;
+  kind: '예약·좌석' | '웨이팅'; store: StoreAccess; onOpenPos: (visitId: string) => void;
 }) {
   const base = `/stores/${encodeURIComponent(store.store_id)}`;
   const [reservations, setReservations] = React.useState<Reservation[]>([]);
@@ -111,7 +111,7 @@ export function CrmBookingPages({ kind, store, onOpenPos }: {
         <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography fontWeight={800}>{r.account_name || r.contact_name_snapshot || '예약 고객'} · {r.party_size}명</Typography><Chip label={r.status} size="small" /></Stack>
         <Typography variant="body2">{time(r.scheduled_start)} · {r.table_label || '좌석 미배정'} · {r.booked_by_account_id ? '앱 예약' : '전화 예약'}</Typography>
         {r.contact_phone_snapshot && <Typography variant="body2">연락처 {r.contact_phone_snapshot}</Typography>}
-        {r.visit_id ? <Button onClick={onOpenPos}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
+        {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             {r.status === 'grace_expired' && selectTable(r.reservation_id, r.party_size)}
             <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id])}
@@ -135,7 +135,7 @@ export function CrmBookingPages({ kind, store, onOpenPos }: {
       {waiting.map(w => <Card key={w.entry_id}><CardContent>
         <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography fontWeight={800}>#{w.queue_number} · {w.display_name || w.contact_snapshot || '익명 고객'} · {w.party_size}명</Typography><Chip label={w.status} size="small" /></Stack>
         <Typography variant="body2">{w.requested_by_account_id ? '앱 이용 고객' : '현장 익명 고객'}{w.table_label ? ` · ${w.table_label}` : ''}</Typography>
-        {w.visit_id ? <Button onClick={onOpenPos}>POS 방문 열기</Button> : w.status === 'called' ?
+        {w.visit_id ? <Button onClick={() => onOpenPos(w.visit_id!)}>POS 방문 열기</Button> : w.status === 'called' ?
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}><Button variant="contained" disabled={busy} onClick={() => void perform(() => request(`${base}/waitlist/${encodeURIComponent(w.entry_id)}/admit`, { method: 'POST', body: '{}' }), '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button><Button disabled={busy} onClick={() => void perform(() => request(`${base}/waitlist/${encodeURIComponent(w.entry_id)}/call-expire`, { method: 'POST', body: '{}' }), '호출을 만료했습니다.')}>호출 만료</Button></Stack> :
           (w.status === 'waiting' || (w.status === 'call_expired' && w.requested_by_account_id)) && <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             {selectTable(w.entry_id, w.party_size)}<Button variant="contained" disabled={busy || !selectedTables[w.entry_id]}

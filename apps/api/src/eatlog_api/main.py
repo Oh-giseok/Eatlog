@@ -17,6 +17,11 @@ from .domains.store_reservation_writes import router as store_reservation_writes
 from .domains.store_waitlist_calls import router as store_waitlist_calls_router
 from .domains.store_visit_writes import router as store_visit_writes_router
 from .domains.store_onboarding import router as store_onboarding_router
+from .domains.store_settings import router as store_settings_router
+from .domains.store_hours import pos_router as store_pos_hours_router, router as store_hours_router
+from .domains.store_layout import router as store_layout_router
+from .domains.store_menu import router as store_menu_router
+from .domains.store_media import router as store_media_router
 from .domains.store_crm import router as store_crm_router
 from .social import router as social_router
 
@@ -27,7 +32,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=web_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 app.include_router(auth_router)
@@ -41,6 +46,12 @@ app.include_router(store_reservation_writes_router)
 app.include_router(store_waitlist_calls_router)
 app.include_router(store_visit_writes_router)
 app.include_router(store_onboarding_router)
+app.include_router(store_settings_router)
+app.include_router(store_hours_router)
+app.include_router(store_pos_hours_router)
+app.include_router(store_layout_router)
+app.include_router(store_menu_router)
+app.include_router(store_media_router)
 app.include_router(store_crm_router)
 
 

@@ -1,0 +1,134 @@
+"""M01 store settings: basic information and factual setup progress."""
+
+from typing import Annotated
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from eatlog_api import auth
+from eatlog_api.domains.store_visit_writes import authorize
+
+
+router = APIRouter(prefix="/stores/{store_id}/settings", tags=["store-settings"])
+
+
+class BasicStoreUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    address: str | None = Field(default=None, min_length=1)
+    timezone: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @field_validator("name", "address", "timezone")
+    @classmethod
+    def nonblank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("Field must not be blank")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("Unknown timezone") from exc
+        return value
+
+    @model_validator(mode="after")
+    def provided_fields(self):
+        if not self.model_fields_set or any(
+            getattr(self, field) is None for field in self.model_fields_set
+        ):
+            raise ValueError("At least one non-null field is required")
+        return self
+
+
+def read_settings(conn, store_id: UUID, role_code: str) -> dict:
+    row = conn.execute(
+        """SELECT s.id AS store_id,s.name,s.address,s.timezone,s.is_published,
+                  btrim(s.name)<>'' AND btrim(s.address)<>'' AND btrim(s.timezone)<>'' AS has_basic_info,
+                  EXISTS(SELECT 1 FROM seating_resources r
+                         WHERE r.store_id=s.id AND r.is_active) AS has_active_tables,
+                  EXISTS(SELECT 1 FROM floor_plan_versions f
+                         WHERE f.store_id=s.id AND f.status='published'
+                           AND f.effective_from<=now()
+                           AND (f.effective_to IS NULL OR f.effective_to>now())) AS has_published_floor_plan,
+                  EXISTS(SELECT 1 FROM menu_items m
+                         WHERE m.store_id=s.id AND m.is_active) AS has_active_menu_items,
+                  EXISTS(SELECT 1 FROM operating_hours h
+                         WHERE h.store_id=s.id) AS has_operating_hours,
+                  EXISTS(SELECT 1 FROM operating_policies p
+                         WHERE p.store_id=s.id AND p.effective_from<=now()
+                           AND (p.effective_to IS NULL OR p.effective_to>now())) AS has_effective_policy
+           FROM stores s WHERE s.id=%s AND s.status='active'""",
+        (store_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(403, detail={"code": "STORE_ACCESS_DENIED"})
+    return {
+        "store_id": row["store_id"],
+        "name": row["name"],
+        "address": row["address"],
+        "timezone": row["timezone"],
+        "is_published": row["is_published"],
+        "role_code": role_code,
+        "setup_progress": {
+            "basic_info": row["has_basic_info"],
+            "active_tables": row["has_active_tables"],
+            "published_floor_plan": row["has_published_floor_plan"],
+            "active_menu_items": row["has_active_menu_items"],
+            "operating_hours": row["has_operating_hours"],
+            "effective_policy": row["has_effective_policy"],
+        },
+    }
+
+
+@router.get("")
+def get_settings(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with auth.connection() as conn, conn.transaction():
+        staff = authorize(conn, account["id"], store_id, "stores.settings.read")
+        return read_settings(conn, store_id, staff["role_code"])
+
+
+@router.patch("")
+def update_settings(
+    store_id: UUID,
+    request: BasicStoreUpdate,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    changes = request.model_dump(exclude_unset=True)
+    with auth.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+        staff = authorize(conn, account["id"], store_id, "stores.settings.manage")
+        if "timezone" in changes:
+            current = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()
+            if current["timezone"] != changes["timezone"]:
+                upcoming = conn.execute(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM reservations
+                         WHERE store_id=%s AND scheduled_end>now()
+                           AND status IN ('confirmed','grace_expired')
+                       ) OR EXISTS(
+                         SELECT 1 FROM waitlist_entries
+                         WHERE store_id=%s AND is_active
+                       ) AS busy""",
+                    (store_id, store_id),
+                ).fetchone()
+                if upcoming["busy"]:
+                    raise HTTPException(409, detail={"code": "STORE_TIMEZONE_LOCKED"})
+        assignments = ", ".join(f"{field}=%s" for field in changes)
+        conn.execute(
+            f"UPDATE stores SET {assignments} WHERE id=%s AND status='active'",
+            (*changes.values(), store_id),
+        )
+        return read_settings(conn, store_id, staff["role_code"])

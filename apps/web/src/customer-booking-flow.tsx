@@ -2,6 +2,13 @@ import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, Paper, Stack, TextField, Typography } from '@mui/material';
 
 type Store = { id: string; name: string; address: string };
+type StoreDetail = Store & {
+  menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null }[];
+  weekly_hours: { weekday: number; kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[];
+  hours_exceptions: { service_date: string; is_closed: boolean | null; periods: { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[] }[];
+};
+const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
+const hoursText = (start: string, end: string, overnight: boolean) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean };
 type Plan = { tables: Table[] };
 type Reservation = { id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
@@ -20,6 +27,8 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
   const [query, setQuery] = React.useState('');
   const [stores, setStores] = React.useState<Store[]>([]);
   const [store, setStore] = React.useState<Store | null>(null);
+  const [detail, setDetail] = React.useState<StoreDetail | null>(null);
+  const [detailLoading, setDetailLoading] = React.useState(false);
   const [start, setStart] = React.useState('');
   const [party, setParty] = React.useState(2);
   const [tables, setTables] = React.useState<Table[]>([]);
@@ -34,6 +43,17 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
     if (page !== 'booking-list') return;
     void call<Reservation[]>('/customer/me/reservations').then(setHistory).catch(e => setError(String(e)));
   }, [page]);
+
+  React.useEffect(() => {
+    if (page !== 'detail' || !store) return;
+    let active = true;
+    setDetail(null); setDetailLoading(true);
+    void call<StoreDetail>(`/customer/stores/${encodeURIComponent(store.id)}`)
+      .then((value) => { if (active) setDetail(value); })
+      .catch((cause) => { if (active) setError(`매장 상세를 불러오지 못했습니다. ${String(cause)}`); })
+      .finally(() => { if (active) setDetailLoading(false); });
+    return () => { active = false; };
+  }, [page, store?.id]);
 
   const search = async () => {
     if (!query.trim()) { setError('매장명이나 메뉴를 입력해 주세요.'); return; }
@@ -113,7 +133,15 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
         <Button variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()}>가능한 좌석 확인</Button>
       </Stack>
     </> : page === 'detail' && store ? <>
-      <Typography variant="h6" fontWeight={800}>{store.name}</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>{store.address}</Typography>
+      <Typography variant="h6" fontWeight={800}>{detail?.name ?? store.name}</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>{detail?.address ?? store.address}</Typography>
+      {detailLoading && <Typography variant="body2" color="text.secondary">매장 메뉴와 영업시간을 불러오는 중…</Typography>}
+      {detail && <>
+        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>메뉴</Typography>
+        {detail.menu.length ? detail.menu.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 1, mb: 1 }}><Stack direction="row" gap={1.5} alignItems="center">{item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 64, height: 64, borderRadius: 1, objectFit: 'cover' }} />}<Box sx={{ flex: 1 }}><Typography fontWeight={700}>{item.name}</Typography>{item.description && <Typography variant="caption" color="text.secondary">{item.description}</Typography>}</Box><Typography fontWeight={800}>{Number(item.price).toLocaleString('ko-KR')} {item.currency}</Typography></Stack></Paper>) : <Typography variant="body2" color="text.secondary">공개된 메뉴가 없습니다.</Typography>}
+        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>영업시간</Typography>
+        {weekdays.map((day, index) => { const periods = detail.weekly_hours.filter((item) => item.weekday === index); const opens = periods.filter((item) => item.kind === 'open'); const breaks = periods.filter((item) => item.kind === 'break'); return <Stack key={day} direction="row" gap={1} sx={{ py: .5, borderBottom: '1px solid #edf0ee' }}><Typography fontWeight={700} sx={{ width: 25 }}>{day}</Typography><Box><Typography variant="body2">{opens.length ? opens.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ') : '휴무'}</Typography>{breaks.length > 0 && <Typography variant="caption" color="text.secondary">브레이크 {breaks.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}</Box></Stack>; })}
+        {detail.hours_exceptions.length > 0 && <><Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1.5 }}>날짜별 변경</Typography>{detail.hours_exceptions.map((item) => <Typography key={item.service_date} variant="body2">{item.service_date} · {item.is_closed ? '휴무' : item.periods.map((period) => hoursText(period.starts_at, period.ends_at, period.crosses_midnight)).join(', ')}</Typography>)}</>}
+      </>}
       <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
       <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>
     </> : <>

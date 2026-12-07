@@ -14,6 +14,7 @@ class MenuItem(BaseModel):
     description: str | None
     price: Decimal
     currency: str
+    image_url: str | None = None
 
 
 class HoursPeriod(BaseModel):

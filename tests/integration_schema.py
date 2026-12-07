@@ -317,6 +317,28 @@ def main():
         assert conn.execute(
             "SELECT count(*) FROM payment_customer_attributions WHERE order_id=%s", (order,),
         ).fetchone()[0] == 2
+        # A hard-deleted menu leaves the immutable order name/price and replay ID.
+        menu_id, line_id = uuid4(), uuid4()
+        conn.execute(
+            "INSERT INTO menu_items(id,store_id,name,current_price,currency) "
+            "VALUES (%s,%s,'Recorded menu',10000,'KRW')", (menu_id, store),
+        )
+        conn.execute(
+            """INSERT INTO sales_order_items
+               (id,store_id,visit_id,order_id,menu_item_id,name_snapshot,quantity,
+                unit_price,discount_amount,line_amount,status)
+               VALUES (%s,%s,%s,%s,%s,'Recorded menu',1,10000,0,10000,'ordered')""",
+            (line_id, store, visit, order, menu_id),
+        )
+        assert conn.execute(
+            "SELECT menu_item_id_snapshot FROM sales_order_items WHERE id=%s", (line_id,),
+        ).fetchone()[0] == menu_id
+        conn.execute("UPDATE sales_order_items SET menu_item_id=NULL WHERE id=%s", (line_id,))
+        conn.execute("DELETE FROM menu_items WHERE id=%s", (menu_id,))
+        assert conn.execute(
+            "SELECT menu_item_id,menu_item_id_snapshot,name_snapshot,unit_price "
+            "FROM sales_order_items WHERE id=%s", (line_id,),
+        ).fetchone() == (None, menu_id, "Recorded menu", 10000)
         conn.rollback()
 
         # Upgrade an existing 0009 schema with saved visit, order and payment
@@ -358,6 +380,18 @@ def main():
             "VALUES (%s,%s,%s,'virtual_pos',%s,'paid','KRW',10000,0,10000)",
             (old_order, old_store, old_visit, start),
         )
+        old_menu, old_line = uuid4(), uuid4()
+        conn.execute(
+            "INSERT INTO menu_items(id,store_id,name,current_price,currency) "
+            "VALUES (%s,%s,'Old menu',10000,'KRW')", (old_menu, old_store),
+        )
+        conn.execute(
+            """INSERT INTO sales_order_items
+               (id,store_id,visit_id,order_id,menu_item_id,name_snapshot,quantity,
+                unit_price,discount_amount,line_amount,status)
+               VALUES (%s,%s,%s,%s,%s,'Old menu',1,10000,0,10000,'ordered')""",
+            (old_line, old_store, old_visit, old_order, old_menu),
+        )
         conn.execute(
             "INSERT INTO payments(id,store_id,order_id,amount,currency,method_code,status,paid_at) "
             "VALUES (%s,%s,%s,10000,'KRW','cash','paid',%s)",
@@ -367,6 +401,15 @@ def main():
             if migration.name >= "0010_":
                 conn.execute(migration.read_text(encoding="utf-8"))
         assert conn.execute("SELECT count(*) FROM payments WHERE id=%s", (old_payment,)).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT menu_item_id_snapshot FROM sales_order_items WHERE id=%s", (old_line,),
+        ).fetchone()[0] == old_menu
+        conn.execute("UPDATE sales_order_items SET menu_item_id=NULL WHERE id=%s", (old_line,))
+        conn.execute("DELETE FROM menu_items WHERE id=%s", (old_menu,))
+        assert conn.execute(
+            "SELECT menu_item_id_snapshot,name_snapshot,unit_price FROM sales_order_items WHERE id=%s",
+            (old_line,),
+        ).fetchone() == (old_menu, "Old menu", 10000)
         assert conn.execute("SELECT count(*) FROM visit_customers WHERE id=%s", (old_participant,)).fetchone()[0] == 1
         assert conn.execute(
             "SELECT account_id_at_confirmation FROM visit_customers WHERE id=%s", (old_participant,),
@@ -387,7 +430,7 @@ def main():
         conn.execute(event_insert, (uuid4(), old_store, old_order, old_account, start))
         rejected(conn, event_insert, (uuid4(), old_store, old_order, old_account, start), "23505")
         conn.rollback()
-    print("fresh 0001-0012 schema and existing 0009-to-0012 upgrade passed; primary visitor, account snapshot, payment attribution and order audit constraints passed")
+    print("fresh 0001-0013 schema and existing 0009-to-0013 upgrade passed; menu deletion preserves order snapshots and retry IDs")
 
 
 if __name__ == "__main__":

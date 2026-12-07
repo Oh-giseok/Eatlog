@@ -74,8 +74,13 @@ def load_store_detail(store_id: UUID) -> StoreDetail | None:
         if store is None:
             return None
         menu = conn.execute(
-            """SELECT id, name, description, current_price AS price, currency
-               FROM menu_items WHERE store_id = %s AND is_active ORDER BY name, id""", (store_id,),
+            """SELECT m.id, m.name, m.description, m.current_price AS price, m.currency,
+                      CASE WHEN a.id IS NOT NULL AND a.status='ready'
+                           THEN '/customer/menu-images/' || a.id || '/thumb'
+                           ELSE NULL END AS image_url
+               FROM menu_items m LEFT JOIN media_assets a
+                 ON (a.id,a.store_id)=(m.image_asset_id,m.store_id)
+               WHERE m.store_id = %s AND m.is_active ORDER BY m.name, m.id""", (store_id,),
         ).fetchall()
         hours = conn.execute(
             """SELECT weekday, period_kind AS kind, starts_at, ends_at, crosses_midnight

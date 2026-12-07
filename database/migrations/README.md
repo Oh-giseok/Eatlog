@@ -1,5 +1,7 @@
 # 물리 마이그레이션
 
+`0013_menu_hard_delete_history.sql`은 메뉴 영구 삭제 후에도 주문 당시 메뉴 UUID를 `sales_order_items.menu_item_id_snapshot`에 보존한다. 기존 주문을 이행하고 새 주문의 스냅샷을 트리거로 채운다. 삭제 API는 실시간 `menu_item_id` FK만 해제하므로 과거 메뉴명·단가·주문 및 같은 요청 키 재시도를 유지한다.
+
 `0012_order_change_events.sql`은 결제 전 가상 POS 주문의 수정·취소를 `sales_order_events`에 담당자, 요청 키, 요청 지문, 변경 전후 JSON 스냅샷으로 남깁니다. `(store_id, source_key)` 유일 제약으로 중복 변경을 막고, 주문과 같은 매장 FK로 이력을 묶습니다. `sales_order_items` 수정 전 개인 메뉴 귀속도 이전 스냅샷에 보존됩니다. [백엔드 인계](../../docs/team/crm-pos-backend-handoff-2026-12-04.md)를 참고합니다.
 
 `0011_visit_account_confirmation.sql`은 방문 당시 확인된 앱 계정을 `visit_customers.account_id_at_confirmation`에 보존합니다. 확인 직원 ID와 고객 계정을 분리하고, 매장 고객 계정의 사후 연결이 과거 직원 확인 방문을 자동 공개하지 않도록 합니다. 이전에 본인이 직접 확인해 공개되던 방문만 이행합니다. 예약·웨이팅·현장 입장 API가 새 방문 고객 연결 시 이 값을 기록합니다.
