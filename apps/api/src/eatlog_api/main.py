@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .auth import router as auth_router
+from .domains.ai.router import router as ai_router
 from .domains.booking.booking_writes import router as customer_booking_writes_router
 from .domains.booking.reservation_reads import router as customer_reservations_router
 from .domains.booking.waitlist_reads import router as customer_waitlist_router
@@ -31,6 +32,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(auth_router)
+app.include_router(ai_router)
 app.include_router(social_router)
 app.include_router(customer_stores_router)
 app.include_router(customer_reservations_router)
