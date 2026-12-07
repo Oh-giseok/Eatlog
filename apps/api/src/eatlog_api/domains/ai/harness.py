@@ -60,7 +60,8 @@ MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_
 # for isolated tests, but are not exposed to the model by default.
 from . import tools
 
-APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS))
+APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
+                                   *tools.CUSTOMER_DETAIL_SPECS, *tools.MERCHANT_DETAIL_SPECS))
 
 
 class ScreenContext(BaseModel):
@@ -113,6 +114,13 @@ def registry(mode):
                           'type': ToolType.READ, 'roles': (mode,),
                           'requires_confirmation': False, 'handler': tools.execute}
                    for name, (schema, description) in specs.items()})
+    detail_specs = tools.CUSTOMER_DETAIL_SPECS if mode == 'customer' else tools.MERCHANT_DETAIL_SPECS
+    for name, detail in detail_specs.items():
+        schema, description = detail[:2]
+        result[name] = {'schema': schema, 'description': description, 'type': ToolType.READ,
+                        'roles': (mode,), 'requires_confirmation': False,
+                        'permissions': detail[3] if mode == 'merchant' else ('authenticated_customer_chat',),
+                        'handler': tools.execute}
     return result
 
 

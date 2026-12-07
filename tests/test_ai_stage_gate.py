@@ -9,6 +9,8 @@ import httpx
 from fastapi import HTTPException
 
 from eatlog_api.domains.ai import agent, harness, tools
+from eatlog_api.domains.ai.customer import reservation_reads as customer_reservation_reads
+from eatlog_api.domains.ai.customer import visit_reads as customer_visit_reads
 from eatlog_api.domains.ai.router import HistoryItem, ScreenContext
 
 
@@ -21,7 +23,7 @@ class StageGateTests(unittest.TestCase):
         from pydantic import ValidationError
         with self.assertRaises(ValidationError):
             harness.dispatch('my_visits', {'account_id': str(uuid4())}, owner, 'customer')
-        with patch.object(tools, 'load_visit_history', return_value=[]) as lookup:
+        with patch.object(customer_visit_reads.shared, 'load_visit_history', return_value=[]) as lookup:
             harness.dispatch('my_visits', {}, owner, 'customer')
         lookup.assert_called_once_with(owner)
 
@@ -38,8 +40,8 @@ class StageGateTests(unittest.TestCase):
         authorize.assert_called_once_with(authorize.call_args.args[0], owner, store, 'complaints.read')
 
     def test_read_tools_offered_to_own_role_only(self):
-        self.assertEqual(set(harness.registry('customer')), {'ui_action', *tools.SPECS})
-        self.assertEqual(set(harness.registry('merchant')), {'ui_action', *tools.MERCHANT_SPECS})
+        self.assertEqual(set(harness.registry('customer')), {'ui_action', *tools.SPECS, *tools.CUSTOMER_DETAIL_SPECS})
+        self.assertEqual(set(harness.registry('merchant')), {'ui_action', *tools.MERCHANT_SPECS, *tools.MERCHANT_DETAIL_SPECS})
         for mode, name in (('customer','store_customer_overview'),('merchant','my_visits')):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 harness.dispatch(name, {}, uuid4(), mode, uuid4() if mode=='merchant' else None)
@@ -79,11 +81,11 @@ class StageGateTests(unittest.TestCase):
         owner=uuid4()
         with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'test-model'}), \
              patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))), \
-             patch.object(tools,'list_customer_reservations',return_value=[]) as lookup:
+             patch.object(customer_reservation_reads.shared,'list_customer_reservations',return_value=[]) as lookup:
             result=agent.respond('내 예약',[], 'customer',owner)
         lookup.assert_called_once_with(owner)
         self.assertEqual(result['tools_used'],['my_reservations'])
-        self.assertEqual(json.loads(calls[1]['input'][-1]['output'])['status'],'ok')
+        self.assertEqual(json.loads(calls[1]['input'][-1]['output'])['status'],'no_results')
 
     def test_real_write_remains_unregistered(self):
         for mode in ('customer','merchant'):
