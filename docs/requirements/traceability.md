@@ -1,5 +1,9 @@
 # 유즈케이스 추적표
 
+**2026-12-07 고객 하단 내비게이션 통일:** C01·C02·C05~C07의 홈(`customer-pages.tsx`), 검색/예약/웨이팅(`customer-booking-flow.tsx`), 기타 고객 화면(`work-pages.tsx`)이 `customer-bottom-nav.tsx` 공통 푸터와 현재 페이지별 선택 상태를 사용한다. 화면 라우팅만 변경하며 API 모듈·데이터 엔터티는 변경하지 않았다. [V25](verification-scenarios.md)은 미실행이다.
+
+**2026-12-07 고객 로고 통일:** 고객 메인(C01), 검색·매장 상세·예약·웨이팅(C02·C05~C07), 기타 고객 화면이 `customer-brand.tsx`의 같은 EatLog 로고 컴포넌트와 서체·크기 스타일을 사용한다. 화면 표시만 변경하며 API·데이터 엔터티는 변경하지 않았다. [V26](verification-scenarios.md)은 미실행이다.
+
 **2026-12-07 1A~1D 프론트엔드 화면 초안:** `apps/web/src/crm-store-settings.tsx`를 `CrmWorkspace`의 `매장 설정`에 연결해 기본 정보/진행 상태(M01), 테이블·배치도(M02), 메뉴·가격(M01), 영업시간·예외(M01)를 빈 상태의 입력 화면으로 구성했다. 개발 서버의 `?preview=crm-settings`는 인증/API 요청 없이 이 화면을 확인한다. 임의 사업장/메뉴/시간 샘플은 두지 않으며, 입력과 추가 행은 브라우저 상태에만 있고 API 저장은 없다. POS의 수동 메뉴 UUID 입력은 비활성 메뉴 선택 UI로 바꿨다. `stores`, `seating_resources`, `floor_plan_versions`, `floor_plan_placements`, `menu_items`, `operating_hours`, `operating_exceptions`의 기존 엔터티를 대상으로 하나, 이 작업에는 조회·저장 API 연결이 없다. 동규의 계약/API 준비 후 저장→재조회·권한·오류 연결을 진행한다. [검증 시나리오](verification-scenarios.md)의 V24는 미연결 화면 확인 시나리오이며 미실행이다.
 
 **2026-12-04 다음 단계 사양(구현 전):** [매장 설정→공개·검색→예약·웨이팅→이용기록→불편 접수·리뷰 사양서](../architecture/crm-customer-next-phase-spec-2026-12-04.md)는 M01~M05·M06·M08~M09·M11, C02~C08·C12, CX02를 1번 화면 흐름과 2번 배치 참고안에 대조한다. `stores`·`menu_items`·`operating_hours`·`operating_policies`·`seating_resources`·`floor_plan_versions`·`reservations`·`waitlist_entries`·`visits`·`complaints`와 리뷰 후보 엔터티, [V23](verification-scenarios.md)을 연결한다. 신규 설정/공개/불편 접수/리뷰 API·화면은 **미구현**이며 현재 예약/웨이팅/방문 API의 연결 상태는 아래 기록과 구분한다.

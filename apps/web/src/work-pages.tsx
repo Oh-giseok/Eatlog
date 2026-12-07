@@ -8,21 +8,12 @@ import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
 import { CrmStoreSettings } from './crm-store-settings';
 import { CustomerBookingFlow } from './customer-booking-flow';
+import { CustomerBottomNav } from './customer-bottom-nav';
+import { CustomerBrand } from './customer-brand';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
 const green = '#275f4f';
-type FooterIcon = 'home' | 'search' | 'calendar' | 'history' | 'my';
-function FooterGlyph({ name }: { name: FooterIcon }) {
-  const paths: Record<FooterIcon, React.ReactNode> = {
-    home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z" />,
-    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
-    calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17" /></>,
-    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
-    my: <><path d="M4 20.5C4 18 5.5 14 12 14C18.5 14 20 18 20 20.5" /><path d="M16 7C16 9.20914 14.2091 11 12 11C9.79086 11 8 9.20914 8 7C8 4.79086 9.79086 3 12 3C14.2091 3 16 4.79086 16 7Z" /></>,
-  };
-  return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'my' ? 1.5 : 1.8} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
-}
 const places = [
   { name: '강남일식당', kind: '일식 · 스시', distance: '0.5km', rating: '4.8', price: '1인 2~4만원', wait: '대기 3팀', tag: '예약 가능' },
   { name: '맛있는 식당', kind: '한식 · 구이', distance: '0.8km', rating: '4.7', price: '1인 1~2만원', wait: '바로 입장', tag: '예약 가능' },
@@ -32,7 +23,7 @@ const nav = ['홈', '검색', '예약·웨이팅', '이용기록', '이벤트·�
 
 function Header({ active, onNavigate }: { active: string; onNavigate: (page: string) => void }) {
   return <Paper component="header" square elevation={0} sx={{ position: 'fixed', zIndex: 10, top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderBottom: '1px solid #eceeec', bgcolor: '#fff' }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ height: 56, px: 2 }}><Typography fontSize={22} fontWeight={900}>EatLog</Typography></Stack>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ height: 56, px: 2 }}><CustomerBrand /></Stack>
     <Stack component="nav" direction="row" justifyContent="space-around" sx={{ height: 44, px: 0.5 }}>{nav.map((label, i) => <Button key={label} disableRipple onClick={() => onNavigate(['home', 'search', 'booking-list', 'history', 'coupons'][i])} sx={{ minWidth: 0, px: 0.75, borderRadius: 0, fontSize: 13, color: active === label ? '#17231e' : '#64716b', borderBottom: active === label ? `2px solid ${green}` : '2px solid transparent', '&:hover': { bgcolor: 'transparent' } }}>{label}</Button>)}</Stack>
   </Paper>;
 }
@@ -86,13 +77,7 @@ function CustomerContent({ page, go, user, stores, onEnterStore, onSelectStore, 
     {page === 'store-select' && <>{section('접근 가능한 매장', <Alert severity="info">로그인한 계정의 현재 소속 매장입니다. 이용할 매장을 직접 선택해 주세요.</Alert>)}{stores.map((store) => <Card key={store.store_id} variant="outlined" sx={{ mb: 1 }}><CardContent><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography fontWeight={800}>{store.name}</Typography><Typography variant="body2" color="text.secondary">역할: {store.role_code}</Typography></Box><Button variant="contained" onClick={() => void onSelectStore(store.store_id)}>이 매장 열기</Button></Stack></CardContent></Card>)}</>}
     {page === 'store-register' && <>{section('매장 등록', <Alert severity="info">가상 매장을 등록하면 소유자 권한으로 CRM에 들어갑니다. 등록 직후 고객 화면에는 공개되지 않습니다.</Alert>)}<Box component="form" onSubmit={(event: React.FormEvent<HTMLFormElement>) => void submitRegistration(event)}><TextField required fullWidth name="store_name" label="매장명" placeholder="예: 강남일식당" inputProps={{ maxLength: 120 }} sx={{ mb: 1.5 }} /><TextField required fullWidth name="address" label="주소" placeholder="도로명 주소를 입력하세요" sx={{ mb: 1.5 }} />{notice && <Alert severity="error" sx={{ mb: 1.5 }}>{notice}</Alert>}<Button fullWidth type="submit" variant="contained" disabled={registering}>{registering ? '등록 중…' : '매장 등록하고 CRM 열기'}</Button></Box></>}
     {page === 'account' && section('소셜 로그인 수단 연결', <Stack spacing={1}>{(['google', 'naver', 'kakao'] as SocialProvider[]).map((provider) => <Button key={provider} variant="outlined" onClick={() => linkSocialLogin(provider)}>{provider === 'google' ? '구글' : provider === 'naver' ? '네이버' : '카카오'} 계정 연결</Button>)}<Typography variant="caption" color="text.secondary">현재 계정에 로그인한 상태에서만 연결됩니다.</Typography></Stack>)}
-  </Box><Paper component="nav" aria-label="고객 메뉴" square elevation={0} sx={{ position: 'fixed', bottom: 0, zIndex: 1200, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff' }}><Stack direction="row" justifyContent="space-around" sx={{ py: .75 }}>{[
-    { label: '홈', icon: 'home' as const, page: 'home', active: page === 'detail' || page === 'reservation' || page.startsWith('waiting') ? 0 : -1 },
-    { label: '검색', icon: 'search' as const, page: 'search', active: page === 'search' ? 1 : -1 },
-    { label: '예약', icon: 'calendar' as const, page: 'booking-list', active: ['reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'].includes(page) ? 2 : -1 },
-    { label: '이용 기록', icon: 'history' as const, page: 'history', active: page === 'history' ? 3 : -1 },
-    { label: '마이', icon: 'my' as const, page: 'account', active: ['account', 'coupons', 'membership', 'preferences', 'support', 'ai'].includes(page) ? 4 : -1 },
-  ].map((item, index) => <Button key={item.label} disableRipple onClick={() => go(item.page)} sx={{ minWidth: 0, px: .75, color: item.active === index ? green : index === 4 ? '#424242' : '#64716b', display: 'flex', flexDirection: 'column', gap: .25, fontSize: 10, fontWeight: item.active === index ? 800 : 500, '&:hover,&:active,&:focus': { bgcolor: 'transparent' } }}><Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><FooterGlyph name={item.icon} /></Box>{item.label}</Button>)}</Stack></Paper></Box>;
+  </Box><CustomerBottomNav page={page} onNavigate={go} /></Box>;
 }
 
 function FormNotice({ text, onChange }: { text: string; onChange: (x: string) => void }) { return <TextField fullWidth size="small" placeholder="요청 사항 (선택)" value={text} onChange={e => onChange(e.target.value)} sx={{ mb: 1.5 }} />; }

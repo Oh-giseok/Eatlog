@@ -1,5 +1,7 @@
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, Paper, Stack, TextField, Typography } from '@mui/material';
+import { CustomerBottomNav } from './customer-bottom-nav';
+import { CustomerBrand } from './customer-brand';
 
 type Store = { id: string; name: string; address: string };
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean };
@@ -74,7 +76,7 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
 
   return <Box sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff', px: 2, pt: 2, pb: 9 }}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-      <Typography fontSize={22} fontWeight={800}>EatLog</Typography>
+      <CustomerBrand />
       <Button onClick={() => go('home')}>홈</Button>
     </Stack>
     <Stack direction="row" spacing={1} sx={{ mb: 3 }}><Button onClick={() => go('search')}>매장 찾기</Button><Button onClick={() => go('booking-list')}>내 예약</Button></Stack>
@@ -121,14 +123,6 @@ export function CustomerBookingFlow({ page, go }: { page: string; go: (page: str
       <Stack direction="row" spacing={1} sx={{ mb: 2 }}><TextField fullWidth size="small" label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void search(); }} /><Button variant="contained" disabled={busy} onClick={() => void search()}>검색</Button></Stack>
       {stores.map(s => <Card key={s.id} variant="outlined" sx={{ mb: 1 }}><CardContent><Typography fontWeight={800}>{s.name}</Typography><Typography variant="body2" color="text.secondary">{s.address}</Typography><Button onClick={() => { setStore(s); go('detail'); }}>상세·예약</Button></CardContent></Card>)}
     </>}
-    <Paper elevation={3} sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, zIndex: 10, borderRadius: 0 }}>
-      <Stack direction="row" justifyContent="space-around">
-        <Button onClick={() => go('home')}>홈</Button>
-        <Button onClick={() => go('search')}>검색</Button>
-        <Button onClick={() => go('booking-list')}>예약·웨이팅</Button>
-        <Button onClick={() => go('history')}>이용기록</Button>
-        <Button onClick={() => go('account')}>마이</Button>
-      </Stack>
-    </Paper>
+    <CustomerBottomNav page={page} onNavigate={go} />
   </Box>;
 }
