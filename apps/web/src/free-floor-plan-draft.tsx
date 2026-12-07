@@ -1,4 +1,5 @@
 import React from 'react';
+import { crmTabStyle } from './crm-page-ui';
 import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Stack, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 
 export type DraftTable = {
@@ -122,7 +123,7 @@ export function FreeFloorPlanDraft({ tables, setTables, onAdd, editing, dirty, o
             togglePlacement(id);
           }}>＋ 테이블 추가</Button> : <Button variant="outlined" onClick={onEdit} disabled={busy}>수정하기</Button>}
         </Stack>
-        <Tabs value={list} onChange={(_, value: boolean) => setList(value)} aria-label="배치도 보기">
+        <Tabs value={list} onChange={(_, value: boolean) => setList(value)} aria-label="배치도 보기" sx={crmTabStyle}>
           <Tab value={false} label="배치도 관리" /><Tab value={true} label="테이블 목록" />
         </Tabs>
         {list ? <TableContainer sx={{ mt: 2 }}><Table size="small" aria-label="테이블 목록">

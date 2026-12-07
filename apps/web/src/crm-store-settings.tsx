@@ -1,4 +1,5 @@
 import React from 'react';
+import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
 import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
@@ -445,25 +446,24 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     setExceptionSelection(row.localId);
   };
 
-  return <ThemeProvider theme={settingsTheme}><Stack component="section" spacing={2} sx={{ mx: 'auto', maxWidth: 1440, p: { xs: 2, md: 3 }, minWidth: 0, fontFamily: settingsFont, color: settingsColors.navy, bgcolor: settingsColors.background }}>
+  return <ThemeProvider theme={settingsTheme}><Stack component="section" spacing={2} sx={{ p: crmPagePadding, minWidth: 0, fontFamily: settingsFont, color: settingsColors.navy, bgcolor: settingsColors.background }}>
+    <CrmPageHeading title={title} description={stage.summary}>
+      {!editing && <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
+        {readiness?.is_published && <Chip size="small" label="고객 공개 중" />}
+        <Button variant="outlined" disabled={!canWrite} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
+      </Stack>}
+    </CrmPageHeading>
     {previewOnly && <Alert severity="warning">개발 미리보기입니다. 로그인한 매장이 없어 저장은 비활성화됩니다.</Alert>}
     {loading && <Alert severity="info">매장 설정을 불러오는 중입니다…</Alert>}
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
     {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
-    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
-      <Typography component="h1" variant="h5" fontWeight={900}>{title}</Typography>
-      {!editing && <Stack direction="row" spacing={1} alignItems="center">
-        {readiness?.is_published && <Chip size="small" label="고객 공개 중" />}
-        <Button variant="outlined" disabled={!canWrite} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
-      </Stack>}
-    </Stack>
     <Box component="nav" aria-label="매장 설정 단계" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 1 }}>
       {stepInfo.filter((step) => step.id !== '1F' || !readiness?.is_published || active === '1F').map((step) =>
-        <Button key={step.id} onClick={() => selectStep(step.id)} variant="outlined" aria-current={active === step.id ? 'step' : undefined} sx={{ bgcolor: active === step.id ? settingsColors.selected : '#fff', minHeight: 40 }}>{step.id} {step.id === '1F' ? '초기 운영 준비' : step.title}</Button>)}
+        <Button key={step.id} onClick={() => selectStep(step.id)} variant={active === step.id ? 'contained' : 'outlined'} aria-current={active === step.id ? 'step' : undefined} sx={{ bgcolor: active === step.id ? undefined : '#fff', minHeight: 44, fontWeight: 800 }}>{step.id} {step.id === '1F' ? '초기 운영 준비' : step.title}</Button>)}
     </Box>
 
     {active === '1A' && <><Card><CardContent><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
-      <Stack spacing={1}><Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.selected, borderRadius: 1, display: 'grid', placeItems: 'center' }}><Typography variant="body2" color="text.secondary">대표 사진 미지원</Typography></Box>
+      <Stack spacing={1}><Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.background, borderRadius: 2, display: 'grid', placeItems: 'center' }}><CrmEmptyState title="대표 사진 미지원" /></Box>
         <Typography variant="h6" fontWeight={900}>{settings?.name || store?.name || '등록된 매장 정보 없음'}</Typography></Stack>
       <Stack spacing={2}>
       {editing ? <>
@@ -492,7 +492,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     {active === '1C' && <Card><CardContent><Stack spacing={2}>
       {menuSelection === null ? <>
         <Stack direction="row" justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={800}>메뉴 목록</Typography><Button variant="contained" disabled={busy || loading} onClick={() => editMenu()}>＋ 메뉴 추가</Button></Stack>
-        <TextField label="메뉴 검색" size="small" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} sx={{ maxWidth: 320 }} />
+        <TextField label="메뉴 검색" size="small" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} InputProps={crmSearchAdornment} sx={{ maxWidth: 320 }} />
         <TableContainer><Table size="small" aria-label="메뉴 목록"><TableHead sx={{ bgcolor: settingsColors.background }}><TableRow>
           {['메뉴명', '설명', '가격', '판매 상태', '관리'].map((label) => <TableCell key={label}>{label}</TableCell>)}
         </TableRow></TableHead><TableBody>
@@ -500,7 +500,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
             {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 0.5 }} />}
             {item.name}
           </Stack></TableCell><TableCell>{item.description}</TableCell><TableCell>{Number(item.current_price).toLocaleString('ko-KR')} {item.currency}</TableCell><TableCell>{item.is_active ? '판매 중' : '판매 중지'}</TableCell><TableCell><Button variant="outlined" size="small" onClick={() => editMenu(item)}>수정</Button></TableCell></TableRow>)}
-          {!shownMenus.length && <TableRow><TableCell colSpan={5} align="center">{menuQuery ? '검색 결과가 없습니다.' : '등록된 메뉴가 없습니다.'}</TableCell></TableRow>}
+          {!shownMenus.length && <TableRow><TableCell colSpan={5} align="center"><CrmEmptyState title={menuQuery ? '검색 결과가 없습니다.' : '등록된 메뉴가 없습니다.'} /></TableCell></TableRow>}
         </TableBody></Table></TableContainer>
       </> : menus.filter((item) => item.localId === menuSelection).map((item) => <Box key={item.localId} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
         <Stack spacing={1}>

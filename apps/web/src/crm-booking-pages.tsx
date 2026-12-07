@@ -4,6 +4,7 @@ import type { StoreAccess } from './auth-client';
 import { bookingRequest as request, localDate, reservationName, reservationStatus, type Reservation, type StoreDay } from './crm-booking-data';
 import { CrmReservationLayout } from './crm-reservation-layout';
 import { settingsColors } from './crm-settings-theme';
+import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
 
 type Table = { table_id: string; label: string; min_capacity: number; max_capacity: number };
 
@@ -84,11 +85,10 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
   });
   const refreshAll = () => { void reload(); setLayoutRefresh((value) => value + 1); };
 
-  return <Stack spacing={2} sx={{ p: { xs: 2, md: 3 }, minWidth: 0 }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'center' }} gap={1}>
-      <Box><Typography component="h1" variant="h4" fontWeight={900}>예약·좌석</Typography><Typography color="text.secondary">매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.</Typography></Box>
+  return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
+    <CrmPageHeading title="예약·좌석" description="매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.">
       <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
-    </Stack>
+    </CrmPageHeading>
     <Alert severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</Alert>
     {message && <Alert severity="warning" onClose={() => setMessage('')}>{message}</Alert>}
     {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
@@ -115,15 +115,15 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
         </Box>
       </CardContent></Card>}
       <Card><CardContent>
-      <Tabs value={layout} onChange={(_, value: boolean) => setLayout(value)} aria-label="예약·좌석 화면" variant="scrollable">
+      <Tabs value={layout} onChange={(_, value: boolean) => setLayout(value)} aria-label="예약·좌석 화면" variant="scrollable" sx={crmTabStyle}>
         <Tab value={false} label="예약 목록" id="reservation-list-tab" aria-controls="reservation-list-panel" /><Tab value={true} label="좌석 배치도 관리" id="reservation-layout-tab" aria-controls="reservation-layout-panel" />
       </Tabs>
       {!layout && <Box role="tabpanel" id="reservation-list-panel" aria-labelledby="reservation-list-tab" sx={{ pt: 2 }}>
-        <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
+        <Stack direction="row" gap={1} flexWrap="wrap" sx={{ ...crmFilterStyle, mb: 2 }}>
           <TextField label="예약 시작일" size="small" type="date" value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} InputLabelProps={{ shrink: true }} />
           <TextField label="예약 종료일" size="small" type="date" value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} InputLabelProps={{ shrink: true }} />
           <TextField select label="예약 상태" size="small" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 125 }}><MenuItem value="">전체</MenuItem>{[...new Set(reservations.map((row) => row.status))].map((value) => <MenuItem key={value} value={value}>{reservationStatus(value)}</MenuItem>)}</TextField>
-          <TextField label="예약자명 또는 연락처 검색" size="small" value={query} onChange={(e) => setQuery(e.target.value)} sx={{ flex: '1 1 210px' }} />
+          <TextField label="예약자명 또는 연락처 검색" size="small" value={query} onChange={(e) => setQuery(e.target.value)} InputProps={crmSearchAdornment} sx={{ flex: '1 1 210px' }} />
         </Stack>
       {listState === 'loading' ? <Alert severity="info">예약을 불러오는 중입니다.</Alert> : listState === 'error' ? <Alert severity="error">예약 목록을 불러오지 못했습니다. 다시 조회해 주세요.</Alert> :
       <TableContainer role="region" tabIndex={0} aria-label="예약 목록 표"><DataTable size="small" sx={{ minWidth: 720 }}>
@@ -144,8 +144,9 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
           </Stack>}
         </TableCell></TableRow>)}
         {!visibleReservations.length && <TableRow><TableCell colSpan={8} align="center" sx={{ py: 4 }}>
-          <Stack alignItems="center" spacing={1}><Typography fontWeight={900}>예약 내역이 없습니다.</Typography><Typography variant="body2" color="text.secondary">{reservations.length ? '검색 조건과 일치하는 예약이 없습니다.' : '등록된 예약이 없습니다.'}</Typography>
-            <Button variant="contained" onClick={() => phoneForm.current?.querySelector('input')?.focus()}>예약 등록하기</Button></Stack>
+          <CrmEmptyState title="예약 내역이 없습니다." detail={reservations.length ? '검색 조건과 일치하는 예약이 없습니다.' : '등록된 예약이 없습니다.'}>
+            <Button variant="contained" onClick={() => phoneForm.current?.querySelector('input')?.focus()}>예약 등록하기</Button>
+          </CrmEmptyState>
         </TableCell></TableRow>}
         </TableBody>
       </DataTable></TableContainer>}
