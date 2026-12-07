@@ -1,0 +1,37 @@
+import React from 'react';
+import { Box, Button, Paper, Stack } from '@mui/material';
+
+type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my';
+type NavItem = { label: string; icon: IconName; page: string; activeFor: string[] };
+
+const items: NavItem[] = [
+  { label: '홈', icon: 'home', page: 'home', activeFor: ['home'] },
+  { label: '검색', icon: 'search', page: 'search', activeFor: ['search', 'detail'] },
+  { label: '예약', icon: 'calendar', page: 'booking-list', activeFor: ['reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'] },
+  { label: '이용 기록', icon: 'history', page: 'history', activeFor: ['history'] },
+  { label: '마이', icon: 'my', page: 'account', activeFor: ['account', 'coupons', 'membership', 'preferences', 'support', 'ai', 'store-select', 'store-register'] },
+];
+
+function Glyph({ name }: { name: IconName }) {
+  const paths: Record<IconName, React.ReactNode> = {
+    home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z" />,
+    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
+    calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17" /></>,
+    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
+    my: <><path d="M4 20.5C4 18 5.5 14 12 14C18.5 14 20 18 20 20.5" /><path d="M16 7C16 9.20914 14.2091 11 12 11C9.79086 11 8 9.20914 8 7C8 4.79086 9.79086 3 12 3C14.2091 3 16 4.79086 16 7Z" /></>,
+  };
+  return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'my' ? 1.5 : 1.8} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+}
+
+export function CustomerBottomNav({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
+  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff', zIndex: 1200 }}>
+    <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
+      {items.map((item, index) => {
+        const selected = item.activeFor.includes(page);
+        return <Button key={item.label} onClick={() => onNavigate(item.page)} aria-current={selected ? 'page' : undefined} sx={{ minWidth: 0, px: 0.75, color: selected ? 'primary.main' : index === 4 ? '#424242' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: selected ? 800 : 500 }}>
+          <Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><Glyph name={item.icon} /></Box>{item.label}
+        </Button>;
+      })}
+    </Stack>
+  </Paper>;
+}

@@ -23,6 +23,8 @@ import { Swiper, SwiperSlide } from 'swiper/react';
 import 'swiper/css';
 import 'swiper/css/pagination';
 import { CustomerWorkPage, WorkPage } from './work-pages';
+import { CustomerBottomNav } from './customer-bottom-nav';
+import { CustomerBrand } from './customer-brand';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
@@ -210,7 +212,7 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
         sx={{ position: 'fixed', top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, zIndex: 1200, bgcolor: '#fff', borderBottom: '1px solid #eceeec' }}
       >
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, height: 56 }}>
-          <Typography variant="h5" fontWeight={900} letterSpacing="-0.06em">EatLog</Typography>
+          <CustomerBrand />
           <Stack direction="row" alignItems="center" spacing={0.5}>
             <IconButton aria-label="검색" size="small" onClick={() => selectNavigation('검색')}><Icon name="search" /></IconButton>
             <Button size="small" onClick={() => onPageChange(user ? 'account' : 'login')} startIcon={<Icon name="user" size={18} />} sx={{ color: 'text.primary', fontWeight: 700 }}>{user ? `${user.account.display_name}님` : '로그인'}</Button>
@@ -320,21 +322,7 @@ function HomePage({ onPageChange, onNotice, user, onEnterStore }: { onPageChange
         </Box>
       </Box>
 
-      <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff', zIndex: 1200 }}>
-        <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
-          {[
-            { label: '홈', icon: 'home' as const, page: 'home' as CustomerPage },
-            { label: '검색', icon: 'search' as const, page: 'search' as CustomerPage },
-            { label: '예약', icon: 'calendar' as const, page: 'booking-list' as CustomerPage },
-            { label: '이용 기록', icon: 'history' as const, page: 'history' as CustomerPage },
-            { label: '마이', icon: 'my' as const, page: 'account' as CustomerPage },
-          ].map((item, index) => (
-            <Button key={item.label} onClick={() => onPageChange(item.page)} sx={{ minWidth: 0, px: 0.75, color: index === 0 ? 'primary.main' : index === 4 ? '#424242' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: index === 0 ? 800 : 500 }}>
-              <Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><Icon name={item.icon} size={24} /></Box>{item.label}
-            </Button>
-          ))}
-        </Stack>
-      </Paper>
+      <CustomerBottomNav page="home" onNavigate={(next) => onPageChange(next as CustomerPage)} />
     </Box>
   );
 }

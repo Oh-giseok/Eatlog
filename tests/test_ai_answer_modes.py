@@ -1,0 +1,58 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+import httpx
+from pydantic import ValidationError
+from eatlog_api.domains.ai import agent, tools
+from eatlog_api.domains.ai.router import ChatRequest
+
+
+class AnswerModeTests(unittest.TestCase):
+
+    def test_request_validation(self):
+        self.assertEqual(ChatRequest(mode='customer',message='hi').answer_mode,'auto')
+        with self.assertRaises(ValidationError): ChatRequest(mode='customer',message='hi',answer_mode='creative')
+        with self.assertRaises(ValidationError): ChatRequest(mode='merchant',message='hi',store_id=uuid4(),answer_mode='wrong')
+
+    def test_auto_preserves_temperature(self):
+        calls=[]
+        def handler(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(200,json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'확인'}]}]})
+        client=httpx.Client
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6.1-terra'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            r=agent.respond('오늘 매출 현황',[],'merchant',uuid4(),uuid4())
+        self.assertEqual(calls[0]['temperature'],0.2)
+        self.assertEqual(r['mode_settings']['temperatures'],[0.2])
+        self.assertEqual(r['mode_settings']['requested'],'auto')
+
+    def test_explicit_modes_prompt_and_temperature(self):
+        client=httpx.Client
+        for mode,temp in [('realistic',0.3),('balanced',0.6),('creative',0.9)]:
+            calls=[]
+            def handler(request):
+                calls.append(json.loads(request.content))
+                return httpx.Response(200,json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'방안'}]}]})
+            with self.subTest(mode=mode),patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6.1-terra'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+                r=agent.respond('운영 방법 알려줘',[],'merchant',uuid4(),uuid4(),answer_mode=mode)
+                self.assertEqual([x['temperature'] for x in calls],[0.2,temp])
+                self.assertEqual(calls[1]['tool_choice'],'none')
+                self.assertIn(agent.MODE_SETTINGS[mode][1],calls[0]['instructions'])
+                self.assertEqual(r['mode_settings']['temperatures'],[0.2,temp])
+
+
+
+    def test_unknown_model_no_temperature(self):
+        payloads=[]
+        def handler(request):
+            payloads.append(json.loads(request.content))
+            return httpx.Response(200,json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'확인'}]}]})
+        client=httpx.Client
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'other-model'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            r=agent.respond('아이디어',[],'merchant',uuid4(),uuid4(),answer_mode='creative')
+        self.assertNotIn('temperature',payloads[0]);self.assertNotIn('reasoning',payloads[0])
+        self.assertFalse(r['mode_settings']['temperature_parameter_sent'])
+
+if __name__=='__main__': unittest.main()
