@@ -81,6 +81,30 @@ class StoreWaitlistCallTests(unittest.TestCase):
         )
         self.client.cookies.set(auth.COOKIE, token)
 
+    def test_anonymous_walk_in_waitlist_flows_to_pos_only_after_admission(self):
+        body = {"request_key": str(uuid4()), "party_size": 2, "contact_name": "현장 손님"}
+        created = self.client.post(f"/stores/{self.store}/waitlist", json=body)
+        self.assertEqual(created.status_code, 201, created.text)
+        repeated = self.client.post(f"/stores/{self.store}/waitlist", json=body)
+        self.assertEqual(repeated.status_code, 201, repeated.text)
+        self.assertEqual(created.json()["id"], repeated.json()["id"])
+        entry_id = created.json()["id"]
+        queue = self.client.get(f"/stores/{self.store}/waitlist")
+        self.assertEqual(queue.status_code, 200, queue.text)
+        item = next(row for row in queue.json() if row["entry_id"] == entry_id)
+        self.assertIsNone(item["requested_by_account_id"])
+        self.assertIsNone(item["visit_id"])
+        called = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
+        self.assertEqual(called.status_code, 200, called.text)
+        admitted = self.client.post(self.url(entry_id, "admit"), json={})
+        self.assertEqual(admitted.status_code, 200, admitted.text)
+        self.assertIsNotNone(admitted.json()["visit_id"])
+        stored = self.conn.execute(
+            "SELECT requested_by_account_id,store_customer_id FROM waitlist_entries WHERE id=%s", (entry_id,),
+        ).fetchone()
+        self.assertIsNone(stored["requested_by_account_id"])
+        self.assertIsNone(stored["store_customer_id"])
+
     def add_entry(self, *, account_id=None, queue_number=1, status="waiting", is_active=True, called_at=None):
         entry_id = uuid4()
         self.conn.execute(

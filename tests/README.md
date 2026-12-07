@@ -1,5 +1,7 @@
 # 검증
 
+2026-12-04 V22 예약·웨이팅 화면 연결: `apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_reservation_writes tests.test_store_waitlist_calls tests.test_seat_lifecycle_flow -q`를 로컬 DB URL로 실행해 38건 통과. 신규 검사에는 고객 예약 API→매장 예약 목록(입장 전 POS 방문 없음), 이름·연락처 전화 예약 재시도, 익명 현장 웨이팅 접수→호출→입장 후 방문이 포함됩니다. POS 직접 현장 착석은 기존 `tests.test_seat_lifecycle_flow`에서 검증합니다. `apps/web`에서 `npm.cmd run build` 통과. 실제 브라우저 두 계정 시현은 남아 있습니다.
+
 2026-12-04 CRM·가상 POS 6~7단계: `0012`까지 적용한 별도 `EATLOG_TEST_DATABASE_URL`에서 `apps/api/.venv/Scripts/python.exe tests/integration_schema.py`와 `apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_reservation_writes tests.test_store_waitlist_calls tests.test_seat_lifecycle_flow tests.customer.test_postgres_reads tests.customer.test_visit_history -q`를 실행했습니다. 새 0001~0012 스키마·기존 0009→0012 이행과 API 42건이 통과했습니다. 예약→입장→고객 이력/CRM→주문 수정→분할 결제→퇴장, 익명 현장 방문, 중복 키, 첫 결제 후 변경 차단, 좌석 동시 요청을 포함합니다. 재현 절차는 [팀원 인계서](../docs/team/crm-pos-backend-handoff-2026-12-04.md)에 있습니다.
 
 2026-12-04 주문·결제 4~5단계: `tests.test_seat_lifecycle_flow`는 같은 매장 활성 메뉴 ID·수량만으로 서버 가격을 계산하고, 가격 조작·타 매장/비활성 메뉴를 거부하며, 가격 변경 후에도 동일 재시도 키로 주문을 복제하지 않는지 확인합니다. 전체/분할 결제를 확인 고객 둘과 미귀속 한 건으로 기록해 CRM 통화별 전체·개인·미귀속 금액과 고객 본인 이력을 비교하고, 초과 결제·재시도 본문 변경·방문 밖 고객 귀속을 거부합니다.

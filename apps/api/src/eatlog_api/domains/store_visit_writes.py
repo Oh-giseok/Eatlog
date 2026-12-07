@@ -230,6 +230,18 @@ def save_order_change(conn, store_id: UUID, order_id: UUID, actor_id: UUID,
     )
 
 
+@router.get("/tables")
+def list_pos_tables(
+    store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+) -> list[dict]:
+    with operation(store_id, account["id"], "seating.manage") as (conn, _):
+        return [dict(row) for row in conn.execute(
+            """SELECT id AS table_id,label,min_capacity,max_capacity
+               FROM seating_resources WHERE store_id=%s AND is_active AND resource_kind='table'
+               ORDER BY label""", (store_id,),
+        ).fetchall()]
+
+
 @router.post("/walk-in", response_model=VisitState, status_code=201)
 def seat_walk_in(
     store_id: UUID, request: WalkInRequest,

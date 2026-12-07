@@ -2,10 +2,11 @@
 
 from datetime import date, datetime, timedelta
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, PositiveInt
 from psycopg import errors
 
 from eatlog_api import auth
@@ -18,6 +19,85 @@ from eatlog_api.domains.store_reservation_writes import admission_window_open, c
 
 
 router = APIRouter(prefix="/stores/{store_id}/waitlist", tags=["store-waitlist"])
+
+
+class WalkInWaitlistRequest(BaseModel):
+    request_key: UUID
+    party_size: PositiveInt
+    contact_name: str | None = Field(default=None, max_length=120)
+
+
+@router.post("", status_code=201)
+def create_walk_in_waitlist(
+    store_id: UUID, request: WalkInWaitlistRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    """Register an anonymous on-site party without fabricating an account."""
+    entry_id = uuid5(NAMESPACE_URL, f"eatlog:walk-in-waitlist:{store_id}:{request.request_key}")
+    with transaction(store_id, account["id"]) as (conn, now):
+        old = conn.execute(
+            "SELECT id,party_size,contact_snapshot,queue_number,status FROM waitlist_entries WHERE id=%s AND store_id=%s",
+            (entry_id, store_id),
+        ).fetchone()
+        name = request.contact_name.strip() if request.contact_name else None
+        if old:
+            if old["party_size"] != request.party_size or old["contact_snapshot"] != name:
+                raise conflict("WAITLIST_REQUEST_KEY_CONFLICT")
+            return dict(old)
+        policy_id = booking_schedule.active_policy_id(conn, store_id)
+        policy = conn.execute(
+            "SELECT waitlist_enabled FROM operating_policies WHERE id=%s AND store_id=%s",
+            (policy_id, store_id),
+        ).fetchone()
+        if not policy["waitlist_enabled"] or not admission_window_open(conn, store_id, now, now + timedelta(microseconds=1)):
+            raise conflict("WAITLIST_UNAVAILABLE")
+        zone = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()["timezone"]
+        service_date = now.astimezone(ZoneInfo(zone)).date()
+        number = conn.execute(
+            "SELECT coalesce(max(queue_number),0)+1 AS n FROM waitlist_entries WHERE store_id=%s AND service_date=%s",
+            (store_id, service_date),
+        ).fetchone()["n"]
+        conn.execute(
+            """INSERT INTO waitlist_entries
+               (id,store_id,policy_id,service_date,queue_number,party_size,contact_snapshot,
+                status,is_active,registered_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'waiting',true,%s)""",
+            (entry_id, store_id, policy_id, service_date, number, request.party_size, name, now),
+        )
+        conn.execute(
+            """INSERT INTO waitlist_events
+               (id,waitlist_entry_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (%s,%s,%s,'walk_in_waitlist_joined','waiting',%s)""",
+            (uuid4(), entry_id, account["id"], now),
+        )
+        return {"id": entry_id, "party_size": request.party_size,
+                "contact_snapshot": name, "queue_number": number, "status": "waiting"}
+
+
+@router.get("")
+def list_store_waitlist(
+    store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+) -> list[dict]:
+    """The queue includes app and anonymous entries; only admission creates a POS visit."""
+    with transaction(store_id, account["id"]) as (conn, _):
+        return [dict(row) for row in conn.execute(
+            """SELECT w.id AS entry_id,w.status,w.party_size,w.queue_number,
+                      w.service_date,w.registered_at,w.called_at,w.requested_by_account_id,
+                      w.contact_snapshot,a.display_name,seat.resource_id AS table_id,
+                      resource.label AS table_label,v.id AS visit_id
+               FROM waitlist_entries w
+               LEFT JOIN accounts a ON a.id=w.requested_by_account_id
+               LEFT JOIN LATERAL (
+                   SELECT resource_id FROM seat_allocations
+                   WHERE store_id=w.store_id AND waitlist_entry_id=w.id
+                   ORDER BY is_blocking DESC,starts_at DESC LIMIT 1
+               ) seat ON true
+               LEFT JOIN seating_resources resource ON resource.id=seat.resource_id
+               LEFT JOIN visits v ON v.store_id=w.store_id AND v.waitlist_entry_id=w.id
+               WHERE w.store_id=%s AND w.service_date >= current_date - 1
+               ORDER BY w.service_date DESC,w.queue_number,w.id LIMIT 200""",
+            (store_id,),
+        ).fetchall()]
 
 
 class CallRequest(BaseModel):
