@@ -6,7 +6,11 @@ import {
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
+import { CrmDashboard } from './crm-dashboard';
+import { ThemeProvider } from '@mui/material/styles';
 import { CrmStoreSettings } from './crm-store-settings';
+import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
+import { CrmWaiting } from './crm-waiting';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
 
@@ -82,6 +86,14 @@ function FormNotice({ text, onChange }: { text: string; onChange: (x: string) =>
 export function CustomerWorkPage({ page, onNavigate, initialSearchQuery, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; initialSearchQuery: string; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} initialSearchQuery={initialSearchQuery} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
 const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
+const crmNavPaths = [
+  'm2 11 10-9 10 9M5 10v11h5v-7h4v7h5V10', 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',
+  'M13 7a4 4 0 1 0-8 0 4 4 0 1 0 8 0ZM2 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 4 2m4 0v6m-3-3h6',
+  'M15 8a3 3 0 1 0-6 0 3 3 0 1 0 6 0ZM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M5 6a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6',
+  'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4ZM9 9h6m-6 6h6', 'M3 4h18v13H9l-5 4v-4H3zM7 9h10m-10 4h7',
+  'M3 14h4v7H3zm7-5h4v12h-4zm7-6h4v18h-4z', 'm12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
+  'M9 3h6l1 3 3 1 2 4-2 2v3l-3 3-3-1-3 3-4-2v-3l-3-2V9l3-2 2-1zM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0Z',
+];
 export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: () => void }) {
   const [active, setActive] = React.useState(crmNav[0]);
   const [storeName, setStoreName] = React.useState(store.name);
@@ -95,39 +107,57 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
   const [chatInput, setChatInput] = React.useState('');
   const [chatMessages] = React.useState<{ from: 'user' | 'assistant'; text: string }[]>([]);
   const isDashboard = active === '대시보드';
+  const isSettings = active === '매장 설정';
+  const isReservations = active === '예약·좌석';
+  const isWaiting = active === '웨이팅';
+  const usesNavyLayout = isSettings || isDashboard || isReservations || isWaiting;
+  const [initialLayout, setInitialLayout] = React.useState(false);
+  const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
+  const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
+  const navigate = (next: () => void) => {
+    if (isSettings && settingsNavigation.current) settingsNavigation.current(next);
+    else next();
+  };
   const sendChat = (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); };
+  const openMenu = (label: string) => {
+    if (label === active) return;
+    navigate(() => { setInitialLayout(false); setSettingsStart('1A'); setActive(label); });
+  };
+  const openPos = (visitId: string | null) => { setPosFocusVisitId(visitId); setPosOpen(true); };
+  const exportNotice = () => setToast('내보내기 파일을 준비했습니다.');
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: '#f4f6f5', display: 'flex' }}>
-      <Paper square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, borderRight: '1px solid #e8eeea', display: { xs: 'none', md: 'block' } }}>
-        <Typography fontSize={22} fontWeight={900} color={green} sx={{ mb: 3 }}>EatLog <Typography component="span" color="text.secondary" fontSize={13}>CRM</Typography></Typography>
-        <Button fullWidth sx={{ justifyContent: 'flex-start', mb: 2 }} onClick={onExit}>← 고객 화면</Button>
-        <Stack spacing={0.5}>{crmNav.map((label) => <Button key={label} onClick={() => setActive(label)} variant={active === label ? 'contained' : 'text'} sx={{ justifyContent: 'flex-start' }}>{label}</Button>)}</Stack>
-        <Box sx={{ position: 'absolute', bottom: 18, left: 18 }}><Typography variant="caption" color="text.secondary">{storeName} · {store.role_code}</Typography></Box>
+    <Box sx={{ minHeight: '100vh', bgcolor: settingsColors.background, display: 'flex' }}>
+      <Paper square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, borderRight: '1px solid #e8eeea', display: { xs: 'none', md: 'block' }, ...(usesNavyLayout && { bgcolor: settingsColors.navy, color: '#fff', border: 0, '& .MuiTypography-root, & .MuiButton-root': { fontFamily: settingsFont } }) }}>
+        {usesNavyLayout ? <Box sx={{ mb: 3 }}><Typography fontSize={25} fontWeight={900}>EatLog Biz</Typography><Typography variant="caption" sx={{ color: '#C4D2E0' }}>매장 운영</Typography></Box> : <Typography fontSize={22} fontWeight={900} color={green} sx={{ mb: 3 }}>EatLog <Typography component="span" color="text.secondary" fontSize={13}>CRM</Typography></Typography>}
+        {!usesNavyLayout && <Button fullWidth sx={{ justifyContent: 'flex-start', mb: 2 }} onClick={onExit}>← 고객 화면</Button>}
+        <Stack spacing={0.5}>{crmNav.map((label, index) => <Button key={label} aria-current={active === label ? 'page' : undefined} onClick={() => openMenu(label)} variant={active === label ? 'contained' : 'text'}
+          startIcon={isWaiting ? <svg aria-hidden width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={crmNavPaths[index]} /></svg> : undefined}
+          sx={{ justifyContent: 'flex-start', ...(usesNavyLayout && { boxShadow: 'none', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55', boxShadow: 'none' } }), ...(isWaiting && { minHeight: 48, px: 2, fontSize: 16 }) }}>{label}</Button>)}</Stack>
+        <Box sx={{ position: 'absolute', bottom: 18, left: 18 }}><Typography variant="caption" color={usesNavyLayout ? '#C4D2E0' : 'text.secondary'}>{storeName} · {store.role_code}</Typography></Box>
       </Paper>
-      <Box sx={{ ml: { xs: 0, md: '230px' }, width: '100%', p: { xs: 2, md: 4 }, maxWidth: 1440, mx: { xs: 0, md: 'auto' } }}>
+      <Box sx={usesNavyLayout ? { ml: { md: '230px' }, flex: 1, minWidth: 0 } : { ml: { xs: 0, md: '230px' }, width: '100%', p: { xs: 2, md: 4 }, maxWidth: 1440, mx: { xs: 0, md: 'auto' } }}>
         <Stack component="nav" aria-label="매장 CRM 메뉴" direction="row" spacing={1} sx={{ display: { xs: 'flex', md: 'none' }, overflowX: 'auto', pb: 1.5, mb: 1.5 }}>
-          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => setActive(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</Button>)}
+          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => openMenu(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</Button>)}
         </Stack>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
+        {usesNavyLayout ? <Stack direction="row" justifyContent="space-between" alignItems="center" gap={2} sx={{ px: { xs: 2, md: 3 }, py: 1.5, bgcolor: '#fff', borderBottom: `1px solid ${settingsColors.border}`, color: settingsColors.navy, '& .MuiTypography-root, & .MuiButton-root': { fontFamily: settingsFont } }}>
+          <Typography fontWeight={800}>EatLog / 매장 CRM</Typography>
+          <Button variant="outlined" size="small" sx={{ color: settingsColors.navy }} onClick={() => navigate(onExit)}>고객 화면 전환</Button>
+        </Stack> : <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
           <Box><Button onClick={onExit} sx={{ mb: 0.5, px: 0, minWidth: 0 }}>← 고객 화면</Button><Typography variant="h5" fontWeight={900}>{active}</Typography><Typography variant="body2" color="text.secondary">{storeName} 운영과 고객관리를 한곳에서 확인하세요.</Typography></Box>
           <Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => setToast('최신 매장 정보를 불러왔습니다.')}>새로고침</Button><Button variant="contained" onClick={() => setToast('내보내기 파일을 준비했습니다.')}>내보내기</Button></Stack>
-        </Stack>
+        </Stack>}
         {isDashboard ? (
-          <>
-            <Button variant="contained" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ mb: 2 }}>가상 POS 열기</Button>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2.5 }}>{['오늘 예약', '현재 웨이팅', '오늘 방문', '오늘 매출'].map((label) => <Card key={label} sx={{ flex: 1 }}><CardContent><Typography color="text.secondary">{label}</Typography><Typography variant="h4" fontWeight={900} sx={{ my: 1 }}>—</Typography><Chip size="small" label="실제 데이터 연결 전" /></CardContent></Card>)}</Stack>
-            <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800}>매출 · 방문 추이</Typography><Box sx={{ height: 220, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>분석 API 연결 후 표시됩니다.</Box></CardContent></Card>
-              <Card sx={{ flex: 1 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>오늘 예약 현황</Typography><Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center', color: 'text.secondary' }}>예약 데이터가 없습니다.</Box></CardContent></Card>
-            </Stack>
-            <Card sx={{ mt: 2 }}><CardContent><Typography fontWeight={800} sx={{ mb: 1 }}>다음 고객관리 행동</Typography><Alert severity="info">고객 방문 기록이 쌓이면 이 영역에서 확인할 수 있습니다.</Alert></CardContent></Card>
-          </>
-        ) : active === '예약·좌석' || active === '웨이팅' ? (
-          <CrmBookingPages kind={active} store={currentStore} onOpenPos={(visitId) => { setPosFocusVisitId(visitId); setPosOpen(true); }} />
+          <ThemeProvider theme={settingsTheme}><CrmDashboard storeId={store.store_id} storeName={storeName} onOpenPos={() => openPos(null)} onExport={exportNotice}
+            onReservations={() => openMenu('예약·좌석')} onWaitlist={() => openMenu('웨이팅')} onTables={() => { setInitialLayout(true); setActive('예약·좌석'); }} /></ThemeProvider>
+        ) : isReservations ? (
+          <ThemeProvider theme={settingsTheme}><CrmBookingPages store={currentStore} onOpenPos={openPos} onExport={exportNotice}
+            initialLayout={initialLayout} onEditLayout={() => { setSettingsStart('1B'); setActive('매장 설정'); }} /></ThemeProvider>
+        ) : isWaiting ? (
+          <ThemeProvider theme={settingsTheme}><CrmWaiting key={store.store_id} storeId={store.store_id} onOpenPos={openPos} onExport={exportNotice} /></ThemeProvider>
         ) : active === '고객 CRM' ? (
           <CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} />
         ) : active === '매장 설정' ? (
-          <CrmStoreSettings store={store} onStoreNameChange={setStoreName} />
+          <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
         ) : (
           <>
             <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 2 }}>{['전체', '진행 중', '완료'].map((label) => <Tab key={label} label={label} />)}</Tabs>
@@ -140,7 +170,7 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
             </CardContent></Card>
           </>
         )}
-        {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', bottom: 20, right: 20, zIndex: 20 }}>{toast}</Alert>}
+        {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
       <Dialog open={posOpen} onClose={() => setPosOpen(false)} maxWidth="xl" fullWidth PaperProps={{ sx: { m: { xs: 0, sm: 2 }, width: { xs: '100vw', sm: 'calc(100vw - 32px)' }, height: { xs: '100dvh', sm: 'calc(100dvh - 32px)' }, maxHeight: 'none', borderRadius: { xs: 0, sm: 2 } } }}>
         <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, borderBottom: '1px solid', borderColor: 'divider' }}><Box><Typography variant="h6" fontWeight={900}>가상 POS</Typography><Typography variant="body2" color="text.secondary">{storeName} · 테이블, 메뉴, 방문과 결제</Typography></Box><IconButton aria-label="POS 닫기" onClick={() => setPosOpen(false)}>×</IconButton></DialogTitle>

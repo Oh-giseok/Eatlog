@@ -1,5 +1,11 @@
 # 유즈케이스 추적표
 
+**2026-12-07 웨이팅 디자인 대조 (B03·B04·B35, C07·M04~M06):** B03의 목록과 실시간 현황은 C07·M04~M06의 기존 매장 웨이팅 API를 사용한다. 현장 등록과 앱 접수는 같은 `waitlist_entries` 목록에 표시하며, 호출과 입장은 기존 `seat_allocations` 및 `visits`를 통해 B04·B35의 POS 방문으로 연결한다. 격리 DB에서 현장·앱 접수, 자동·수동 조회, 조회 실패 후 재시도, 호출, 입장과 POS 연결을 확인했다. 매장 QR 접수, 정보 변경 및 매장 측 취소는 미연결 상태다.
+
+**2026-12-07 대시보드·예약/좌석 디자인 대조 (B01·B02, M02·M04~M06):** `EatLog_CRM_Dashboard_Reservations.pdf` 기준으로 기존 매장 예약·웨이팅·방문·POS 좌석 API의 조회 결과를 대시보드에 표시한다. 집계 미연결·조회 오류와 정상 0건을 구분한다. 전화 접수·입장→POS 흐름은 `reservations`, `seat_allocations`, `visits` 기존 계약을 유지한다. 좌석 탭은 발행된 배치도를 읽고 편집은 기존 매장 설정 1B로 연결한다. [V22·V26](verification-scenarios.md)
+
+**2026-12-07 매장 설정 디자인 대조 (M01~M03, B20):** `EatLog_CRM_Store_Settings.pdf` 마지막 페이지 기준으로 1A~1E 조회·수정, 1F 초기 준비 및 고객 공개 화면을 정리했다. 매장 기본 정보와 운영 데이터는 기존 매장 설정 API·엔터티를 사용한다. 1B 삭제 확인은 초안에서 배치를 제외하며 등록 테이블과 기존 예약을 보존한다. 매장 대표 사진·분류·연락처·소개는 설정 API에서 지원하지 않아 입력을 추가하지 않았다. 기존 [V25·V34·V35·V38·V39](verification-scenarios.md) 흐름에 맞춰 설정 조회·저장·발행·권한 경계를 유지한다.
+
 **2026-12-07 M01·C02·C04/B20·CM03 2단계 공개·검색:** 점주 `POST /stores/{store_id}/settings/publication`은 1F 준비 검사와 매장 잠금 후 `stores.is_published`를 전환하고 `store_publication_events`에 한 번 기록한다. 미준비·타 매장·직원은 거부하며 재요청은 중복 이력을 만들지 않는다. CRM 매장 설정 상단은 점주 전용 공개 버튼·상태를, 1F 탭은 준비 항목을 표시한다. 기존 고객 검색·상세 API는 공개 활성 매장만 조회하므로 공개 후 매장명·활성 메뉴명 검색과 상세에서 같은 `store_id`가 노출된다. 고객 홈 검색어 Enter는 실제 검색 화면에 전달한다. 고객 홈의 고정 예시 매장·추천·혜택은 제거했다. [2단계 계약](../architecture/store-publication-stage-2-contract.md)·[V38·V39](verification-scenarios.md).
 
 **2026-12-07 A01·A02 인증 상태 조회 타임아웃:** 웹의 인증 API 요청이 12초 내 응답하지 않으면 로딩을 종료하고 API 실행 상태·프록시 포트를 확인하라는 메시지를 표시한다. OAuth/DB 스키마와 마이그레이션은 변경하지 않았다. [V37](verification-scenarios.md)는 미실행이다.

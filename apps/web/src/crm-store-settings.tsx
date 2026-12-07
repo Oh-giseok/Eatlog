@@ -1,5 +1,7 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { ThemeProvider } from '@mui/material/styles';
+import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
 import type { StoreAccess } from './auth-client';
 import { FreeFloorPlanDraft, type DraftTable } from './free-floor-plan-draft';
 import { settingsRequest, uploadMenuImage } from './store-settings-client';
@@ -100,15 +102,27 @@ function buildWeekly(week: Day[]): WeeklyPeriod[] {
   return periods;
 }
 
-export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange }: { store: StoreAccess | null; previewOnly?: boolean; onStoreNameChange?: (name: string) => void }) {
+type NavigationGuard = React.MutableRefObject<((next: () => void) => void) | null>;
+type Feedback = { title: string; message: string; retry?: () => void; onDismiss?: () => void };
+
+export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A', onStoreNameChange, navigationGuard, onStart }: { store: StoreAccess | null; previewOnly?: boolean; initialStep?: '1A' | '1B'; onStoreNameChange?: (name: string) => void; navigationGuard?: NavigationGuard; onStart?: () => void }) {
   const [active, setActive] = React.useState<Step>(() => {
     const requested = new URLSearchParams(window.location.search).get('step');
-    return previewOnly && (requested === '1B' || requested === '1E') ? requested : '1A';
+    return previewOnly && (requested === '1B' || requested === '1E') ? requested : initialStep;
   });
   const [loading, setLoading] = React.useState(!previewOnly);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const [editing, setEditing] = React.useState(false);
+  const [menuSelection, setMenuSelection] = React.useState<string | null>(null);
+  const [menuQuery, setMenuQuery] = React.useState('');
+  const [exceptionSelection, setExceptionSelection] = React.useState<string | null>(null);
+  const [publication, setPublication] = React.useState<'check' | 'preview' | 'complete'>('check');
+  const [readyDialog, setReadyDialog] = React.useState(false);
+  const [feedback, setFeedback] = React.useState<Feedback | null>(null);
+  const [leave, setLeave] = React.useState<(() => void) | null>(null);
+  const editSnapshot = React.useRef<{ value: string; restore: () => void } | null>(null);
   const [settings, setSettings] = React.useState<StoreSettings | null>(null);
   const [name, setName] = React.useState(store?.name ?? '');
   const [address, setAddress] = React.useState('');
@@ -128,8 +142,42 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
   const [policyConfirmed, setPolicyConfirmed] = React.useState(false);
   const policyAttempt = React.useRef<{ fingerprint: string; key: string } | null>(null);
   const nextTableId = React.useRef(1);
+  const persistedTables = React.useRef<StoreTable[]>([]);
+  const pendingPlan = React.useRef<FloorPlan | null>(null);
   const base = store ? `/stores/${encodeURIComponent(store.store_id)}` : '';
   const policyTimezone = settings?.timezone || 'Asia/Seoul';
+  const editorValue = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) =>
+    JSON.stringify([name, address, timezone, tables, menuRows, week, exceptionRows, policyValue]);
+  const dirty = editSnapshot.current !== null && editSnapshot.current.value !== editorValue();
+  const beginEditing = () => startEditor();
+  const startEditor = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) => {
+    editSnapshot.current = { value: editorValue(policyValue, menuRows, exceptionRows), restore: () => {
+      setName(name); setAddress(address); setTimezone(timezone); setTables(tables);
+      setMenus(menus); setWeek(week); setExceptions(exceptions); setPolicy(policy);
+    } };
+    setPolicy(policyValue); setMenus(menuRows); setExceptions(exceptionRows);
+    setEditing(true);
+  };
+  const closeEditor = () => {
+    editSnapshot.current = null;
+    setEditing(false); setMenuSelection(null); setExceptionSelection(null);
+  };
+  const requestLeave = (next: () => void) => {
+    if (busy) return;
+    const discard = () => { editSnapshot.current?.restore(); closeEditor(); setPolicyReviewOpen(false); next(); };
+    if (dirty) setLeave(() => discard);
+    else discard();
+  };
+  React.useEffect(() => {
+    if (navigationGuard) navigationGuard.current = requestLeave;
+    return () => { if (navigationGuard) navigationGuard.current = null; };
+  });
+  React.useEffect(() => {
+    if (!dirty) return;
+    const preventUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', preventUnload);
+    return () => window.removeEventListener('beforeunload', preventUnload);
+  }, [dirty]);
 
   React.useEffect(() => {
     setPolicy(blankPolicy()); setPolicyState(null); setReadiness(null); setPolicyReviewOpen(false);
@@ -151,6 +199,8 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
       ?? plans.find((item) => item.status === 'published' && item.effective_to === null)
       ?? plans[0] ?? null;
     const placements = new Map(currentPlan?.placements.map((item) => [item.table_id, item]));
+    persistedTables.current = resources;
+    pendingPlan.current = currentPlan?.status === 'draft' ? currentPlan : null;
     setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone);
     setPolicyState(policies); setReadiness(publication);
     onStoreNameChange?.(info.name);
@@ -184,9 +234,20 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
 
   const perform = async (action: () => Promise<unknown>, success: string) => {
     setBusy(true); setError(''); setNotice('');
-    try { await action(); await reload(); setNotice(success); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : '요청을 처리하지 못했습니다.'); }
+    try {
+      await action();
+      setFeedback({ title: '저장이 완료되었습니다.', message: success, onDismiss: refreshAfterSave });
+    }
+    catch (cause) {
+      setFeedback({ title: '저장에 실패했습니다.', message: cause instanceof Error ? cause.message : '요청을 처리하지 못했습니다.', retry: () => void perform(action, success) });
+    }
     finally { setBusy(false); }
+  };
+  const refreshAfterSave = () => {
+    closeEditor();
+    setLoading(true);
+    void reload().catch(() => setError('저장은 완료됐지만 최신 정보를 불러오지 못했습니다. 서버에서 다시 조회해 주세요.'))
+      .finally(() => setLoading(false));
   };
 
   const saveBasic = () => void perform(async () => {
@@ -194,44 +255,70 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
     await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone }) });
   }, '기본 정보를 저장했습니다.');
 
-  const saveTable = (table: DraftTable) => void perform(async () => {
+  const saveTable = async (table: DraftTable, rememberId: (id: string) => void) => {
     const min_capacity = Number(table.minimum), max_capacity = Number(table.maximum);
     if (!table.name.trim() || !Number.isInteger(min_capacity) || !Number.isInteger(max_capacity)
         || min_capacity < 1 || max_capacity < min_capacity || !table.status) throw new Error('테이블 이름·인원·사용 상태를 확인해 주세요.');
-    if (table.tableId) {
-      await settingsRequest(`${base}/settings/tables/${encodeURIComponent(table.tableId)}`, { method: 'PATCH',
-        body: JSON.stringify({ label: table.name.trim(), min_capacity, max_capacity, is_active: table.status === 'active' }) });
-    } else {
+    const payload = { label: table.name.trim(), min_capacity, max_capacity, is_active: table.status === 'active' };
+    let tableId = table.tableId;
+    if (!tableId) {
       const created = await settingsRequest<StoreTable>(`${base}/settings/tables`, { method: 'POST',
-        body: JSON.stringify({ label: table.name.trim(), min_capacity, max_capacity }) });
-      if (table.status === 'inactive') await settingsRequest(`${base}/settings/tables/${created.table_id}`, {
-        method: 'PATCH', body: JSON.stringify({ is_active: false }),
-      });
+        body: JSON.stringify({ label: payload.label, min_capacity, max_capacity }) });
+      tableId = created.table_id;
+      rememberId(tableId);
+      setTables((rows) => rows.map((row) => row.id === table.id ? { ...row, tableId } : row));
+      persistedTables.current.push(created);
     }
-  }, '테이블을 저장했습니다. 배치도 초안을 저장해 위치를 반영하세요.');
+    const server = persistedTables.current.find((item) => item.table_id === tableId);
+    if (!server || server.label !== payload.label || server.min_capacity !== min_capacity || server.max_capacity !== max_capacity || server.is_active !== payload.is_active) {
+      await settingsRequest(`${base}/settings/tables/${encodeURIComponent(tableId)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      persistedTables.current = [...persistedTables.current.filter((item) => item.table_id !== tableId), { table_id: tableId, ...payload }];
+    }
+    return tableId;
+  };
 
-  const savePlan = () => void perform(async () => {
+  const savePlan = () => {
+    const savedIds = new Map<number, string>();
+    void perform(async () => {
     const placed = tables.filter((table) => table.x !== null && table.y !== null);
-    if (!placed.length) throw new Error('배치할 테이블이 없습니다.');
-    if (placed.some((table) => !table.tableId || table.status !== 'active')) throw new Error('배치한 테이블을 먼저 사용 상태로 저장해 주세요.');
-    let draft = plan?.status === 'draft' ? plan : null;
-    if (!draft) draft = await settingsRequest<FloorPlan>(`${base}/settings/floor-plans/drafts`, {
+    if (placed.some((table) => table.status !== 'active')) throw new Error('배치한 테이블은 사용 상태여야 합니다.');
+    for (const table of tables) {
+      if (!table.name.trim() || !Number.isInteger(Number(table.minimum)) || !Number.isInteger(Number(table.maximum))
+          || Number(table.minimum) < 1 || Number(table.maximum) < Number(table.minimum) || !table.status) {
+        throw new Error('테이블 이름·인원·사용 상태를 확인해 주세요.');
+      }
+    }
+    if (!placed.length && plan?.placements.length) throw new Error('배치도에 테이블이 한 개 이상 필요합니다.');
+    for (const table of tables) {
+      const tableId = await saveTable({ ...table, tableId: savedIds.get(table.id) ?? table.tableId }, (id) => savedIds.set(table.id, id));
+      savedIds.set(table.id, tableId);
+    }
+    if (!placed.length) return;
+    let draft = pendingPlan.current;
+    if (!draft) draft = pendingPlan.current = await settingsRequest<FloorPlan>(`${base}/settings/floor-plans/drafts`, {
       method: 'POST', body: JSON.stringify({ canvas_width: canvasWidth, canvas_height: canvasHeight }),
     });
     await settingsRequest(`${base}/settings/floor-plans/${draft.floor_plan_id}/placements`, { method: 'PUT',
-      body: JSON.stringify({ placements: placed.map((table) => ({ table_id: table.tableId, x: table.x, y: table.y,
+      body: JSON.stringify({ placements: placed.map((table) => ({ table_id: savedIds.get(table.id), x: table.x, y: table.y,
         width: table.width, height: table.height, rotation: 0, shape_code: 'rectangle' })) }),
     });
-  }, '배치도 초안을 저장했습니다. POS 반영에는 발행이 필요합니다.');
+    }, '테이블과 배치도 변경을 저장했습니다. 배치도는 발행 후 POS에 반영됩니다.');
+  };
 
-  const publishPlan = () => void perform(async () => {
-    if (!plan || plan.status !== 'draft') throw new Error('먼저 배치도 초안을 저장해 주세요.');
-    await settingsRequest(`${base}/settings/floor-plans/${plan.floor_plan_id}/publish`, { method: 'POST' });
-    const posTables = await settingsRequest<{ table_id: string }[]>(`${base}/visits/tables`);
-    if (!plan.placements.every((item) => posTables.some((table) => table.table_id === item.table_id))) {
-      throw new Error('발행은 완료됐지만 POS 조회 결과를 확인하지 못했습니다. 다시 조회해 주세요.');
-    }
-  }, '배치도를 발행했고 POS 테이블 조회도 확인했습니다.');
+  const publishPlan = () => {
+    let published = false;
+    void perform(async () => {
+      if (!plan || plan.status !== 'draft') throw new Error('먼저 배치도 초안을 저장해 주세요.');
+      if (!published) {
+        await settingsRequest(`${base}/settings/floor-plans/${plan.floor_plan_id}/publish`, { method: 'POST' });
+        published = true;
+      }
+      const posTables = await settingsRequest<{ table_id: string }[]>(`${base}/visits/tables`);
+      if (!plan.placements.every((item) => posTables.some((table) => table.table_id === item.table_id))) {
+        throw new Error('발행은 완료됐지만 POS 조회 결과를 확인하지 못했습니다. 다시 조회해 주세요.');
+      }
+    }, '배치도를 발행했고 POS 테이블 조회도 확인했습니다.');
+  };
 
   const changeMenu = (localId: string, change: Partial<MenuRow>) => setMenus((rows) => rows.map((row) => row.localId === localId ? { ...row, ...change } : row));
   const saveMenu = (item: MenuRow) => void perform(async () => {
@@ -308,142 +395,206 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
       policyAttempt.current = { fingerprint, key };
       const result = await settingsRequest<StorePolicyState>(`${base}/settings/policies`, { method: 'POST', body: JSON.stringify({ ...payload, request_key: key }) });
       setPolicyState(result);
-      await reload();
       policyAttempt.current = null;
-      setPolicy(blankPolicy()); setPolicyReviewOpen(false); setPolicyConfirmed(false);
-      setNotice(payload.activation === 'now' ? '새 정책이 적용됐습니다.' : '새 정책이 예정 시각에 적용됩니다.');
+      setPolicyReviewOpen(false); setPolicyConfirmed(false);
+      setFeedback({ title: '저장이 완료되었습니다.', message: payload.activation === 'now' ? '새 정책이 적용됐습니다.' : '새 정책이 예정 시각에 적용됩니다.', onDismiss: () => { setPolicy(blankPolicy()); refreshAfterSave(); } });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '정책을 발행하지 못했습니다.');
+      setPolicyReviewOpen(false);
+      setFeedback({ title: '저장에 실패했습니다.', message: cause instanceof Error ? cause.message : '정책을 발행하지 못했습니다.', retry: () => void publishPolicy() });
     } finally { setBusy(false); }
   };
 
   const publishStore = async () => {
     if (!store || previewOnly || busy || settings?.role_code !== 'owner' || !readiness?.ready || readiness.is_published) return;
-    if (!window.confirm(`${settings.name} 매장을 고객 검색에 공개할까요?`)) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const result = await settingsRequest<StorePublicationReadiness>(`${base}/settings/publication`, { method: 'POST' });
       setReadiness(result);
-      await reload();
-      setNotice('매장을 공개했습니다. 이제 고객이 매장명이나 메뉴명으로 검색할 수 있습니다.');
+      if (result.is_published) setPublication('complete');
+      await reload().catch(() => setError('매장은 공개됐지만 최신 상태를 다시 조회하지 못했습니다.'));
     } catch (cause) {
       await reload().catch(() => undefined);
-      setError(cause instanceof Error ? cause.message : '매장을 공개하지 못했습니다.');
+      setFeedback({ title: '공개에 실패했습니다.', message: cause instanceof Error ? cause.message : '매장을 공개하지 못했습니다.', retry: () => void publishStore() });
     } finally { setBusy(false); }
   };
 
-  return <Stack spacing={2}>
+  const stage = stepInfo.find((step) => step.id === active)!;
+  const heading = active === '1A' ? '매장 정보' : active === '1C' ? '메뉴 관리' : stage.title;
+  const selectedMenu = menus.find((item) => item.localId === menuSelection);
+  const title = active === '1F' && publication !== 'check' ? (publication === 'complete' ? '매장 공개 완료' : '매장 공개')
+    : active === '1C' && selectedMenu ? `1C. 메뉴 ${selectedMenu.menu_item_id ? '수정' : '추가'}`
+    : `${active}. ${active === '1F' ? '초기 운영 준비' : heading}${active === '1F' || active === '1C' ? '' : editing && exceptionSelection === null ? ' 수정' : ' 조회'}`;
+  const canWrite = !busy && !loading && !previewOnly && Boolean(store);
+  const cancel = () => requestLeave(() => {});
+  const selectStep = (step: Step) => {
+    if (step !== active) requestLeave(() => { setActive(step); setPublication('check'); });
+  };
+  const shownMenus = menus.filter((item) => item.menu_item_id && `${item.name} ${item.description ?? ''}`.toLocaleLowerCase().includes(menuQuery.trim().toLocaleLowerCase()));
+  const readinessSteps = stepInfo.flatMap((step) => {
+    const checks = readiness?.checks.filter((check) => check.step === step.id) ?? [];
+    return checks.length ? [{ ...step, complete: checks.every((check) => check.complete), missing: checks.filter((check) => !check.complete) }] : [];
+  });
+  const editMenu = (item?: MenuRow) => {
+    const row = item ?? newMenuRow();
+    startEditor(policy, item ? menus : [...menus, row]);
+    setMenuSelection(row.localId);
+  };
+  const editException = (item?: ExceptionRow) => {
+    const row = item ?? newExceptionRow();
+    startEditor(policy, menus, item ? exceptions : [...exceptions, row]);
+    setExceptionSelection(row.localId);
+  };
+
+  return <ThemeProvider theme={settingsTheme}><Stack component="section" spacing={2} sx={{ mx: 'auto', maxWidth: 1440, p: { xs: 2, md: 3 }, minWidth: 0, fontFamily: settingsFont, color: settingsColors.navy, bgcolor: settingsColors.background }}>
     {previewOnly && <Alert severity="warning">개발 미리보기입니다. 로그인한 매장이 없어 저장은 비활성화됩니다.</Alert>}
     {loading && <Alert severity="info">매장 설정을 불러오는 중입니다…</Alert>}
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
     {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
-    <Card><CardContent>
-      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}>
-        <Box><Typography variant="h6" fontWeight={900}>매장 설정 진행</Typography><Typography variant="body2" color="text.secondary">{settings ? `${settings.name} · ${settings.is_published ? '고객 공개' : '고객 비공개'}` : store?.name ?? '매장 정보 없음'}</Typography></Box>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Button variant="outlined" disabled={!store || busy || previewOnly} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
-          {readiness?.is_published ? <Chip color="success" label="고객에게 공개 중" /> : <Button variant="contained" disabled={!readiness?.ready || settings?.role_code !== 'owner' || busy || loading || previewOnly || !store} onClick={() => void publishStore()}>매장 공개</Button>}
-        </Stack>
-      </Stack>
-      {readiness && !readiness.is_published && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{readiness.ready ? '공개 준비 완료 · 점주가 매장 공개 버튼을 누르면 고객 검색에 표시됩니다.' : `공개 전 필수 설정 ${readiness.missing.length}개 미완료 · 1F 공개 준비에서 확인하세요.`}</Typography>}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 2 }}>
-        {stepInfo.map((step) => <Button key={step.id} onClick={() => setActive(step.id)} variant={active === step.id ? 'contained' : 'outlined'} sx={{ flex: 1, justifyContent: 'flex-start', textAlign: 'left' }}>
-          <Box><Typography fontWeight={800}>{step.id}　{step.title}</Typography><Typography variant="caption">{step.summary}</Typography></Box>
-        </Button>)}
-      </Stack>
-      {settings && <Stack direction="row" flexWrap="wrap" gap={1} sx={{ mt: 2 }}>
-        {Object.entries(settings.setup_progress).map(([key, done]) => <Chip key={key} size="small" color={done ? 'success' : 'default'} label={`${key}: ${done ? '저장됨' : '미설정'}`} />)}
+    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
+      <Typography component="h1" variant="h5" fontWeight={900}>{title}</Typography>
+      {!editing && <Stack direction="row" spacing={1} alignItems="center">
+        {readiness?.is_published && <Chip size="small" label="고객 공개 중" />}
+        <Button variant="outlined" disabled={!canWrite} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
       </Stack>}
-    </CardContent></Card>
+    </Stack>
+    <Box component="nav" aria-label="매장 설정 단계" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 1 }}>
+      {stepInfo.filter((step) => step.id !== '1F' || !readiness?.is_published || active === '1F').map((step) =>
+        <Button key={step.id} onClick={() => selectStep(step.id)} variant="outlined" aria-current={active === step.id ? 'step' : undefined} sx={{ bgcolor: active === step.id ? settingsColors.selected : '#fff', minHeight: 40 }}>{step.id} {step.id === '1F' ? '초기 운영 준비' : step.title}</Button>)}
+    </Box>
 
-    {active === '1A' && <Card><CardContent><Stack spacing={2}>
-      <Typography variant="h6" fontWeight={900}>1A 기본 정보</Typography><Divider />
+    {active === '1A' && <><Card><CardContent><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
+      <Stack spacing={1}><Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.selected, borderRadius: 1, display: 'grid', placeItems: 'center' }}><Typography variant="body2" color="text.secondary">대표 사진 미지원</Typography></Box>
+        <Typography variant="h6" fontWeight={900}>{settings?.name || store?.name || '등록된 매장 정보 없음'}</Typography></Stack>
+      <Stack spacing={2}>
+      {editing ? <>
       <TextField label="매장 이름" value={name} onChange={(event) => setName(event.target.value)} size="small" fullWidth />
       <TextField label="주소" value={address} onChange={(event) => setAddress(event.target.value)} size="small" fullWidth />
       <TextField label="시간대" value={timezone} onChange={(event) => setTimezone(event.target.value)} size="small" fullWidth helperText="현재 예약·웨이팅이 있으면 시간대 변경이 거부될 수 있습니다." />
-      <Alert severity="info">신규 매장은 비공개입니다. 이 저장 버튼으로 고객 공개 상태는 바뀌지 않습니다.</Alert>
-      <Box><Button variant="contained" disabled={busy || loading || !store || previewOnly} onClick={saveBasic}>기본 정보 저장</Button></Box>
-    </Stack></CardContent></Card>}
+      </> : <>
+        <Button variant="outlined" sx={{ alignSelf: 'flex-end' }} onClick={beginEditing} disabled={loading}>수정하기</Button>
+        <Stack component="dl" spacing={1.5} sx={{ m: 0 }}>
+          {([['매장명', settings?.name], ['주소', settings?.address], ['시간대', settings?.timezone]]).map(([label, value]) =>
+            <Box key={label} sx={{ pb: 1.5, borderBottom: '1px solid', borderColor: 'divider', overflowWrap: 'anywhere' }}><Typography component="dt" variant="body2" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }}>{value || '—'}</Typography></Box>)}
+        </Stack>
+      </>}
+      </Stack>
+    </Box></CardContent></Card>
+    {editing && <Stack direction="row" justifyContent="flex-end" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite} onClick={saveBasic}>저장하기</Button></Stack>}</>}
 
-    {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} onAdd={() => {
-      setTables((rows) => [...rows, { id: nextTableId.current++, name: '', minimum: '1', maximum: '4', status: 'active', x: null, y: null, width: 100, height: 70 }]);
-    }} onSaveTable={saveTable} onSaveDraft={savePlan} onPublish={publishPlan} busy={busy || loading}
+    {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} editing={editing} dirty={dirty} onEdit={beginEditing} onCancel={cancel} onAdd={() => {
+      const id = nextTableId.current++;
+      setTables((rows) => [...rows, { id, name: '', minimum: '1', maximum: '4', status: 'active', x: null, y: null, width: Math.min(100, canvasWidth - 1), height: Math.min(70, canvasHeight - 1) }]);
+      return id;
+    }} onSaveDraft={savePlan} onPublish={publishPlan} busy={busy || loading}
       planStatus={plan?.status ?? 'none'} previewOnly={previewOnly || !store}
       canvasWidth={canvasWidth} canvasHeight={canvasHeight} />}
 
     {active === '1C' && <Card><CardContent><Stack spacing={2}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}><Box><Typography variant="h6" fontWeight={900}>1C 메뉴·가격·이미지</Typography><Typography variant="body2" color="text.secondary">저장한 활성 메뉴는 같은 매장의 POS 목록에 반영됩니다.</Typography></Box><Button variant="outlined" onClick={() => setMenus((rows) => [...rows, newMenuRow()])}>＋ 메뉴 추가</Button></Stack>
-      {menus.length === 0 && <Paper variant="outlined" sx={{ p: 3, textAlign: 'center' }}>등록된 메뉴가 없습니다.</Paper>}
-      {menus.map((item) => <Paper key={item.localId} variant="outlined" sx={{ p: 2 }}><Stack spacing={1.5}>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
+      {menuSelection === null ? <>
+        <Stack direction="row" justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={800}>메뉴 목록</Typography><Button variant="contained" disabled={busy || loading} onClick={() => editMenu()}>＋ 메뉴 추가</Button></Stack>
+        <TextField label="메뉴 검색" size="small" value={menuQuery} onChange={(event) => setMenuQuery(event.target.value)} sx={{ maxWidth: 320 }} />
+        <TableContainer><Table size="small" aria-label="메뉴 목록"><TableHead sx={{ bgcolor: settingsColors.background }}><TableRow>
+          {['메뉴명', '설명', '가격', '판매 상태', '관리'].map((label) => <TableCell key={label}>{label}</TableCell>)}
+        </TableRow></TableHead><TableBody>
+          {shownMenus.map((item) => <TableRow key={item.localId}><TableCell><Stack direction="row" gap={1} alignItems="center">
+            {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 0.5 }} />}
+            {item.name}
+          </Stack></TableCell><TableCell>{item.description}</TableCell><TableCell>{Number(item.current_price).toLocaleString('ko-KR')} {item.currency}</TableCell><TableCell>{item.is_active ? '판매 중' : '판매 중지'}</TableCell><TableCell><Button variant="outlined" size="small" onClick={() => editMenu(item)}>수정</Button></TableCell></TableRow>)}
+          {!shownMenus.length && <TableRow><TableCell colSpan={5} align="center">{menuQuery ? '검색 결과가 없습니다.' : '등록된 메뉴가 없습니다.'}</TableCell></TableRow>}
+        </TableBody></Table></TableContainer>
+      </> : menus.filter((item) => item.localId === menuSelection).map((item) => <Box key={item.localId} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
+        <Stack spacing={1}>
+          {item.image_url ? <Box component="img" src={`/api${item.image_url}`} alt={`${item.name || '메뉴'} 이미지`} sx={{ width: '100%', aspectRatio: '1.2', objectFit: 'cover', borderRadius: 1 }} /> : <Box sx={{ aspectRatio: '1.2', bgcolor: settingsColors.selected, display: 'grid', placeItems: 'center', borderRadius: 1 }}><Typography color="text.secondary">메뉴 사진</Typography></Box>}
+          <Button variant="outlined" component="label" disabled={!canWrite}>사진 변경<input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => uploadImage(item, event.target.files?.[0])} /></Button>
+          {item.image_asset_id && <Button onClick={() => changeMenu(item.localId, { image_asset_id: null, image_url: null })}>이미지 연결 해제</Button>}
+        </Stack>
+        <Stack spacing={2}>
           <TextField label="메뉴명" size="small" value={item.name} onChange={(event) => changeMenu(item.localId, { name: event.target.value })} sx={{ flex: 2 }} />
+          <Stack direction={{ xs: 'column', sm: 'row' }} gap={1}>
           <TextField label="가격" type="number" size="small" value={item.current_price} onChange={(event) => changeMenu(item.localId, { current_price: event.target.value })} inputProps={{ min: 0.01, step: 0.01 }} sx={{ flex: 1 }} />
-          <TextField label="통화" size="small" value={item.currency} onChange={(event) => changeMenu(item.localId, { currency: event.target.value.toUpperCase() })} sx={{ width: 100 }} />
+          <TextField label="통화" size="small" value={item.currency} onChange={(event) => changeMenu(item.localId, { currency: event.target.value.toUpperCase() })} sx={{ flex: 1 }} />
+          </Stack>
+          <TextField label="메뉴 설명" multiline minRows={3} size="small" value={item.description ?? ''} onChange={(event) => changeMenu(item.localId, { description: event.target.value })} fullWidth />
           <TextField select label="판매 상태" size="small" value={item.is_active ? 'active' : 'inactive'} onChange={(event) => changeMenu(item.localId, { is_active: event.target.value === 'active' })} sx={{ minWidth: 120 }}><MenuItem value="active">판매</MenuItem><MenuItem value="inactive">판매 중지</MenuItem></TextField>
+          <Stack direction="row" justifyContent="flex-end" gap={1} flexWrap="wrap">
+            {item.menu_item_id && <Button color="error" sx={{ mr: 'auto' }} disabled={!canWrite} onClick={() => deleteMenu(item)}>메뉴 삭제</Button>}
+            <Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button>
+            <Button variant="contained" disabled={!canWrite} onClick={() => saveMenu(item)}>저장하기</Button>
+          </Stack>
         </Stack>
-        <TextField label="메뉴 설명" size="small" value={item.description ?? ''} onChange={(event) => changeMenu(item.localId, { description: event.target.value })} fullWidth />
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name || '메뉴'} 이미지`} sx={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 1 }} />}
-          <Button variant="outlined" component="label" disabled={busy || previewOnly || !store}>이미지 업로드<input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => uploadImage(item, event.target.files?.[0])} /></Button>
-          {item.image_asset_id && <Button variant="text" onClick={() => changeMenu(item.localId, { image_asset_id: null, image_url: null })}>이미지 연결 해제</Button>}
-          <Button variant="contained" disabled={busy || previewOnly || !store} onClick={() => saveMenu(item)}>{item.menu_item_id ? '메뉴 수정 저장' : '메뉴 등록'}</Button>
-          <Button color="error" disabled={busy || previewOnly || !store} onClick={() => deleteMenu(item)}>{item.menu_item_id ? '영구 삭제' : '입력 취소'}</Button>
-        </Stack>
-      </Stack></Paper>)}
+      </Box>)}
     </Stack></CardContent></Card>}
 
     {active === '1D' && <Stack spacing={2}>
       <Card><CardContent><Stack spacing={1.5}>
-        <Box><Typography variant="h6" fontWeight={900}>1D 주간 영업시간</Typography><Typography variant="body2" color="text.secondary">매장 시간대의 현지 시각입니다. 저장 후 새 예약·웨이팅 가능 시간에 반영됩니다.</Typography></Box>
+        <Stack direction="row" justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={800}>주간 영업시간</Typography>
+          {(!editing || exceptionSelection !== null) && <Button variant="outlined" disabled={loading || editing} onClick={beginEditing}>수정하기</Button>}
+        </Stack>
         {weekUnsupported && <Alert severity="warning">기존 설정에 한 요일의 복수 영업·브레이크 구간이 있습니다. 이 화면에서 저장하면 일부 구간이 사라질 수 있어 저장을 막았습니다.</Alert>}
         <Divider />
-        {week.map((day, index) => <Paper key={weekdays[index]} variant="outlined" sx={{ p: 1.5 }}><Stack spacing={1}>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
-            <Typography fontWeight={800} sx={{ minWidth: 75 }}>{weekdays[index]}</Typography>
-            <TextField select size="small" label="운영 상태" value={day.mode} onChange={(event) => changeDay(index, { mode: event.target.value as Day['mode'] })} sx={{ minWidth: 150 }}><MenuItem value="unset">미설정</MenuItem><MenuItem value="open">영업</MenuItem><MenuItem value="closed">휴무</MenuItem></TextField>
-          </Stack>
-          {day.mode === 'open' && <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
-            {([['영업 시작', 'open'], ['영업 종료', 'close'], ['브레이크 시작', 'breakStart'], ['브레이크 종료', 'breakEnd']] as const).map(([label, field]) => <TextField key={field} type="time" size="small" label={label} value={day[field]} onChange={(event) => changeDay(index, { [field]: event.target.value })} InputLabelProps={{ shrink: true }} sx={{ flex: 1 }} />)}
-            <Button variant={day.overnight ? 'contained' : 'outlined'} onClick={() => changeDay(index, { overnight: !day.overnight })}>{day.overnight ? '다음 날 종료' : '자정 넘김'}</Button>
-          </Stack>}
-        </Stack></Paper>)}
-        <Box><Button variant="contained" disabled={busy || loading || previewOnly || !store || weekUnsupported} onClick={saveWeek}>주간 영업시간 저장</Button></Box>
+        {(!editing || exceptionSelection !== null) ? <TableContainer><Table size="small" aria-label="주간 영업시간"><TableHead sx={{ bgcolor: settingsColors.background }}><TableRow>
+          {['요일', '영업', '시작', '종료', '휴게시간', '자정 넘김'].map((value) => <TableCell key={value}>{value}</TableCell>)}
+        </TableRow></TableHead><TableBody>{week.map((day, i) => <TableRow key={weekdays[i]}>
+          {[weekdays[i], day.mode === 'open' ? '영업' : day.mode === 'closed' ? '휴무' : '미설정', day.open || '—', day.close || '—', day.breakStart && day.breakEnd ? `${day.breakStart} ~ ${day.breakEnd}` : '—', day.overnight ? '예' : '아니요'].map((value, column) => <TableCell key={column} sx={{ whiteSpace: 'nowrap' }}>{value}</TableCell>)}
+        </TableRow>)}</TableBody></Table></TableContainer> : <>
+        <TableContainer><Table size="small" aria-label="주간 영업시간 수정" sx={{ minWidth: 700 }}>
+          <TableHead sx={{ bgcolor: settingsColors.background }}><TableRow>{['요일', '운영 상태', '영업 시작', '영업 종료', '브레이크 시작', '브레이크 종료', '자정 넘김'].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+          <TableBody>{week.map((day, index) => <TableRow key={weekdays[index]}>
+            <TableCell component="th" scope="row" sx={{ whiteSpace: 'nowrap' }}>{weekdays[index]}</TableCell>
+            <TableCell><TextField select size="small" label={`${weekdays[index]} 운영 상태`} value={day.mode} onChange={(event) => changeDay(index, { mode: event.target.value as Day['mode'] })} sx={{ minWidth: 95 }}><MenuItem value="unset">미설정</MenuItem><MenuItem value="open">영업</MenuItem><MenuItem value="closed">휴무</MenuItem></TextField></TableCell>
+            {([['영업 시작', 'open'], ['영업 종료', 'close'], ['브레이크 시작', 'breakStart'], ['브레이크 종료', 'breakEnd']] as const).map(([label, field]) => <TableCell key={field}><SettingsTimeField label={`${weekdays[index]} ${label}`} value={day[field]} disabled={day.mode !== 'open'} onChange={(value) => changeDay(index, { [field]: value })} /></TableCell>)}
+            <TableCell><Switch checked={day.overnight} disabled={day.mode !== 'open'} onChange={(_, checked) => changeDay(index, { overnight: checked })} inputProps={{ 'aria-label': `${weekdays[index]} 자정 넘김` }} /></TableCell>
+          </TableRow>)}</TableBody>
+        </Table></TableContainer>
+        <Stack direction="row" justifyContent="flex-end" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite || weekUnsupported} onClick={saveWeek}>일괄 저장</Button></Stack>
+        </>}
       </Stack></CardContent></Card>
       <Card><CardContent><Stack spacing={1.5}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}><Box><Typography variant="h6" fontWeight={900}>날짜별 휴무·특별 영업</Typography><Typography variant="body2" color="text.secondary">해당 영업 시작일의 정규 일정 전체를 대체합니다. 특별 영업은 한 구간만 지원합니다.</Typography></Box><Button variant="outlined" onClick={() => setExceptions((rows) => [...rows, newExceptionRow()])}>＋ 날짜 예외 추가</Button></Stack>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={800}>날짜별 예외 영업</Typography><Button variant="outlined" disabled={editing || loading} onClick={() => editException()}>＋ 예외 추가</Button></Stack>
         {exceptions.length === 0 && <Paper variant="outlined" sx={{ p: 3, textAlign: 'center' }}>등록된 날짜 예외가 없습니다.</Paper>}
-        {exceptions.map((item) => <Paper key={item.localId} variant="outlined" sx={{ p: 1.5 }}><Stack spacing={1}>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'center' }}>
+        {exceptions.filter((item) => item.saved).map((item) => <Stack key={item.localId} direction="row" alignItems="center" justifyContent="space-between" gap={1} sx={{ borderBottom: '1px solid', borderColor: 'divider', py: 1 }}>
+          <Typography>{item.date} · {item.is_closed ? '휴무' : `${item.starts_at} ~ ${item.ends_at}`}{item.note ? ` · ${item.note}` : ''}</Typography>
+          <Button variant="outlined" disabled={editing} onClick={() => editException(item)}>수정</Button>
+        </Stack>)}
+        {exceptions.filter((item) => item.localId === exceptionSelection).map((item) => <Dialog key={item.localId} open onClose={cancel} fullWidth maxWidth="sm" aria-labelledby="exception-editor">
+          <DialogTitle id="exception-editor">예외 일정 추가 / 수정</DialogTitle>
+          <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
             <TextField type="date" label="날짜" size="small" value={item.date} disabled={item.saved} onChange={(event) => changeException(item.localId, { date: event.target.value })} InputLabelProps={{ shrink: true }} sx={{ minWidth: 170 }} />
             <TextField select label="예외" size="small" value={item.is_closed ? 'closed' : 'special'} onChange={(event) => changeException(item.localId, { is_closed: event.target.value === 'closed' })} sx={{ minWidth: 140 }}><MenuItem value="closed">휴무</MenuItem><MenuItem value="special">특별 영업</MenuItem></TextField>
-            {!item.is_closed && <><TextField type="time" label="영업 시작" size="small" value={item.starts_at} onChange={(event) => changeException(item.localId, { starts_at: event.target.value })} InputLabelProps={{ shrink: true }} /><TextField type="time" label="영업 종료" size="small" value={item.ends_at} onChange={(event) => changeException(item.localId, { ends_at: event.target.value })} InputLabelProps={{ shrink: true }} /></>}
+            {!item.is_closed && <Stack direction={{ xs: 'column', sm: 'row' }} gap={2}>
+              <Stack spacing={0.5}><Typography variant="body2">영업 시작</Typography><SettingsTimeField label="예외 영업 시작" value={item.starts_at} onChange={(value) => changeException(item.localId, { starts_at: value })} /></Stack>
+              <Stack spacing={0.5}><Typography variant="body2">영업 종료</Typography><SettingsTimeField label="예외 영업 종료" value={item.ends_at} onChange={(value) => changeException(item.localId, { ends_at: value })} /></Stack>
+            </Stack>}
             <TextField label="메모" size="small" value={item.note} onChange={(event) => changeException(item.localId, { note: event.target.value })} sx={{ flex: 1 }} />
-          </Stack>
-          <Stack direction="row" spacing={1}><Button variant="contained" disabled={busy || previewOnly || !store} onClick={() => saveException(item)}>예외 저장</Button><Button color="error" disabled={busy || previewOnly || !store} onClick={() => deleteException(item)}>{item.saved ? '예외 삭제' : '입력 취소'}</Button></Stack>
-        </Stack></Paper>)}
+          </Stack></DialogContent>
+          <DialogActions>{item.saved && <Button color="error" disabled={!canWrite} sx={{ mr: 'auto' }} onClick={() => deleteException(item)}>예외 삭제</Button>}<Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite} onClick={() => saveException(item)}>저장하기</Button></DialogActions>
+        </Dialog>)}
       </Stack></CardContent></Card>
     </Stack>}
 
-    {active === '1E' && <Stack spacing={2.5}>
-      <Paper elevation={0} sx={{ p: { xs: 2, sm: 2.5 }, borderRadius: 3, border: '1px solid #dcebe3', background: 'linear-gradient(120deg, #edf7f1 0%, #f8fbf9 72%)' }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }} justifyContent="space-between" spacing={1.5}>
-          <Stack direction="row" spacing={1.5} alignItems="center">
-            <Box sx={{ width: 48, height: 48, borderRadius: 2.5, bgcolor: '#275f4f', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 900, fontSize: 18, flexShrink: 0 }}>1E</Box>
-            <Box><Typography variant="h5" fontWeight={900} letterSpacing="-.04em">예약·웨이팅 정책</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: .4 }}>매장 운영 방식에 맞게 예약 간격과 입장 기준을 설정해요.</Typography></Box>
-          </Stack>
-          <Chip label={policyState?.current_policy ? `적용 중 · 버전 ${policyState.current_policy.version}` : '현재 정책 없음'} size="small" sx={{ bgcolor: '#fff', color: '#55645d', fontWeight: 700, alignSelf: { xs: 'flex-start', sm: 'center' } }} />
-        </Stack>
-      </Paper>
+    {active === '1E' && <Stack spacing={2}>
+      {!editing && <Stack direction="row" justifyContent="flex-end"><Button variant="outlined" disabled={loading || Boolean(policyState?.pending_policy)} onClick={() => startEditor(policyState?.current_policy ? draftFromPolicy(policyState.current_policy) : { ...blankPolicy(), reservation_enabled: 'disabled', waitlist_enabled: 'disabled' })}>수정하기</Button></Stack>}
+
       {policyState?.current_policy && <Alert severity="success" sx={{ borderRadius: 2 }}>현재 버전 {policyState.current_policy.version} · 예약 {policyState.current_policy.reservation_enabled ? '사용' : '중지'} · 웨이팅 {policyState.current_policy.waitlist_enabled ? '사용' : '중지'} · {policyTimeText(policyState.current_policy.effective_from, policyTimezone)}부터 적용 중</Alert>}
       {policyState?.pending_policy && <Alert severity="warning" sx={{ borderRadius: 2 }}>버전 {policyState.pending_policy.version}이 {policyTimeText(policyState.pending_policy.effective_from, policyTimezone)}에 적용될 예정입니다. 적용 전에는 새 버전을 발행할 수 없습니다.{!policyState.current_policy && ' 현재 적용 중인 정책이 없어 매장 공개 준비는 아직 완료되지 않습니다.'}</Alert>}
       {!policyState?.current_policy && !policyState?.pending_policy && <Alert severity="info" sx={{ borderRadius: 2 }}>현재 적용 중인 정책이 없습니다. 운영 기준을 선택한 뒤 새 버전을 발행해 주세요.</Alert>}
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2 }}>
-        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
-          <Stack direction="row" spacing={1.25} alignItems="center"><Box sx={{ width: 36, height: 36, borderRadius: 2, bgcolor: '#e9f4ee', color: '#275f4f', display: 'grid', placeItems: 'center', fontWeight: 900 }}>01</Box><Box><Typography variant="h6" fontWeight={900}>예약 운영</Typography><Typography variant="caption" color="text.secondary">예약 접수와 좌석 운영 기준</Typography></Box></Stack>
-          <TextField select label="예약" value={policy.reservation_enabled} onChange={(event) => setPolicy((value) => ({ ...value, reservation_enabled: event.target.value as PolicyDraft['reservation_enabled'] }))} size="small" fullWidth>
-            <MenuItem value="">선택해 주세요</MenuItem><MenuItem value="enabled">사용</MenuItem><MenuItem value="disabled">사용 안 함</MenuItem>
-          </TextField>
+      {!editing ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>
+        <Card><CardContent><PolicyDetails title="예약 운영" rows={[
+          ['예약 사용', policyState?.current_policy ? policyState.current_policy.reservation_enabled ? '사용' : '사용 안 함' : '—'],
+          ['예약 간격', minutesText(policyState?.current_policy?.slot_minutes)],
+          ['예상 체류시간', minutesText(policyState?.current_policy?.occupancy_minutes)],
+          ['예약 입장 유예시간', minutesText(policyState?.current_policy?.no_show_grace_minutes)],
+        ]} /></CardContent></Card>
+        <Card><CardContent><PolicyDetails title="웨이팅 운영" rows={[
+          ['웨이팅 사용', policyState?.current_policy ? policyState.current_policy.waitlist_enabled ? '사용' : '사용 안 함' : '—'],
+          ['호출 후 입장 유예시간', minutesText(policyState?.current_policy?.waitlist_call_grace_minutes)],
+        ]} /><Alert severity="info" sx={{ mt: 2 }}>호출 유예가 지나면 직원이 상태를 확인합니다.</Alert></CardContent></Card>
+      </Box> : <>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>
+        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#E2E8F0' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+          <Stack direction="row" spacing={1.25} alignItems="center"><Box sx={{ width: 36, height: 36, borderRadius: 2, bgcolor: '#E5EBF2', color: '#102841', display: 'grid', placeItems: 'center', fontWeight: 900 }}>01</Box><Box><Typography variant="h6" fontWeight={900}>예약 운영</Typography><Typography variant="caption" color="text.secondary">예약 접수와 좌석 운영 기준</Typography></Box></Stack>
+          <FormControlLabel label="예약 사용" control={<Switch checked={policy.reservation_enabled === 'enabled'} onChange={(_, checked) => setPolicy((value) => ({ ...value, reservation_enabled: checked ? 'enabled' : 'disabled' }))} />} />
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
             <TextField select label="예약 간격" value={policy.slot_minutes} onChange={(event) => setPolicy((value) => ({ ...value, slot_minutes: event.target.value }))} size="small" fullWidth disabled={policy.reservation_enabled !== 'enabled'} helperText="고객이 선택할 시작 시간 간격">
               <MenuItem value="">간격 선택</MenuItem>{minuteChoices(policyMinuteOptions.reservationInterval, policy.slot_minutes).map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
@@ -457,21 +608,19 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
           </TextField>
         </Stack></CardContent></Card>
 
-        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#E2E8F0' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
           <Stack direction="row" spacing={1.25} alignItems="center"><Box sx={{ width: 36, height: 36, borderRadius: 2, bgcolor: '#edf1fb', color: '#465d94', display: 'grid', placeItems: 'center', fontWeight: 900 }}>02</Box><Box><Typography variant="h6" fontWeight={900}>웨이팅 운영</Typography><Typography variant="caption" color="text.secondary">현장 대기와 호출 후 응답 기준</Typography></Box></Stack>
-          <TextField select label="웨이팅" value={policy.waitlist_enabled} onChange={(event) => setPolicy((value) => ({ ...value, waitlist_enabled: event.target.value as PolicyDraft['waitlist_enabled'] }))} size="small" fullWidth>
-            <MenuItem value="">선택해 주세요</MenuItem><MenuItem value="enabled">사용</MenuItem><MenuItem value="disabled">사용 안 함</MenuItem>
-          </TextField>
+          <FormControlLabel label="웨이팅 사용" control={<Switch checked={policy.waitlist_enabled === 'enabled'} onChange={(_, checked) => setPolicy((value) => ({ ...value, waitlist_enabled: checked ? 'enabled' : 'disabled' }))} />} />
           <TextField select label="호출 후 입장 유예시간" value={policy.waitlist_call_grace_minutes} onChange={(event) => setPolicy((value) => ({ ...value, waitlist_call_grace_minutes: event.target.value }))} size="small" fullWidth disabled={policy.waitlist_enabled !== 'enabled'} helperText="호출 후 고객 응답을 기다리는 시간">
             <MenuItem value="">유예시간 선택</MenuItem>{minuteChoices(policyMinuteOptions.waitlistCallGrace, policy.waitlist_call_grace_minutes).map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
           </TextField>
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8f9fc', borderColor: '#e8ebf4' }}>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8f9fc', borderColor: '#E2E8F0' }}>
             <Typography variant="body2" fontWeight={800} sx={{ mb: .5 }}>호출 만료 안내</Typography><Typography variant="caption" color="text.secondary">호출 유예가 지나도 자동으로 노쇼 처리하지 않으며, 직원이 상태를 확인합니다.</Typography>
           </Paper>
         </Stack></CardContent></Card>
       </Box>
 
-      <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#e2e8e4', boxShadow: '0 3px 12px #20352b0a' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
+      <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#E2E8F0' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
         <Box><Typography variant="h6" fontWeight={900}>새 정책 적용</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: .4 }}>적용 시각부터 신규 접수에 사용됩니다. 기존 예약은 예약 당시 정책을 유지합니다.</Typography></Box>
         {policyState?.current_policy && <Box><Button variant="outlined" disabled={busy || Boolean(policyState.pending_policy)} onClick={() => setPolicy(draftFromPolicy(policyState.current_policy!))}>현재 정책 값을 입력칸에 불러오기</Button></Box>}
         <TextField select label="적용 방식" size="small" value={policy.activation} onChange={(event) => setPolicy((value) => ({ ...value, activation: event.target.value as PolicyDraft['activation'] }))} sx={{ maxWidth: 240 }}><MenuItem value="now">즉시 적용</MenuItem><MenuItem value="scheduled">미래 시각에 적용</MenuItem></TextField>
@@ -479,36 +628,105 @@ export function CrmStoreSettings({ store, previewOnly = false, onStoreNameChange
         <Alert severity="warning" sx={{ borderRadius: 2 }}>영업 종료만으로 예약을 노쇼 확정하거나 방문 처리하지 않습니다.</Alert>
         <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={1.5}>
           <Stack spacing={.5}><Chip label={policyState?.current_policy ? `현재 정책 · 버전 ${policyState.current_policy.version}` : '현재 정책 없음'} size="small" variant="outlined" sx={{ alignSelf: 'flex-start', fontWeight: 700 }} /><Typography variant="caption" color="text.secondary">발행 후 서버의 정책 버전과 적용 시각을 다시 조회합니다.</Typography></Stack>
-          <Button variant="contained" disabled={busy || loading || previewOnly || !store || Boolean(policyState?.pending_policy) || !policyComplete(policy)} onClick={() => { setPolicyConfirmed(false); setPolicyReviewOpen(true); }} sx={{ minHeight: 44, px: 2.5, borderRadius: 2, fontWeight: 800, boxShadow: '0 4px 10px #275f4f2b' }}>발행 내용 검토</Button>
+          <Stack direction="row" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite || Boolean(policyState?.pending_policy) || !policyComplete(policy)} onClick={() => { setPolicyConfirmed(false); setPolicyReviewOpen(true); }}>발행 내용 검토</Button></Stack>
         </Stack>
       </Stack></CardContent></Card>
 
       <Dialog open={policyReviewOpen} onClose={() => setPolicyReviewOpen(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
-        <DialogTitle sx={{ bgcolor: '#f1f7f3', fontWeight: 900 }}>새 정책 버전 발행 전 확인</DialogTitle>
+        <DialogTitle sx={{ bgcolor: '#F5F7FA', fontWeight: 900 }}>새 정책 버전 발행 전 확인</DialogTitle>
         <DialogContent><Stack spacing={1.25} sx={{ pt: 2 }}>
           <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#fbfcfb' }}><Typography variant="body2" fontWeight={700}>예약 {policy.reservation_enabled === 'enabled' ? `사용 · 간격 ${policy.slot_minutes}분 · 체류 ${policy.occupancy_minutes}분 · 입장 유예 ${policy.no_show_grace_minutes}분` : '사용 안 함'}</Typography><Typography variant="body2" fontWeight={700} sx={{ mt: 1 }}>웨이팅 {policy.waitlist_enabled === 'enabled' ? `사용 · 호출 유예 ${policy.waitlist_call_grace_minutes}분` : '사용 안 함'}</Typography><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>적용 시각 · {policy.activation === 'now' ? '발행 즉시' : `${policy.effective_from.replace('T', ' ')} (${policyTimezone})`}</Typography></Paper>
           <Alert severity="info" sx={{ borderRadius: 2 }}>확인 후 새 정책 버전을 서버에 발행합니다. 기존 예약·웨이팅의 정책은 유지됩니다.</Alert>
           <Button variant={policyConfirmed ? 'contained' : 'outlined'} onClick={() => setPolicyConfirmed((value) => !value)} sx={{ justifyContent: 'flex-start', borderRadius: 2 }}>{policyConfirmed ? '✓ 기존 예약 정책 보존을 확인했습니다' : '기존 예약은 기존 정책으로 유지됨을 확인'}</Button>
         </Stack></DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={() => setPolicyReviewOpen(false)}>닫기</Button><Button variant="contained" disabled={!policyConfirmed || busy || previewOnly || !store || Boolean(policyState?.pending_policy)} onClick={() => void publishPolicy()}>정책 발행</Button></DialogActions>
-      </Dialog>
+      </Dialog></>}
     </Stack>}
 
-    {active === '1F' && <Card><CardContent><Stack spacing={2}>
-      <Box><Typography variant="h6" fontWeight={900}>1F 공개 준비 항목</Typography><Typography variant="body2" color="text.secondary">공개 버튼은 이 페이지 상단에 있습니다.</Typography></Box>
+    {active === '1F' && (publication === 'complete' ? <Card><CardContent>
+      <Stack alignItems="center" justifyContent="center" spacing={2} sx={{ minHeight: 400, textAlign: 'center' }}>
+        <Box aria-hidden sx={{ borderRadius: '50%', bgcolor: '#EAF4EF', color: '#21694E', width: 56, height: 56, display: 'grid', placeItems: 'center', fontSize: 28 }}>✓</Box>
+        <Typography variant="h5" fontWeight={900}>매장이 공개되었습니다.</Typography>
+        <Typography color="text.secondary">이제 고객 화면에서 매장을 찾을 수 있습니다.</Typography>
+        <Button variant="contained" onClick={() => { if (onStart) onStart(); else selectStep('1A'); }}>매장 운영 시작하기</Button>
+      </Stack>
+    </CardContent></Card> : publication === 'preview' ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 2fr) minmax(0, 1fr)' }, gap: 2 }}>
+      <Card><CardContent><Typography variant="h6" fontWeight={800}>고객 상세 미리보기</Typography>
+        <Paper variant="outlined" sx={{ maxWidth: 480, mx: 'auto', mt: 2, p: 2 }}>
+          <Stack spacing={1.5}><Typography fontWeight={900}>EatLog</Typography><Typography variant="h6" fontWeight={800}>{settings?.name}</Typography>
+            <Typography color="text.secondary">{settings?.address}</Typography>
+            <Typography fontWeight={800}>메뉴</Typography>
+            {menus.filter((item) => item.is_active).map((item) => <Stack key={item.localId} direction="row" justifyContent="space-between" gap={1}><Typography>{item.name}</Typography><Typography>{Number(item.current_price).toLocaleString('ko-KR')} {item.currency}</Typography></Stack>)}
+            <Typography fontWeight={800}>영업시간</Typography>
+            {week.map((day, i) => <Typography key={weekdays[i]} variant="body2">{weekdays[i]} · {day.mode === 'open' ? `${day.open} ~ ${day.close}${day.overnight ? ' (다음 날)' : ''}` : day.mode === 'closed' ? '휴무' : '미설정'}</Typography>)}
+          </Stack>
+        </Paper>
+      </CardContent></Card>
+      <Card><CardContent><Stack spacing={2}><Typography variant="h6" fontWeight={800}>공개 안내</Typography><Typography color="text.secondary">매장 정보를 확인한 뒤 고객용 화면에 공개합니다.</Typography>
+        <Button variant="contained" disabled={!canWrite || !readiness?.ready || readiness.is_published || settings?.role_code !== 'owner'} onClick={() => void publishStore()}>매장 공개</Button>
+        <Button variant="outlined" disabled={busy} onClick={() => setPublication('check')}>이전 단계</Button>
+      </Stack></CardContent></Card>
+    </Box> : <Card><CardContent><Stack spacing={2}>
+      <Typography variant="h6" fontWeight={800}>운영에 필요한 설정을 완료해 주세요.</Typography>
       {readiness ? <>
-        <Alert severity={readiness.is_published ? 'success' : readiness.ready ? 'info' : 'warning'}>
-          {readiness.is_published ? '현재 고객에게 공개 중입니다.' : readiness.ready ? '모든 필수 설정이 준비됐습니다. 공개 버튼을 누르면 고객 검색에 표시됩니다.' : '아직 공개할 수 없습니다. 아래 설정을 완료해 주세요.'}
-        </Alert>
-        <Stack direction={{ xs: 'column', sm: 'row' }} flexWrap="wrap" gap={1}>
-          {readiness.checks.map((check) => <Chip key={check.key} color={check.complete ? 'success' : 'warning'} variant="outlined" label={`${check.step} ${readinessLabels[check.key] || check.key} · ${check.complete ? '완료' : '미완료'}`} />)}
-        </Stack>
-        {readiness.missing.length > 0 && <Typography variant="body2" color="text.secondary">필요한 설정: {readiness.missing.map((key) => readinessLabels[key] || key).join(', ')}</Typography>}
-        <Button variant="outlined" disabled={busy || loading || previewOnly || !store} onClick={() => void reload().catch((cause) => setError(String(cause)))} sx={{ alignSelf: 'flex-start' }}>준비 상태 다시 확인</Button>
+        {readinessSteps.map((step) => <Paper key={step.id} variant="outlined" sx={{ p: 1.5 }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
+            <Box><Typography fontWeight={700}><Box component="span" aria-hidden sx={{ mr: 1 }}>{step.complete ? '☑' : '☐'}</Box>{step.title} · {step.complete ? '완료' : '미완료'}</Typography>
+              {!step.complete && <Typography variant="caption" color="text.secondary">{step.missing.map((check) => readinessLabels[check.key] || check.key).join(', ')}</Typography>}
+            </Box>
+            <Button variant="outlined" size="small" onClick={() => selectStep(step.id)}>설정 확인</Button>
+          </Stack>
+        </Paper>)}
+        {readiness.ready && !readiness.is_published && <Alert severity="success">운영 준비가 완료되었습니다. 매장 공개 단계로 이동할 수 있습니다.</Alert>}
         {settings?.role_code !== 'owner' && <Typography variant="caption" color="text.secondary">매장 공개는 점주 계정만 할 수 있습니다.</Typography>}
-      </> : <Alert severity="info">공개 준비 상태를 불러오는 중입니다.</Alert>}
-    </Stack></CardContent></Card>}
+        <Stack direction="row" justifyContent="flex-end" gap={1}>
+          <Button variant="outlined" onClick={() => selectStep('1A')}>취소</Button>
+          <Button variant="contained" disabled={!canWrite || !readiness.ready || readiness.is_published || settings?.role_code !== 'owner'} onClick={() => setReadyDialog(true)}>다음 단계</Button>
+        </Stack>
+      </> : <Alert severity="info">공개 준비 상태가 없습니다.</Alert>}
+    </Stack></CardContent></Card>)}
+    <Dialog open={readyDialog} onClose={() => setReadyDialog(false)} fullWidth maxWidth="xs" aria-labelledby="setup-ready">
+      <DialogTitle id="setup-ready" sx={{ textAlign: 'center', fontWeight: 900 }}>운영 준비가 완료되었습니다.</DialogTitle>
+      <DialogContent sx={{ textAlign: 'center' }}><Typography>매장 공개 단계로 이동할 수 있습니다.</Typography></DialogContent>
+      <DialogActions sx={{ px: 3, pb: 3 }}><Button fullWidth variant="outlined" onClick={() => setReadyDialog(false)}>취소</Button><Button fullWidth variant="contained" onClick={() => { setReadyDialog(false); setPublication('preview'); }}>다음 단계</Button></DialogActions>
+    </Dialog>
+    <Dialog open={Boolean(leave || feedback)} onClose={() => { feedback?.onDismiss?.(); setLeave(null); setFeedback(null); }} fullWidth maxWidth="xs" aria-labelledby="settings-message">
+      <DialogTitle id="settings-message" sx={{ textAlign: 'center', fontWeight: 900 }}>{leave ? '저장하지 않은 변경사항이 있습니다.' : feedback?.title}</DialogTitle>
+      <DialogContent sx={{ textAlign: 'center' }}><Typography color="text.secondary">{leave ? '이 페이지를 나가면 수정한 내용이 저장되지 않습니다.' : feedback?.message}</Typography></DialogContent>
+      <DialogActions sx={{ justifyContent: 'center', px: 3, pb: 3 }}>
+        {(leave || feedback?.retry) && <Button fullWidth variant="outlined" onClick={() => { setLeave(null); setFeedback(null); }}>{leave ? '취소' : '닫기'}</Button>}
+        <Button fullWidth variant="contained" onClick={() => {
+          const action = leave || feedback?.retry || feedback?.onDismiss;
+          setLeave(null); setFeedback(null); action?.();
+        }}>{leave ? '나가기' : feedback?.retry ? '다시 시도' : '확인'}</Button>
+      </DialogActions>
+    </Dialog>
+  </Stack></ThemeProvider>;
+}
+
+function PolicyDetails({ title, rows }: { title: string; rows: [string, string][] }) {
+  return <Stack spacing={1.5}><Typography component="h2" variant="h6" fontWeight={800}>{title}</Typography>
+    <Stack component="dl" spacing={1.5} sx={{ m: 0 }}>{rows.map(([label, value]) => <Box key={label} sx={{ pb: 1, borderBottom: '1px solid', borderColor: 'divider' }}>
+      <Typography component="dt" variant="body2" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }}>{value}</Typography>
+    </Box>)}</Stack>
   </Stack>;
+}
+const minutesText = (value: number | null | undefined) => value == null ? '—' : `${value}분`;
+
+function SettingsTimeField({ label, value, disabled, onChange }: { label: string; value: string; disabled?: boolean; onChange: (value: string) => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [draft, setDraft] = React.useState('');
+  const dialogLabel = React.useId();
+  return <>
+    <Button size="small" variant="outlined" fullWidth aria-label={label} aria-haspopup="dialog" disabled={disabled} onClick={() => { setDraft(value); setOpen(true); }} sx={{ minWidth: 76, whiteSpace: 'nowrap' }}>{value || '시간 선택'}</Button>
+    <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs" aria-labelledby={dialogLabel}>
+      <DialogTitle id={dialogLabel}>시간 선택</DialogTitle>
+      <DialogContent><Stack spacing={2} sx={{ pt: 1 }}><Typography variant="body2" color="text.secondary">{label}</Typography>
+        <TextField label="시각" size="small" type="time" value={draft} onChange={(event) => setDraft(event.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
+      </Stack></DialogContent>
+      <DialogActions sx={{ px: 3, pb: 3 }}><Button variant="outlined" onClick={() => setOpen(false)}>취소</Button><Button variant="contained" onClick={() => { onChange(draft); setOpen(false); }}>확인</Button></DialogActions>
+    </Dialog>
+  </>;
 }
 
 function policyComplete(policy: PolicyDraft) {
@@ -552,13 +770,13 @@ function PolicyEffectiveDatePicker({ value, timezone, onChange }: { value: strin
   };
   const formattedValue = value ? `${value.replace('T', ' ')} (${timezone})` : '적용할 날짜와 시간을 선택해 주세요';
   return <>
-    <Button variant="outlined" onClick={openPicker} sx={{ width: '100%', minHeight: 76, justifyContent: 'flex-start', textAlign: 'left', px: 2, py: 1.25, borderRadius: 2.5, borderColor: '#d5e2da', bgcolor: '#fbfdfb', color: 'text.primary', '&:hover': { borderColor: '#275f4f', bgcolor: '#f5faf6' } }}>
-      <Box sx={{ width: 42, height: 42, mr: 1.5, borderRadius: 2, bgcolor: '#e9f4ee', color: '#275f4f', display: 'grid', placeItems: 'center', flexShrink: 0 }}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17"/></svg></Box>
+    <Button variant="outlined" onClick={openPicker} sx={{ width: '100%', minHeight: 76, justifyContent: 'flex-start', textAlign: 'left', px: 2, py: 1.25, borderRadius: 2.5, borderColor: '#d5e2da', bgcolor: '#F5F7FA', color: 'text.primary', '&:hover': { borderColor: '#102841', bgcolor: '#f5faf6' } }}>
+      <Box sx={{ width: 42, height: 42, mr: 1.5, borderRadius: 2, bgcolor: '#E5EBF2', color: '#102841', display: 'grid', placeItems: 'center', flexShrink: 0 }}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17"/></svg></Box>
       <Box sx={{ flex: 1, minWidth: 0 }}><Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>새 정책 적용 시각 · {timezone}</Typography><Typography fontWeight={800} sx={{ mt: .25, overflow: 'hidden', textOverflow: 'ellipsis' }}>{formattedValue}</Typography></Box>
       <Typography aria-hidden="true" sx={{ ml: 1, color: '#60746a', fontSize: 20 }}>›</Typography>
     </Button>
     <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
-      <DialogTitle sx={{ bgcolor: '#275f4f', color: '#fff', py: 2 }}><Typography fontWeight={900}>적용 날짜와 시각</Typography><Typography variant="caption" sx={{ color: '#d9ebe1' }}>매장 시간대 · {timezone}</Typography></DialogTitle>
+      <DialogTitle sx={{ bgcolor: '#102841', color: '#fff', py: 2 }}><Typography fontWeight={900}>적용 날짜와 시각</Typography><Typography variant="caption" sx={{ color: '#d9ebe1' }}>매장 시간대 · {timezone}</Typography></DialogTitle>
       <DialogContent sx={{ pt: 2.5 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
           <Button aria-label="이전 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() - 1, 1))} sx={{ minWidth: 40, fontSize: 20 }}>‹</Button>
@@ -568,7 +786,7 @@ function PolicyEffectiveDatePicker({ value, timezone, onChange }: { value: strin
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', mb: .75 }}>{['월', '화', '수', '목', '금', '토', '일'].map((day) => <Typography key={day} variant="caption" align="center" color="text.secondary" fontWeight={800} sx={{ py: .75 }}>{day}</Typography>)}</Box>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: .5 }}>{days.map((date) => {
           const key = localDateKey(date); const inMonth = date.getMonth() === viewDate.getMonth(); const selected = key === draftDate;
-          return <Button key={key} disabled={key < today || !inMonth} aria-label={key} aria-pressed={selected} onClick={() => setDraftDate(key)} sx={{ minWidth: 0, aspectRatio: '1 / 1', p: 0, borderRadius: 2, color: selected ? '#fff' : key === today ? '#275f4f' : 'text.primary', fontWeight: selected || key === today ? 900 : 500, bgcolor: selected ? '#275f4f' : 'transparent', '&:hover': { bgcolor: selected ? '#1e4c3e' : '#edf5ef' }, '&.Mui-disabled': { color: 'text.disabled' } }}>{date.getDate()}</Button>;
+          return <Button key={key} disabled={key < today || !inMonth} aria-label={key} aria-pressed={selected} onClick={() => setDraftDate(key)} sx={{ minWidth: 0, aspectRatio: '1 / 1', p: 0, borderRadius: 2, color: selected ? '#fff' : key === today ? '#102841' : 'text.primary', fontWeight: selected || key === today ? 900 : 500, bgcolor: selected ? '#102841' : 'transparent', '&:hover': { bgcolor: selected ? '#1e4c3e' : '#edf5ef' }, '&.Mui-disabled': { color: 'text.disabled' } }}>{date.getDate()}</Button>;
         })}</Box>
         <Stack spacing={1.25} sx={{ mt: 2 }}>
           <Box>
@@ -586,7 +804,7 @@ function PolicyEffectiveDatePicker({ value, timezone, onChange }: { value: strin
               })}
             </Box>
           </Box>
-          {draftDate && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: '#f7faf8', borderColor: '#e3ece6' }}><Typography variant="caption" color="text.secondary">선택한 적용 시각</Typography><Typography fontWeight={800}>{draftDate}{draftHour ? ` · ${period} ${draftHour}시` : ''}</Typography></Paper>}
+          {draftDate && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: '#F5F7FA', borderColor: '#e3ece6' }}><Typography variant="caption" color="text.secondary">선택한 적용 시각</Typography><Typography fontWeight={800}>{draftDate}{draftHour ? ` · ${period} ${draftHour}시` : ''}</Typography></Paper>}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={() => setOpen(false)}>취소</Button><Button variant="contained" disabled={!canApply} onClick={() => { onChange(`${draftDate}T${selectedTime}`); setOpen(false); }} sx={{ borderRadius: 2, px: 2 }}>적용 시각 선택</Button></DialogActions>
