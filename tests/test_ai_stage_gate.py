@@ -2,7 +2,7 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -13,6 +13,15 @@ from eatlog_api.domains.ai.router import HistoryItem, ScreenContext
 
 
 class StageGateTests(unittest.TestCase):
+    def test_pending_tools_not_offered_or_dispatched(self):
+        self.assertTrue({'ui_action','search_public_stores','get_public_store_detail',
+            'my_reservations','my_reservation','my_waitlist','my_waitlist_entry','reservation_floor_plan','my_visits','my_visit'} <= set(harness.registry('customer')))
+        self.assertTrue({'ui_action','get_own_store_operations','store_reservations','store_waitlist','store_reservation','store_waitlist_entry','store_visits','store_visit','store_customers','store_customer','store_customer_attributed_payments'} <= set(harness.registry('merchant')))
+        for mode, specs in (('customer',('store_customers','store_visit','store_sales_summary','store_customer_overview')),
+                            ('merchant',('search_public_stores','get_public_store_detail','store_wait_stats'))):
+            for name in specs:
+                with self.subTest(mode=mode,name=name), self.assertRaises(ValueError):
+                    harness.dispatch(name, {}, uuid4(), mode, uuid4() if mode=='merchant' else None)
     def test_read_scope_and_arguments_cannot_be_chosen_by_model(self):
         owner = uuid4()
         store = uuid4()
@@ -21,7 +30,8 @@ class StageGateTests(unittest.TestCase):
         from pydantic import ValidationError
         with self.assertRaises(ValidationError):
             harness.dispatch('my_visits', {'account_id': str(uuid4())}, owner, 'customer')
-        with patch.object(tools, 'load_visit_history', return_value=[]) as lookup:
+        lookup = Mock(return_value=[])
+        with patch.dict(tools.SPECS['my_visits'], {'handler': lookup}):
             harness.dispatch('my_visits', {}, owner, 'customer')
         lookup.assert_called_once_with(owner)
 
@@ -77,9 +87,10 @@ class StageGateTests(unittest.TestCase):
             return httpx.Response(200,json={'status':'completed','output':output})
         client=httpx.Client
         owner=uuid4()
+        lookup = Mock(return_value={'status':'ok','reservations':[]})
         with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'test-model'}), \
              patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))), \
-             patch.object(tools,'list_customer_reservations',return_value=[]) as lookup:
+             patch.dict(tools.SPECS['my_reservations'], {'handler': lookup}):
             result=agent.respond('내 예약',[], 'customer',owner)
         lookup.assert_called_once_with(owner)
         self.assertEqual(result['tools_used'],['my_reservations'])

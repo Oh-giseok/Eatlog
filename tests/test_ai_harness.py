@@ -16,6 +16,8 @@ class HarnessTests(unittest.TestCase):
     def test_role_registry_and_disabled_writes(self):
         self.assertEqual(set(harness.registry('customer')), {'ui_action', *tools.SPECS})
         self.assertEqual(set(harness.registry('merchant')), {'ui_action', *tools.MERCHANT_SPECS})
+        self.assertTrue({'search_public_stores','get_public_store_detail','my_reservations','my_reservation','my_waitlist','my_waitlist_entry','reservation_floor_plan','my_visits','my_visit'} <= set(tools.SPECS))
+        self.assertTrue({'get_own_store_operations','store_reservations','store_waitlist','store_reservation','store_waitlist_entry','store_visits','store_visit','store_customers','store_customer','store_customer_attributed_payments'} <= set(tools.MERCHANT_SPECS))
         for name in ('execute_reservation','delete_store','store_customer_overview'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 harness.dispatch(name,{},uuid4(),'customer')
