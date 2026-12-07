@@ -92,6 +92,8 @@ def store_reservation_application(
     """Persist a confirmed reservation after the supplied slot validator accepts it under the store lock."""
     with customer_booking_transaction(request.store_id) as conn:
         policy = load_application_policy(conn, request.store_id, policy_id)
+        if request.scheduled_start <= policy["requested_at"]:
+            raise HTTPException(409, detail="Reservation time has passed")
         if not policy["reservation_enabled"] or policy["occupancy_minutes"] is None:
             raise HTTPException(409, detail="Reservations unavailable")
         ends_at = request.scheduled_start + timedelta(minutes=policy["occupancy_minutes"])
@@ -212,6 +214,8 @@ def store_reservation_change(
                 and reservation["scheduled_start"] == selection.scheduled_start
                 and reservation["party_size"] == selection.party_size):
             return
+        if selection.scheduled_start <= conn.execute("SELECT statement_timestamp() AS at").fetchone()["at"]:
+            raise HTTPException(409, detail="Reservation time has passed")
         ends_at = selection.scheduled_start + (reservation["scheduled_end"] - reservation["scheduled_start"])
         policy = conn.execute(
             "SELECT no_show_grace_minutes FROM operating_policies WHERE id=%s AND store_id=%s",

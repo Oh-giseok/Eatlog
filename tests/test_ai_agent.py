@@ -16,11 +16,15 @@ from eatlog_api.domains.ai import agent, tools
 
 class AIChatTests(unittest.TestCase):
     def setUp(self):
+        self.audit_patch = patch('eatlog_api.domains.ai.audit.run',
+                                 side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs))
+        self.audit_patch.start()
         self.account_id = uuid4()
         app.dependency_overrides[auth.current_account] = lambda: {"id": self.account_id}
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.audit_patch.stop()
         app.dependency_overrides.clear()
         self.client.close()
 

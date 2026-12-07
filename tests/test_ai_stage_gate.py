@@ -1,8 +1,8 @@
-"""Default stage-one security checks; no model, database or UI access."""
+"""Read-only stage-three security checks; writes stay unavailable."""
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -14,14 +14,45 @@ from eatlog_api.domains.ai.router import HistoryItem, ScreenContext
 
 class StageGateTests(unittest.TestCase):
     def test_pending_tools_not_offered_or_dispatched(self):
-        self.assertEqual(set(harness.registry('customer')), {'ui_action','search_public_stores','get_public_store_detail',
-            'my_reservations','my_reservation','my_waitlist','my_waitlist_entry','reservation_floor_plan','my_visits','my_visit'})
-        self.assertEqual(set(harness.registry('merchant')), {'ui_action','get_own_store_operations','store_reservations','store_waitlist','store_reservation','store_waitlist_entry','store_visits','store_visit','store_customers','store_customer','store_customer_attributed_payments'})
+        self.assertTrue({'ui_action','search_public_stores','get_public_store_detail',
+            'my_reservations','my_reservation','my_waitlist','my_waitlist_entry','reservation_floor_plan','my_visits','my_visit'} <= set(harness.registry('customer')))
+        self.assertTrue({'ui_action','get_own_store_operations','store_reservations','store_waitlist','store_reservation','store_waitlist_entry','store_visits','store_visit','store_customers','store_customer','store_customer_attributed_payments'} <= set(harness.registry('merchant')))
         for mode, specs in (('customer',('store_customers','store_visit','store_sales_summary','store_customer_overview')),
-                            ('merchant',('search_public_stores','get_public_store_detail','store_customer_overview','store_sales_summary','store_wait_stats'))):
+                            ('merchant',('search_public_stores','get_public_store_detail','store_wait_stats'))):
             for name in specs:
                 with self.subTest(mode=mode,name=name), self.assertRaises(ValueError):
                     harness.dispatch(name, {}, uuid4(), mode, uuid4() if mode=='merchant' else None)
+    def test_read_scope_and_arguments_cannot_be_chosen_by_model(self):
+        owner = uuid4()
+        store = uuid4()
+        with self.assertRaises(ValueError):
+            harness.dispatch('store_customer_overview', {}, owner, 'customer', None)
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            harness.dispatch('my_visits', {'account_id': str(uuid4())}, owner, 'customer')
+        lookup = Mock(return_value=[])
+        with patch.dict(tools.SPECS['my_visits'], {'handler': lookup}):
+            harness.dispatch('my_visits', {}, owner, 'customer')
+        lookup.assert_called_once_with(owner)
+
+        class FakeConnection:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def transaction(self): return self
+            def execute(self, *args): raise AssertionError('Query must follow authorization')
+
+        with patch.object(tools.auth, 'connection', return_value=FakeConnection()), \
+             patch.object(tools, 'authorize', side_effect=HTTPException(403)) as authorize:
+            with self.assertRaises(HTTPException):
+                harness.dispatch('store_complaint_summary', {}, owner, 'merchant', store)
+        authorize.assert_called_once_with(authorize.call_args.args[0], owner, store, 'complaints.read')
+
+    def test_read_tools_offered_to_own_role_only(self):
+        self.assertEqual(set(harness.registry('customer')), {'ui_action', *tools.SPECS})
+        self.assertEqual(set(harness.registry('merchant')), {'ui_action', *tools.MERCHANT_SPECS})
+        for mode, name in (('customer','store_customer_overview'),('merchant','my_visits')):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                harness.dispatch(name, {}, uuid4(), mode, uuid4() if mode=='merchant' else None)
         with self.assertRaises(ValueError):
             harness.dispatch('reservation_screen_draft',{},uuid4(),'customer')
 
@@ -47,19 +78,23 @@ class StageGateTests(unittest.TestCase):
                 self.assertNotIn(old,sent)
         self.assertFalse(first['history_used']);self.assertFalse(second['history_used'])
 
-    def test_model_attempt_to_call_pending_tool_is_not_executed(self):
+    def test_model_read_uses_authenticated_account(self):
         calls=[]
         def handler(request):
             calls.append(json.loads(request.content))
-            output=([{'type':'function_call','name':'store_customer_overview','call_id':'c1','arguments':'{}'}]
+            output=([{'type':'function_call','name':'my_reservations','call_id':'c1','arguments':'{}'}]
                     if len(calls)==1 else [{'type':'message','content':[{'type':'output_text','text':'확인할 수 없습니다.'}]}])
             return httpx.Response(200,json={'status':'completed','output':output})
         client=httpx.Client
+        owner=uuid4()
+        lookup = Mock(return_value={'status':'ok','reservations':[]})
         with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'test-model'}), \
-             patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
-            result=agent.respond('내 예약',[], 'customer',uuid4())
-        self.assertEqual(result['tools_used'],[])
-        self.assertEqual(json.loads(calls[1]['input'][-1]['output'])['status'],'error')
+             patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))), \
+             patch.dict(tools.SPECS['my_reservations'], {'handler': lookup}):
+            result=agent.respond('내 예약',[], 'customer',owner)
+        lookup.assert_called_once_with(owner)
+        self.assertEqual(result['tools_used'],['my_reservations'])
+        self.assertEqual(json.loads(calls[1]['input'][-1]['output'])['status'],'ok')
 
     def test_real_write_remains_unregistered(self):
         for mode in ('customer','merchant'):

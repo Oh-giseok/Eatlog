@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ... import auth
 from . import booking_schedule as schedule
 from .booking_storage import load_registered_floor_plan
+from .reservation_slots import router as reservation_slots_router
 from .customer_reservations import (
     BookingPolicy,
     FloorPlanLookup,
@@ -78,6 +79,8 @@ def load_reservation_floor_plan(store_id: UUID, start: datetime, party_size: int
         ).fetchone()
         if visible is None:
             return None
+        if start <= conn.execute("SELECT statement_timestamp() AS at").fetchone()["at"]:
+            raise HTTPException(409, detail="Reservation time has passed")
         policy_id = schedule.active_policy_id(conn, store_id)
         policy = conn.execute(
             "SELECT occupancy_minutes, no_show_grace_minutes, reservation_enabled FROM operating_policies WHERE store_id=%s AND id=%s",
@@ -100,6 +103,7 @@ def get_reservation_floor_plan_lookup() -> FloorPlanLookup:
 
 
 router.include_router(create_reservation_floor_plan_router(get_reservation_floor_plan_lookup))
+router.include_router(reservation_slots_router)
 
 
 @router.get("/customer/me/reservations/{reservation_id}", tags=["customer-reservations"])

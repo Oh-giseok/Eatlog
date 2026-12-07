@@ -51,7 +51,9 @@ class BookingStorageTests(unittest.TestCase):
         self.addCleanup(self.conn.rollback)
         self.enterContext(patch.object(auth, "connection", side_effect=lambda: nullcontext(self.conn)))
         self.store, self.owner, self.other, self.policy, self.plan = (uuid4() for _ in range(5))
-        self.start = datetime(2026, 12, 4, 9, tzinfo=UTC)
+        today = datetime.now(UTC).date()
+        next_friday = (4 - today.weekday()) % 7 or 7
+        self.start = datetime.combine(today + timedelta(days=next_friday), datetime.min.time(), UTC) + timedelta(hours=9)
         self.end = self.start + timedelta(hours=1)
         self.conn.execute(
             "INSERT INTO stores(id,name,address,timezone,status) VALUES (%s,'Test','Test','Asia/Seoul','active')",
@@ -143,6 +145,80 @@ class BookingStorageTests(unittest.TestCase):
             (uuid4(), self.store, self.start.date()),
         )
         self.assertIsNone(eligible_waitlist_day(self.conn, request, at))
+
+    def test_reservation_slots_follow_settings_and_blocked_tables(self):
+        table = self.add_table("A", 1, 4)
+        self.conn.execute(
+            "UPDATE floor_plan_versions SET status='published',effective_from=%s WHERE id=%s",
+            (self.start - timedelta(days=1), self.plan),
+        )
+        self.conn.execute(
+            "UPDATE operating_policies SET slot_minutes=30 WHERE id=%s", (self.policy,),
+        )
+        for kind, opens, closes in (("open", "18:00", "22:00"), ("break", "20:00", "21:00")):
+            self.conn.execute(
+                """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                   VALUES (%s,%s,4,%s,%s,%s,false)""",
+                (uuid4(), self.store, kind, opens, closes),
+            )
+        reservation = self.add_reservation()
+        self.add_allocation(self.conn, reservation, table)
+        client = self.enterContext(TestClient(app))
+        url = f"/customer/stores/{self.store}/reservation-slots"
+        params = {"service_date": self.start.date().isoformat(), "party_size": 2}
+        result = client.get(url, params=params)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["interval_minutes"], 30)
+        self.assertEqual(result.json()["duration_minutes"], 60)
+        slots = result.json()["slots"]
+        self.assertEqual([datetime.fromisoformat(slot["scheduled_start"]) for slot in slots], [
+            self.start, self.start + timedelta(minutes=30), self.start + timedelta(hours=1),
+            self.start + timedelta(hours=3),
+        ])
+        self.assertEqual([slot["available_table_count"] for slot in slots], [0, 0, 1, 1])
+        oversized = client.get(url, params={**params, "party_size": 5})
+        self.assertEqual([slot["available_table_count"] for slot in oversized.json()["slots"]], [0, 0, 0, 0])
+
+        self.conn.execute(
+            "INSERT INTO operating_exceptions(id,store_id,service_date,is_closed) VALUES (%s,%s,%s,true)",
+            (uuid4(), self.store, self.start.date()),
+        )
+        self.assertEqual(client.get(url, params=params).json()["slots"], [])
+        self.conn.execute("UPDATE operating_policies SET reservation_enabled=false WHERE id=%s", (self.policy,))
+        self.assertEqual(client.get(url, params=params).status_code, 409)
+        self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s", (self.store,))
+        self.assertEqual(client.get(url, params=params).status_code, 404)
+
+    def test_past_reservation_write_is_rejected(self):
+        table = self.add_table("A", 1, 4)
+        past = self.start - timedelta(days=14)
+        self.conn.execute(
+            "UPDATE floor_plan_versions SET status='published',effective_from=%s WHERE id=%s",
+            (past - timedelta(days=1), self.plan),
+        )
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=30 WHERE id=%s", (self.policy,))
+        self.conn.execute(
+            """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+               VALUES (%s,%s,4,'open','18:00','22:00',false)""", (uuid4(), self.store),
+        )
+        request = ReservationRequest(store_id=self.store, table_id=table, scheduled_start=past, party_size=2)
+        with self.assertRaises(HTTPException) as failure:
+            store_reservation_application(
+                account_id=self.owner, request=request, policy_id=self.policy, floor_plan_id=self.plan,
+                confirmed_status="confirmed", allocation_status="allocated", event_type="reservation_created",
+                validate_slot=lambda *_: None,
+            )
+        self.assertEqual(failure.exception.status_code, 409)
+        token = uuid4().hex
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+            (auth.digest(token), self.owner),
+        )
+        client = self.enterContext(TestClient(app))
+        client.cookies.set(auth.COOKIE, token)
+        result = client.post("/customer/me/reservations", json=request.model_dump(mode="json"))
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM reservations WHERE store_id=%s", (self.store,)).fetchone()["n"], 0)
 
     def test_http_writes_require_contract_and_apply_confirmed_transitions(self):
         first, second = self.add_table("A", 1, 4), self.add_table("B", 1, 4)

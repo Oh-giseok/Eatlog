@@ -1,6 +1,14 @@
 # AI 챗봇 API — AI-1~AI-8 현재 구현 및 보류 계약 (C13/M16)
 
-고객·매장 챗봇의 현재 백엔드 계약이다. 검증된 AI-4~AI-6 READ 조회는 제공하지만 AI-7은 전체 보류 중이다. 대화 영구 저장·복원, 자동 재시도 및 실제 WRITE 실행은 아직 제공하지 않는다. 팀장님 인계 사양은 [통합 사양서](../team/ai-chatbot-specification-2026-12-07.md)를 참조한다.
+2026-12-07 공통 DB·인증·업무 조회 대조 결과는 [AI·DB 0단계 문서](ai-db-stage-0-reconciliation-2026-12-07.md)에 기록했다. 서버 소유 대화 저장·복원은 [1~2단계 계약](ai-conversations-stage-1-2-contract.md)의 `/ai/sessions` 경로로 추가했다. 고객·매장 읽기 도구와 실행 기록은 [3~4단계 계약](ai-read-tools-and-audit-stage-3-4.md)에 기록했다.
+
+고객·매장 챗봇의 1차 백엔드 계약이다. 기존 `/ai/chat`은 대화를 저장하지 않는다. 서버 소유 대화의 저장·복원은 별도 `/ai/sessions`에서 제공한다. 업무 데이터는 읽기 도구로 조회하며 실제 변경은 제공하지 않는다. 팀장님 인계 사양은 [통합 사양서](../team/ai-chatbot-specification-2026-12-07.md)를 참조한다.
+
+## `origin/main` 병합 후 계약 (최신)
+
+기존 `/ai/chat`은 요청별 단발 대화이며 클라이언트 `history`를 사용하지 않고 `history_used:false`를 반환한다. 신규 서버 소유 `/ai/sessions`는 대화 ID 발급·목록·메시지 저장·조회와 권한을 재검사한 문맥 전달을 제공한다. 이 기능은 Migration 0019·0020 및 최신 공통 DB 적용 후 검증해야 하며, `/ai/chat`의 응답 계약과 혼동하지 않는다. 실행 감사는 대화 본문이나 비밀값 대신 모델·도구 호출의 제한된 메타데이터를 기록한다. 자동 재시도와 실제 WRITE 실행은 여전히 없다.
+
+`jisoo`의 기존 READ **19개(고객 9개·매장 10개)**를 보존하고, 최신 main의 `search_stores`, `store_detail`(공개 조회 별칭), `my_complaints`(본인 불편 상태), `store_sales_summary`(공통 보고서), `store_customer_overview`(매장 고객 건수), `store_complaint_summary`(매장 불편 상태 건수)를 추가 통합했다. 현재 Registry는 고객 12개·매장 13개의 READ를 등록한다. 새 매장 보고서는 공통 `reports.read`, 고객 건수는 `crm.customers.read`, 불편 건수는 `complaints.read`를 재검사한다. 불편 응대 **초안·저장·발송 기능은 여전히 미구현**이다. 아래의 19개 목록 및 73개 테스트 결과는 `b1a5969` 당시 검증 기록이며 병합 후 전체 검증 결과가 아니다.
 
 ## 현재 API
 
@@ -20,16 +28,16 @@
 
 ## 허용 도구 및 보안
 
-현재 Registry는 고객용 READ 9개와 매장용 READ 10개, 총 READ 19개를 역할별로 분리한다. `ui_action`은 양쪽에 별도로 제공되는 UI_ACTION 제안 도구이며 READ 수에 포함하지 않는다. READ 도구는 검증된 공통 조회 서비스를 재사용하고, WRITE 도구는 등록하거나 실행하지 않는다.
+`b1a5969` 기준 Registry는 고객용 READ 9개와 매장용 READ 10개, 총 READ 19개를 역할별로 분리했다. 병합 후 main의 추가 도구는 위 최신 계약을 따른다. `ui_action`은 양쪽에 별도로 제공되는 UI_ACTION 제안 도구이며 READ 수에 포함하지 않는다. READ 도구는 검증된 공통 조회 서비스를 재사용하고, WRITE 도구는 등록하거나 실행하지 않는다.
 
 | 역할 | 등록된 READ 도구와 조회 대상 |
 |---|---|
 | 고객 (9) | `search_public_stores` 공개 매장 검색; `get_public_store_detail` 공개 매장·메뉴·영업정보 상세; `my_reservations` 본인 예약 목록; `my_reservation` 본인 예약 단건; `my_waitlist` 본인 웨이팅 목록; `my_waitlist_entry` 본인 웨이팅 단건; `reservation_floor_plan` 공개 예약 가능 좌석; `my_visits` 본인 확인 방문 목록; `my_visit` 본인 확인 방문 단건·명시적 개인 귀속 결제 |
 | 매장 (10) | `get_own_store_operations` 자기 매장 설정·영업정보; `store_reservations` 매장 예약 목록; `store_reservation` 예약 단건; `store_waitlist` 매장 웨이팅 목록; `store_waitlist_entry` 웨이팅 단건; `store_visits` 방문 목록; `store_visit` 방문 단건; `store_customers` CRM 고객 목록; `store_customer` CRM 고객 단건; `store_customer_attributed_payments` 별도 권한 확인 후 고객별 명시적 귀속 결제 통화별 합계 |
 
-현재 누적 AI 테스트 기록은 **73개 통과, 실패 0개, 건너뜀 0개**다. 아래 53·59·60·62·66·70개 결과는 각 개발 단계에서 기록한 과거 스냅샷이며 최신 전체 결과가 아니다. 대체 모델과 가상 데이터를 사용했고, 격리 테스트 DB 검증을 포함한다. 실제 OpenAI 호출과 프론트엔드 통합 테스트는 수행하지 않았다.
+병합 전 `b1a5969`의 누적 AI 테스트 기록은 **73개 통과, 실패 0개, 건너뜀 0개**다. 아래 53·59·60·62·66·70개 결과는 각 개발 단계에서 기록한 과거 스냅샷이며 병합 후 전체 결과가 아니다. 대체 모델과 가상 데이터를 사용했고, 격리 테스트 DB 검증을 포함한다. 실제 OpenAI 호출과 프론트엔드 통합 테스트는 수행하지 않았다.
 
-모델은 환경변수 `OPENAI_API_KEY`, `EATLOG_OPENAI_MODEL`을 사용한다. Responses API와 기존 매장 답변 모드 설정을 유지하나 팀의 최종 모델·비용·보존 정책은 미결정이다. API key는 코드나 로그에 넣지 않는다. 전화·이메일·일부 인증값은 정규식 등으로 최소화하지만 개인정보를 완전히 탐지하는 방식은 아니다. 최대 도구 호출 8회와 45초 처리 예산을 사용한다. 저장된 대화·승인 기록과 원자적 멱등성은 구현하지 않는다.
+모델은 환경변수 `OPENAI_API_KEY`, `EATLOG_OPENAI_MODEL`을 사용한다. Responses API와 기존 매장 답변 모드 설정을 유지하나 팀의 최종 모델·비용 정책은 미결정이다. API key는 코드나 로그에 넣지 않는다. 전화·이메일·일부 인증값은 정규식 등으로 최소화하지만 개인정보를 완전히 탐지하는 방식은 아니다. 최대 도구 호출 8회와 45초 처리 예산을 사용한다. 기존 `/ai/chat`의 대화 저장·멱등성은 제공하지 않으며 `/ai/sessions`는 별도 계약을 따른다. 승인 실행 기록은 구현하지 않았다.
 
 ## 후속 계약
 

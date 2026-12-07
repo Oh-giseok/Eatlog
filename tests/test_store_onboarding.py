@@ -192,6 +192,8 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertEqual(table.status_code, 201, table.text)
         table_id = table.json()["table_id"]
         self.assertEqual(owner.get(f"{root}/tables").json()[0]["table_id"], table_id)
+        booking_tables = f"/stores/{store_id}/reservations/tables"
+        self.assertEqual(owner.get(booking_tables).json(), [])
         self.assertEqual(owner.get(f"{root}").json()["setup_progress"]["active_tables"], True)
         self.assertEqual(owner.post(f"{root}/tables", json={
             "label": "창가 1", "min_capacity": 1, "max_capacity": 4,
@@ -220,6 +222,7 @@ class StoreOnboardingTests(unittest.TestCase):
         published = owner.post(f"{root}/floor-plans/{plan_id}/publish")
         self.assertEqual(published.status_code, 200, published.text)
         self.assertEqual(published.json()["status"], "published")
+        self.assertEqual([item["table_id"] for item in owner.get(booking_tables).json()], [table_id])
         self.assertEqual(owner.get(f"{root}").json()["setup_progress"]["published_floor_plan"], True)
         pos = owner.get(pos_path)
         self.assertEqual(pos.status_code, 200, pos.text)

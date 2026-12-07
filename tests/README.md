@@ -1,5 +1,7 @@
 # 검증
 
+2026-12-07 3~6단계 백엔드 및 AI 인계 전 검증: 로컬 전용 `*_test` DB에 `0001`~`0020` 적용 상태를 확인하고 `tests/integration_schema.py`의 새 스키마·기존 데이터 이행 검증을 통과했다. `tests/`의 139건과 `tests/customer/`의 44건이 모두 통과했으며 `apps/web`의 `npm.cmd run build`도 통과했다. 검증 범위는 예약·웨이팅·방문·CRM·불편 접수·리뷰·AI 세션·읽기 도구·실행 기록을 포함한다. 실제 외부 AI 공급자 호출과 두 역할의 브라우저 연속 시연은 별도 확인 대상이다. 검증용 가상 대기 시드는 전용 테스트 DB에서 반복 실행 시 3건 최초 삽입, 두 번째 실행 0건을 확인했다.
+
 2026-12-07 1D 영업시간 검증: 전용 `eatlog_test` DB에서 `tests.test_store_onboarding` 7건과 예약·웨이팅·착석·고객 조회를 포함한 관련 64건이 통과했다. CRM 설정 주간 영업/브레이크·날짜 예외 저장과 POS 동일 조회, 예약 시간 계산의 특별 영업·휴무 반영, 자정 넘김·중복 구간·타 매장 거부를 확인했다. [1D 계약](../docs/architecture/store-hours-1d-contract.md). 실제 브라우저 화면 연결은 기석 작업본 인수 후 검증한다.
 
 2026-12-07 1C 메뉴·이미지 검증: 전용 `eatlog_test` DB에서 `apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_onboarding -v` 6건 통과. 새 메뉴·가격·판매 상태의 POS 조회, 서버 가격 주문·과거 주문 ID/이름/단가 보존, 영구 삭제·동일 주문 재시도·새 주문 거부, 이미지 파일 WebP 변환·공유 참조·마지막 참조 삭제·비공개/공개 고객 접근 경계를 포함한다. `0013`은 `tests/integration_schema.py`의 새 DB·기존 DB 이행에서 확인했다. `apps/api/.venv/Scripts/python.exe -m unittest tests.test_seat_lifecycle_flow tests.customer.test_store_detail tests.customer.test_postgres_reads -q` 회귀 16건도 통과했다. 이 테스트의 매장 공개는 테스트 DB 직접 변경으로만 시뮬레이션했으며 공개 API 구현을 뜻하지 않는다. 실제 웹 화면 연결은 별도 작업이다.

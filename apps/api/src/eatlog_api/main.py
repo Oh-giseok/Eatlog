@@ -9,10 +9,14 @@ from fastapi.responses import JSONResponse
 
 from .auth import router as auth_router
 from .domains.ai.router import router as ai_router
+from .domains.ai.sessions import router as ai_sessions_router
 from .domains.booking.booking_writes import router as customer_booking_writes_router
 from .domains.booking.reservation_reads import router as customer_reservations_router
 from .domains.booking.waitlist_reads import router as customer_waitlist_router
 from .domains.customer_crm.visit_reads import router as customer_visits_router
+from .domains.complaints import router as complaints_router
+from .domains.reviews import router as reviews_router
+from .domains.review_media import router as review_media_router
 from .domains.discovery.store_reads import router as customer_stores_router
 from .domains.store_reservation_writes import router as store_reservation_writes_router
 from .domains.store_waitlist_calls import router as store_waitlist_calls_router
@@ -40,12 +44,16 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(ai_router)
+app.include_router(ai_sessions_router)
 app.include_router(social_router)
 app.include_router(customer_stores_router)
 app.include_router(customer_reservations_router)
 app.include_router(customer_waitlist_router)
 app.include_router(customer_booking_writes_router)
 app.include_router(customer_visits_router)
+app.include_router(complaints_router)
+app.include_router(reviews_router)
+app.include_router(review_media_router)
 app.include_router(store_reservation_writes_router)
 app.include_router(store_waitlist_calls_router)
 app.include_router(store_visit_writes_router)

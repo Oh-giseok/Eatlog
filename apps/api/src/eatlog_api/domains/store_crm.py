@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from eatlog_api import auth
 from eatlog_api.domains.store_visit_writes import authorize
@@ -33,6 +33,57 @@ def clean_body(value: str) -> str:
     if not body:
         raise HTTPException(422, detail={"code": "NOTE_BODY_REQUIRED"})
     return body
+
+
+@router.get("/summary")
+def get_store_summary(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    start: AwareDatetime,
+    end: AwareDatetime,
+) -> dict:
+    """Report actual arrivals and recorded paid amounts for one store and period.
+
+    Visits are grouped by arrival time; payments by payment time. Paid totals
+    are whole-visit amounts and are not assigned to any individual customer.
+    """
+    if start >= end:
+        raise HTTPException(422, detail={"code": "INVALID_REPORT_PERIOD"})
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "reports.read")
+        visits = conn.execute(
+            """SELECT count(*) AS visit_count,
+                      count(*) FILTER (WHERE status='completed') AS completed_visit_count
+               FROM visits WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s""",
+            (store_id, start, end),
+        ).fetchone()
+        channels = conn.execute(
+            """SELECT entry_channel,count(*) AS visit_count FROM visits
+               WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s
+               GROUP BY entry_channel ORDER BY entry_channel""",
+            (store_id, start, end),
+        ).fetchall()
+        payments = conn.execute(
+            """SELECT p.currency,sum(p.amount) AS paid_amount,
+                      coalesce(sum(p.amount) FILTER (WHERE a.payment_id IS NOT NULL),0)
+                        AS attributed_amount,
+                      coalesce(sum(p.amount) FILTER (WHERE a.payment_id IS NULL),0)
+                        AS unattributed_amount
+               FROM payments p JOIN sales_orders o
+                 ON (o.id,o.store_id)=(p.order_id,p.store_id)
+               LEFT JOIN payment_customer_attributions a ON a.payment_id=p.id
+               WHERE p.store_id=%s AND o.visit_id IS NOT NULL AND p.status='paid'
+                 AND p.paid_at >= %s AND p.paid_at < %s
+               GROUP BY p.currency ORDER BY p.currency""",
+            (store_id, start, end),
+        ).fetchall()
+        return {
+            "store_id": store_id, "period_start": start, "period_end": end,
+            "visit_count": visits["visit_count"],
+            "completed_visit_count": visits["completed_visit_count"],
+            "visit_count_by_channel": channels,
+            "paid_totals_by_currency": payments,
+        }
 
 
 @router.get("/visits")
