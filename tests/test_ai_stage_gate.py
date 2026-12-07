@@ -14,10 +14,11 @@ from eatlog_api.domains.ai.router import HistoryItem, ScreenContext
 
 class StageGateTests(unittest.TestCase):
     def test_pending_tools_not_offered_or_dispatched(self):
-        self.assertEqual(set(harness.registry('customer')), {'ui_action'})
-        self.assertEqual(set(harness.registry('merchant')), {'ui_action'})
-        for mode, specs in (('customer',('search_stores','my_reservations','my_visits','my_waitlist')),
-                            ('merchant',('store_customer_overview','store_sales_summary','store_wait_stats'))):
+        self.assertEqual(set(harness.registry('customer')), {'ui_action','search_public_stores','get_public_store_detail',
+            'my_reservations','my_reservation','my_waitlist','my_waitlist_entry','reservation_floor_plan','my_visits','my_visit'})
+        self.assertEqual(set(harness.registry('merchant')), {'ui_action','get_own_store_operations','store_reservations','store_waitlist','store_reservation','store_waitlist_entry','store_visits','store_visit','store_customers','store_customer','store_customer_attributed_payments'})
+        for mode, specs in (('customer',('store_customers','store_visit','store_sales_summary','store_customer_overview')),
+                            ('merchant',('search_public_stores','get_public_store_detail','store_customer_overview','store_sales_summary','store_wait_stats'))):
             for name in specs:
                 with self.subTest(mode=mode,name=name), self.assertRaises(ValueError):
                     harness.dispatch(name, {}, uuid4(), mode, uuid4() if mode=='merchant' else None)
@@ -50,7 +51,7 @@ class StageGateTests(unittest.TestCase):
         calls=[]
         def handler(request):
             calls.append(json.loads(request.content))
-            output=([{'type':'function_call','name':'my_reservations','call_id':'c1','arguments':'{}'}]
+            output=([{'type':'function_call','name':'store_customer_overview','call_id':'c1','arguments':'{}'}]
                     if len(calls)==1 else [{'type':'message','content':[{'type':'output_text','text':'확인할 수 없습니다.'}]}])
             return httpx.Response(200,json={'status':'completed','output':output})
         client=httpx.Client

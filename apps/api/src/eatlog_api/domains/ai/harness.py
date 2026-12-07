@@ -9,6 +9,8 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from . import tools
+
 
 
 class ToolType(str, Enum):
@@ -101,10 +103,19 @@ class ConfirmationProposal(BaseModel):
 def registry(mode):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
-    return {'ui_action': {'schema': UICommand,
+    entries = {'ui_action': {'schema': UICommand,
             'description': 'Suggest an allowed page or filter; never execute a write.',
             'type': ToolType.UI_ACTION, 'roles': (mode,),
             'requires_confirmation': False, 'permissions': ('server_session',), 'handler': None}}
+    if mode == 'customer':
+        entries.update({name: {**spec, 'type': ToolType.READ,
+                               'roles': ('customer',), 'requires_confirmation': False}
+                        for name, spec in tools.SPECS.items()})
+    else:
+        entries.update({name: {**spec, 'type': ToolType.READ,
+                               'roles': ('merchant',), 'requires_confirmation': False}
+                        for name, spec in tools.MERCHANT_SPECS.items()})
+    return entries
 
 
 def definitions(mode):
@@ -134,6 +145,8 @@ def dispatch(name, arguments, account_id, mode, store_id=None):
     spec=registry(mode).get(name)
     if spec is None: raise ValueError('Unknown or disallowed tool')
     args=spec['schema'].model_validate(arguments)
+    if spec['type'] == ToolType.READ:
+        return tools.execute(name, args.model_dump(), account_id, mode, store_id)
     if spec['type'] == ToolType.WRITE:
         raise HTTPException(403,detail={'code':'AI_WRITE_DISABLED'})
     if spec['type'] == ToolType.UI_ACTION:

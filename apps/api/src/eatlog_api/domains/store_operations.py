@@ -11,9 +11,31 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from eatlog_api.auth import connection, current_account
+from eatlog_api.domains.store_reservation_writes import transaction
 
 
 PermissionCheck = Callable[[str, Mapping[str, Any], str], bool]
+
+READ_QUERIES = {
+    "reservations": "SELECT id,store_id,party_size,scheduled_start,scheduled_end,status,policy_id FROM reservations WHERE store_id=%s AND id=%s",
+    "waitlist": "SELECT id,store_id,party_size,service_date,queue_number,status,is_active,registered_at,called_at,admitted_at,policy_id FROM waitlist_entries WHERE store_id=%s AND id=%s",
+    "visits": "SELECT id,store_id,reservation_id,waitlist_entry_id,party_size,entry_channel,arrived_at,completed_at,status FROM visits WHERE store_id=%s AND id=%s",
+}
+
+
+def read_booking_record(store_id: UUID, record_id: UUID, account_id: UUID, kind: str) -> dict:
+    """Read a store booking with the registered list API's reservations.manage guard.
+
+    This service is not a router. Existing HTTP routes and their policy injection
+    remain unchanged; the common transaction rechecks active membership each call.
+    """
+    if kind not in ("reservations", "waitlist"):
+        raise ValueError("Unsupported booking record kind")
+    with transaction(store_id, account_id) as (conn, _):
+        result = conn.execute(READ_QUERIES[kind], (store_id, record_id)).fetchone()
+        if result is None:
+            raise HTTPException(status_code=404, detail={"code": "RECORD_NOT_FOUND"})
+        return dict(result)
 
 
 def create_store_operations_router(
@@ -31,11 +53,6 @@ def create_store_operations_router(
     router = APIRouter(prefix="/stores/{store_id}", tags=["store-operations"])
 
     def read_record(store_id: UUID, record_id: UUID, account: dict, kind: str) -> dict:
-        queries = {
-            "reservations": "SELECT id,store_id,party_size,scheduled_start,scheduled_end,status,policy_id FROM reservations WHERE store_id=%s AND id=%s",
-            "waitlist": "SELECT id,store_id,party_size,service_date,queue_number,status,is_active,registered_at,called_at,admitted_at,policy_id FROM waitlist_entries WHERE store_id=%s AND id=%s",
-            "visits": "SELECT id,store_id,reservation_id,waitlist_entry_id,party_size,entry_channel,arrived_at,completed_at,status FROM visits WHERE store_id=%s AND id=%s",
-        }
         with connection_factory() as conn:
             staff = conn.execute(
                 "SELECT ss.role_code,ss.permissions FROM store_staff ss "
@@ -47,7 +64,7 @@ def create_store_operations_router(
             ).fetchone()
             if not staff or not permission_check(staff["role_code"], staff["permissions"], f"{kind}.read"):
                 raise HTTPException(status_code=403, detail={"code": "STORE_ACCESS_DENIED"})
-            result = conn.execute(queries[kind], (store_id, record_id)).fetchone()
+            result = conn.execute(READ_QUERIES[kind], (store_id, record_id)).fetchone()
             if not result:
                 raise HTTPException(status_code=404, detail={"code": "RECORD_NOT_FOUND"})
             return dict(result)
