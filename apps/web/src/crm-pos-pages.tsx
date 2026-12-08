@@ -1,8 +1,9 @@
-import { MessageDialog } from './site-message';
 import { FloorTableChairs, seatHeight, seatWidth } from './floor-table-chairs';
 import { PosEmpty, PosGlyph } from './pos-ui';
 import React from 'react';
-import { CrmEmptyState } from './crm-page-ui';
+import { MessageDialog } from './site-message';
+import { crmSearchAdornment } from './crm-page-ui';
+import { CrmGlyph, CrmMetricCards, CrmReviewCard, CrmReviewEmpty, crmReviewColumns } from './crm-review-ui';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Divider,
   IconButton, MenuItem, Paper, Popover, Stack, TextField, Typography,
@@ -91,13 +92,16 @@ const visitStatusLabel = (status: string) => status === 'arrived' ? '이용 중'
 const currency = (amount: string | number, unit: string) => `${new Intl.NumberFormat('ko-KR').format(Number(amount) || 0)} ${unit}`;
 const makeKey = () => crypto.randomUUID();
 
-export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }: { onEditLayout?: () => void; active: string; store: StoreAccess; focusVisitId?: string | null }) {
+export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, onEditLayout }: { onEditLayout?: () => void; active: string; store: StoreAccess; focusVisitId?: string | null; refresh?: number }) {
   const [showHelp, setShowHelp] = React.useState(false);
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [selectedVisitId, setSelectedVisitId] = React.useState(focusVisitId || '');
   const [crmVisit, setCrmVisit] = React.useState<CrmVisit | null>(null);
   const [posVisit, setPosVisit] = React.useState<PosVisit | null>(null);
   const [customers, setCustomers] = React.useState<Customer[]>([]);
+  const [customerQuery, setCustomerQuery] = React.useState('');
+  const [visitFilter, setVisitFilter] = React.useState('');
+  const [periodFilter, setPeriodFilter] = React.useState('');
   const [selectedCustomerId, setSelectedCustomerId] = React.useState('');
   const [notes, setNotes] = React.useState<Note[]>([]);
   const [posTables, setPosTables] = React.useState<PosTable[]>([]);
@@ -115,8 +119,8 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
   const [payerIds, setPayerIds] = React.useState<Record<string, string>>({});
   const [loading, setLoading] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState('');
   const [orderToCancel, setOrderToCancel] = React.useState<PosOrder | null>(null);
+  const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [customersDenied, setCustomersDenied] = React.useState(false);
   const orderKeys = React.useRef(new Map<string, string>());
@@ -177,8 +181,11 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
       void loadPosHours();
       void loadPosCustomers();
     }
+  }, [active, loadVisits, loadPosTables, loadPosMenu, loadPosHours, loadPosCustomers]);
+
+  React.useEffect(() => {
     if (active === '고객 CRM') void loadCustomers();
-  }, [active, loadVisits, loadCustomers, loadPosTables, loadPosMenu, loadPosHours, loadPosCustomers]);
+  }, [active, loadCustomers, refresh]);
 
   React.useEffect(() => {
     if (active !== '방문·주문') return;
@@ -341,9 +348,18 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
   const statusText = posHours?.current_status === 'open' ? '영업 중' : posHours?.current_status === 'break' ? '브레이크 중'
     : posHours?.current_status === 'closed' ? '영업 종료' : '미설정';
 
+  const recentThreshold = Date.now() - 7 * 86400000;
+  const isRecent = (customer: Customer) => !!customer.last_visited_at && Date.parse(customer.last_visited_at) >= recentThreshold;
+  const visibleCustomers = customers.filter((customer) =>
+    (customer.display_name ?? '').toLocaleLowerCase().includes(customerQuery.trim().toLocaleLowerCase())
+    && (!posVisitFilter || Number(customer.visit_count) >= Number(posVisitFilter))
+    && (!periodFilter || isRecent(customer)));
+  const selectedCustomer = customers.find((customer) => customer.id === selectedCustomerId);
+  const customerMetric = (count: number) => (loading || customersDenied || (!customers.length && error)) ? '—' : count;
+
   return <Stack spacing={2}>
-    {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-    {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
+    {error && <Alert severity="error">{error}</Alert>}
+    {notice && <Alert severity="success">{notice}</Alert>}
     {loading && <Stack direction="row" spacing={1} alignItems="center"><CircularProgress size={18} /><Typography variant="body2">매장 권한으로 데이터를 불러오는 중…</Typography></Stack>}
     {active === '방문·주문' ? <>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: expanded ? 'minmax(0,1fr)' : 'minmax(0,1.83fr) minmax(0,1fr)' }, gap: 2, alignItems: 'start' }}>
@@ -355,7 +371,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
           <Typography variant="h6" fontWeight={900}>{todayHours}</Typography>
           {todayBreaks.length > 0 && <Typography variant="body2" color="text.secondary">브레이크 {todayBreaks.map((item) => formatHours(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}
           <Box sx={{ flex: 1 }} />
-          <Button size="small" variant="outlined" startIcon={<PosGlyph name="calendar" />} disabled={!posHours} onClick={(event) => setHoursAnchor(event.currentTarget)}>전체 일정 보기</Button>
+          <Button size="small" variant="outlined" startIcon={<CrmGlyph name="calendar" />} disabled={!posHours} onClick={(event) => setHoursAnchor(event.currentTarget)}>전체 일정 보기</Button>
         </Stack>
       </Paper>
       <Popover open={Boolean(hoursAnchor)} anchorEl={hoursAnchor} onClose={() => setHoursAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
@@ -427,10 +443,10 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
       </CardContent></Card>
         <Card component="article" variant="outlined" sx={posCard}><CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} sx={{ mb: 1.5 }}>
-            <Stack direction="row" alignItems="center" gap={1}><PosGlyph name="people" /><Typography component="h2" variant="h6" fontWeight={900}>방문 상태</Typography></Stack>
+            <Stack direction="row" alignItems="center" gap={1}><CrmGlyph name="people" /><Typography component="h2" variant="h6" fontWeight={900}>방문 상태</Typography></Stack>
             <Stack direction="row" gap={.75} flexWrap="wrap">
               {[['all', '전체'], ['arrived', '이용 중'], ['reservation', '예약'], ['waitlist', '웨이팅'], ['completed', '완료']].map(([value, label]) => <Button key={value} size="small" variant={posVisitFilter === value ? 'contained' : 'outlined'} aria-pressed={posVisitFilter === value} onClick={() => setPosVisitFilter(value)} sx={{ borderRadius: 8 }}>{label}</Button>)}
-              <IconButton size="small" aria-label="방문 및 테이블 새로고침" disabled={loading} onClick={() => { void loadVisits(); void loadPosTables(); }}><PosGlyph name="refresh" size={19} /></IconButton>
+              <IconButton size="small" aria-label="방문 및 테이블 새로고침" disabled={loading} onClick={() => { void loadVisits(); void loadPosTables(); }}><CrmGlyph name="refresh" size={19} /></IconButton>
             </Stack>
           </Stack>
           {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#EDF3FE', borderColor: '#D1DCF1' }}>
@@ -494,19 +510,42 @@ export function CrmPosPages({ active, store, focusVisitId = null, onEditLayout }
       </Stack>
       </Box>
     </> : <>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
-        <Card sx={{ width: { xs: '100%', md: 380 }, flexShrink: 0 }}><CardContent>
-          <Typography fontWeight={800} sx={{ mb: 1 }}>매장 고객 ({customers.length})</Typography>
-          {customers.length === 0 && !loading ? <CrmEmptyState title="조회 가능한 고객이 없습니다." /> : customers.map((customer) => <Paper key={customer.id} variant="outlined" onClick={() => setSelectedCustomerId(customer.id)} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderColor: selectedCustomerId === customer.id ? 'primary.main' : 'divider' }}><Stack direction="row" justifyContent="space-between"><Typography fontWeight={700}>{customer.display_name}</Typography><Chip size="small" label={`${customer.visit_count}회 방문`} /></Stack><Typography variant="caption" color="text.secondary">최근 방문 {toLocalTime(customer.last_visited_at)}</Typography></Paper>)}
-        </CardContent></Card>
-        <Card sx={{ flex: 1, width: '100%' }}><CardContent>
-          <Typography variant="h6" fontWeight={800}>고객 메모</Typography>
+      <CrmMetricCards items={[
+        { label: '전체 고객', value: customerMetric(customers.length), detail: customers.length === 100 ? '최근 조회 최대 100명' : '조회 가능한 매장 고객', icon: 'people' },
+        { label: '재방문 고객', value: customerMetric(customers.filter((customer) => Number(customer.visit_count) >= 2).length), detail: '조회 고객 중 2회 이상 방문', icon: 'refresh' },
+        { label: '최근 방문', value: customerMetric(customers.filter(isRecent).length), detail: '조회 고객 중 최근 7일 내 방문', icon: 'calendar' },
+      ]} />
+      <Stack direction="row" gap={1.25} flexWrap="wrap">
+        <TextField size="small" label="고객명 검색" value={customerQuery} onChange={(event) => setCustomerQuery(event.target.value)} InputProps={crmSearchAdornment} sx={{ flex: '0 1 345px' }} />
+        <TextField size="small" select label="방문 기간" value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value)} InputLabelProps={{ shrink: true }} sx={{ minWidth: 145 }}>
+          <MenuItem value="">전체</MenuItem><MenuItem value="recent">최근 7일 방문</MenuItem>
+        </TextField>
+        <TextField size="small" select label="방문 횟수" value={visitFilter} onChange={(event) => setVisitFilter(event.target.value)} InputLabelProps={{ shrink: true }} sx={{ minWidth: 130 }}>
+          <MenuItem value="">전체</MenuItem><MenuItem value="1">1회 이상</MenuItem><MenuItem value="2">2회 이상</MenuItem>
+        </TextField>
+        <Button variant="outlined" disabled startIcon={<CrmGlyph name="note" />}>메모 유무</Button>
+      </Stack>
+      <Box sx={crmReviewColumns}>
+        <CrmReviewCard title={`매장 고객 (${customerMetric(visibleCustomers.length)})`} stretch>
+          {!loading && !error && !visibleCustomers.length ? <CrmReviewEmpty icon="people" height={310} title={customers.length ? '조건에 맞는 고객이 없습니다.' : '조회 가능한 고객이 없습니다.'} detail={customers.length ? undefined : '매장 고객이 연결되면 목록에 표시됩니다.'}>
+            {!customers.length && <Button variant="outlined" disabled>고객 등록하기</Button>}
+          </CrmReviewEmpty> : visibleCustomers.map((customer) => <Button key={customer.id} variant="outlined" aria-pressed={selectedCustomerId === customer.id} onClick={() => setSelectedCustomerId(customer.id)} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: selectedCustomerId === customer.id ? 'background.default' : 'white' }}>
+            <Box component="span"><Typography component="span" fontWeight={800} display="block">{customer.display_name || '이름 미등록'}</Typography><Typography component="span" variant="caption" color="text.secondary">최근 방문 {toLocalTime(customer.last_visited_at)}</Typography></Box><Chip component="span" size="small" label={`${customer.visit_count}회 방문`} />
+          </Button>)}
+        </CrmReviewCard>
+        <Stack spacing={2}>
+        <CrmReviewCard title="고객 메모">
           {selectedCustomerId ? <>
             <Stack direction="row" spacing={1} sx={{ mt: 1, mb: 2 }}><TextField fullWidth multiline minRows={2} maxRows={5} label="응대 메모" value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} inputProps={{ maxLength: 2000 }} /><Button variant="contained" disabled={busy || !noteDraft.trim()} onClick={() => void createNote()}>메모 저장</Button></Stack>
             {notes.length === 0 && !loading ? <Typography color="text.secondary">등록된 메모가 없습니다.</Typography> : notes.map((note) => <NoteEditor key={note.id} note={note} busy={busy} onSave={(body) => void updateNote(note, body)} />)}
-          </> : customersDenied ? <Alert severity="warning">고객 목록 조회에 `crm.customers.read` 권한이 필요합니다.</Alert> : <Typography color="text.secondary">고객을 선택하면 메모를 불러옵니다.</Typography>}
-        </CardContent></Card>
-      </Stack>
+          </> : customersDenied ? <Alert severity="warning">고객 목록 조회에 `crm.customers.read` 권한이 필요합니다.</Alert> : <CrmReviewEmpty icon="note" title="고객을 선택하면 메모를 확인할 수 있습니다." detail="목록에서 고객을 선택해 메모를 관리하세요." />}
+        </CrmReviewCard>
+        <CrmReviewCard title="고객 방문 요약">
+          {selectedCustomer ? <Stack spacing={1}><Typography fontWeight={800}>{selectedCustomer.display_name || '이름 미등록'}</Typography><Typography>방문 {selectedCustomer.visit_count}회</Typography><Typography color="text.secondary">최근 방문 {toLocalTime(selectedCustomer.last_visited_at)}</Typography></Stack> :
+            <CrmReviewEmpty icon="chart" title="고객을 선택하면 방문 요약을 확인할 수 있습니다." detail="방문 횟수와 최근 방문 시각을 확인하세요." />}
+        </CrmReviewCard>
+        </Stack>
+      </Box>
     </>}
     <MessageDialog open={Boolean(orderToCancel)} onClose={() => setOrderToCancel(null)} tone="delete"
       title="결제 전 주문을 취소할까요?" description="취소 기록은 남습니다.">

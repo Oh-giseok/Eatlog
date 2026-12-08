@@ -14,6 +14,8 @@ import { CrmStoreSettings } from './crm-store-settings';
 import { settingsColors, settingsTheme } from './crm-settings-theme';
 import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
 import { CrmWaiting } from './crm-waiting';
+import { CrmCampaigns, CrmComplaints } from './crm-secondary-pages';
+import { CrmGlyph } from './crm-review-ui';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
@@ -99,6 +101,9 @@ function FormNotice({ text, onChange }: { text: string; onChange: (x: string) =>
 export function CustomerWorkPage({ page, onNavigate, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} onAiStoreNavigate={onAiStoreNavigate} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
 const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
+const reviewMenus = new Map([
+  ['waiting', '웨이팅'], ['customers', '고객 CRM'], ['campaigns', '이벤트·쿠폰'], ['complaints', '불편 접수'], ['reports', '분석 리포트'], ['assistant', 'AI 어시스턴트'],
+]);
 const crmNavPaths = [
   'm2 11 10-9 10 9M5 10v11h5v-7h4v7h5V10', 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',
   'M13 7a4 4 0 1 0-8 0 4 4 0 1 0 8 0ZM2 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 4 2m4 0v6m-3-3h6',
@@ -109,13 +114,14 @@ const crmNavPaths = [
 ];
 export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: StoreAccess; accountId: string; onExit: () => void; onLogin: () => void }) {
   const [newChatRequest, setNewChatRequest] = React.useState(0);
-  const [active, setActive] = React.useState(crmNav[0]);
+  const [active, setActive] = React.useState(() => reviewMenus.get(new URLSearchParams(window.location.search).get('crm_menu') ?? '') ?? crmNav[0]);
+  const [tab, setTab] = React.useState(0);
   const [storeName, setStoreName] = React.useState(store.name);
   React.useEffect(() => setStoreName(store.name), [store.store_id, store.name]);
   const currentStore = React.useMemo(() => ({ ...store, name: storeName }), [store, storeName]);
   const [posOpen, setPosOpen] = React.useState(false);
   const [posFocusVisitId, setPosFocusVisitId] = React.useState<string | null>(null);
-  const [tab, setTab] = React.useState(0);
+  const [reviewRefresh, setReviewRefresh] = React.useState(0);
   const [toast, setToast] = React.useState('');
   const [chatOpen, setChatOpen] = React.useState(false);
   const isDashboard = active === '대시보드';
@@ -124,6 +130,12 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const isWaiting = active === '웨이팅';
   const isReport = active === '분석 리포트';
   const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport;
+  React.useEffect(() => {
+    if (!hasSharedHeading && !isWaiting) return;
+    const previous = document.title;
+    document.title = `${active} | EatLog Biz`;
+    return () => { document.title = previous; };
+  }, [active, hasSharedHeading, isWaiting]);
   const [initialLayout, setInitialLayout] = React.useState(false);
   const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
   const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
@@ -133,7 +145,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   };
   const openMenu = (label: string) => {
     if (label === active) return;
-    navigate(() => { setInitialLayout(false); setSettingsStart('1A'); setActive(label); });
+    navigate(() => {
+      const url = new URL(window.location.href);
+      const reviewMenu = [...reviewMenus].find(([, name]) => name === label)?.[0];
+      if (reviewMenu) url.searchParams.set('crm_menu', reviewMenu);
+      else url.searchParams.delete('crm_menu');
+      if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+      setInitialLayout(false); setSettingsStart('1A'); setActive(label);
+    });
   };
   const openPos = (visitId: string | null) => { setPosFocusVisitId(visitId); setPosOpen(true); };
   const exportNotice = () => setToast('내보내기 파일을 준비했습니다.');
@@ -155,9 +174,15 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
           <Typography fontWeight={800}>EatLog / 매장 CRM</Typography>
           <Button variant="outlined" size="small" sx={{ color: settingsColors.navy }} onClick={() => navigate(onExit)}>고객 화면 전환</Button>
         </Stack>
-        {hasSharedHeading && <Box sx={{ p: crmPagePadding, pb: 0 }}>
+        {hasSharedHeading && !isReport && <Box sx={{ p: crmPagePadding, pb: 0 }}>
           <CrmPageHeading title={active} description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>
-            <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={() => setToast('최신 매장 정보를 불러왔습니다.')}>새로고침</Button><Button variant="contained" onClick={exportNotice}>내보내기</Button></Stack>
+            <Stack direction="row" gap={1} flexWrap="wrap">
+              <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={active === '이벤트·쿠폰' || active === 'AI 어시스턴트'} onClick={() => {
+                if (active === '고객 CRM' || active === '불편 접수') setReviewRefresh((value) => value + 1);
+                else setToast('최신 매장 정보를 불러왔습니다.');
+              }}>새로고침</Button>
+              <Button variant="contained" startIcon={<CrmGlyph name="download" />} onClick={exportNotice}>내보내기</Button>
+            </Stack>
           </CrmPageHeading>
         </Box>}
         {isDashboard ? (
@@ -169,7 +194,11 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         ) : isWaiting ? (
           <CrmWaiting key={store.store_id} storeId={store.store_id} onOpenPos={openPos} onExport={exportNotice} />
         ) : active === '고객 CRM' ? (
-          <Box sx={{ p: crmPagePadding }}><CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} /></Box>
+          <Box sx={{ p: crmPagePadding }}><CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} refresh={reviewRefresh} /></Box>
+        ) : active === '이벤트·쿠폰' ? (
+          <Box sx={{ p: crmPagePadding }}><CrmCampaigns /></Box>
+        ) : active === '불편 접수' ? (
+          <Box sx={{ p: crmPagePadding }}><CrmComplaints key={store.store_id} storeId={store.store_id} refresh={reviewRefresh} /></Box>
         ) : isReport ? (
           <CrmReport storeId={store.store_id} />
         ) : active === '매장 설정' ? (
@@ -186,7 +215,7 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
             </CardContent></Card>
           </Stack>
         )}
-        {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
+        {toast && <Alert className="site-message-toast" sx={{ position: 'fixed', pointerEvents: 'none', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
       </ThemeProvider>
       <ThemeProvider theme={settingsTheme}>

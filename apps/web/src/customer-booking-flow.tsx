@@ -205,7 +205,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
     <Box sx={{ px: 2, pt: '76px', pb: 11 }}>
-    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }} onClose={() => setError('')}>{error}</Alert>}
+    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em" gutterBottom>예약 · 웨이팅 내역</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
