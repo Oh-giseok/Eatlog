@@ -10,8 +10,6 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from . import tools
-
 
 
 class ToolType(str, Enum):
@@ -60,7 +58,10 @@ MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
 # for isolated tests, but are not exposed to the model by default.
-APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS))
+from . import tools
+
+APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
+                                   *tools.CUSTOMER_DETAIL_SPECS, *tools.MERCHANT_DETAIL_SPECS))
 
 
 class ScreenContext(BaseModel):
@@ -104,19 +105,15 @@ class ConfirmationProposal(BaseModel):
 def registry(mode):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
-    entries = {'ui_action': {'schema': UICommand,
+    specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
+    result = {'ui_action': {'schema': UICommand,
             'description': 'Suggest an allowed page or filter; never execute a write.',
             'type': ToolType.UI_ACTION, 'roles': (mode,),
             'requires_confirmation': False, 'permissions': ('server_session',), 'handler': None}}
-    if mode == 'customer':
-        entries.update({name: {**spec, 'type': ToolType.READ,
-                               'roles': ('customer',), 'requires_confirmation': False}
-                        for name, spec in tools.SPECS.items()})
-    else:
-        entries.update({name: {**spec, 'type': ToolType.READ,
-                               'roles': ('merchant',), 'requires_confirmation': False}
-                        for name, spec in tools.MERCHANT_SPECS.items()})
-    return entries
+    result.update({name: {**spec, 'type': ToolType.READ, 'roles': (mode,),
+                          'requires_confirmation': False}
+                   for name, spec in specs.items()})
+    return result
 
 
 def definitions(mode):
@@ -146,8 +143,6 @@ def dispatch(name, arguments, account_id, mode, store_id=None):
     spec=registry(mode).get(name)
     if spec is None: raise ValueError('Unknown or disallowed tool')
     args=spec['schema'].model_validate(arguments)
-    if spec['type'] == ToolType.READ:
-        return jsonable_encoder(tools.execute(name, args.model_dump(), account_id, mode, store_id))
     if spec['type'] == ToolType.WRITE:
         raise HTTPException(403,detail={'code':'AI_WRITE_DISABLED'})
     if spec['type'] == ToolType.UI_ACTION:
@@ -156,4 +151,6 @@ def dispatch(name, arguments, account_id, mode, store_id=None):
         if args.store_id is not None:
             raise HTTPException(403, detail={'code': 'AI_DOMAIN_TOOL_PENDING'})
         return {'status': 'suggested', 'command': args.model_dump(mode='json', exclude_none=True)}
+    if spec['type'] == ToolType.READ:
+        return jsonable_encoder(tools.execute(name, args, account_id, mode, store_id))
     raise ValueError('Unknown or disallowed tool')

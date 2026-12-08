@@ -91,6 +91,7 @@ class StoreReservationWriteTests(unittest.TestCase):
         self.assertEqual(row["booked_by_account_id"], str(self.customer))
         self.assertEqual(row["table_id"], str(self.table))
         self.assertIsNone(row["visit_id"])
+        self.assertIsNotNone(row["grace_deadline"])
 
     def test_customer_api_booking_is_visible_to_store_without_pos_visit(self):
         self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))

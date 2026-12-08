@@ -119,6 +119,66 @@ class StoreWaitlistCallTests(unittest.TestCase):
     def url(self, entry_id, action):
         return f"/stores/{self.store}/waitlist/{entry_id}/{action}"
 
+    def test_staff_edit_preserves_queue_and_identity_before_call(self):
+        entry_id = self.add_entry(queue_number=1)
+        path = f"/stores/{self.store}/waitlist/{entry_id}"
+        changed = self.client.patch(path, json={"party_size": 3, "contact_name": "현장 3인"})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["party_size"], 3)
+        stored = self.conn.execute(
+            "SELECT queue_number,requested_by_account_id,party_size,contact_snapshot FROM waitlist_entries WHERE id=%s",
+            (entry_id,),
+        ).fetchone()
+        self.assertEqual(stored["queue_number"], 1)
+        self.assertIsNone(stored["requested_by_account_id"])
+        self.assertEqual(stored["contact_snapshot"], "현장 3인")
+        self.assertEqual(self.client.patch(path, json={"party_size": 3, "contact_name": "현장 3인"}).status_code, 200)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM waitlist_events WHERE waitlist_entry_id=%s AND event_type='waitlist_updated'",
+            (entry_id,),
+        ).fetchone()["n"], 1)
+        app_entry = self.add_entry(account_id=self.customer, queue_number=2)
+        self.assertEqual(self.client.patch(f"/stores/{self.store}/waitlist/{app_entry}", json={"contact_name": "다른 사람"}).status_code, 409)
+        app_edit = self.client.patch(f"/stores/{self.store}/waitlist/{app_entry}", json={"party_size": 4})
+        self.assertEqual(app_edit.status_code, 200, app_edit.text)
+        self.assertEqual(self.conn.execute(
+            "SELECT requested_by_account_id FROM waitlist_entries WHERE id=%s", (app_entry,),
+        ).fetchone()["requested_by_account_id"], self.customer)
+        self.assertEqual(self.client.patch(f"/stores/{self.other_store}/waitlist/{entry_id}", json={"party_size": 4}).status_code, 403)
+        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
+        self.assertEqual(self.client.patch(path, json={"party_size": 4}).status_code, 409)
+
+    def test_staff_cancel_called_entry_releases_hold_once(self):
+        entry_id = self.add_entry(account_id=self.customer)
+        path = self.url(entry_id, "cancel")
+        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
+        self.assertEqual(self.client.post(path, json={"reason": " "}).status_code, 422)
+        for _ in range(2):
+            cancelled = self.client.post(path, json={"reason": "고객 요청"})
+            self.assertEqual(cancelled.status_code, 200, cancelled.text)
+            self.assertEqual(cancelled.json()["status"], "cancelled")
+        stored = self.conn.execute(
+            "SELECT status,is_active,cancelled_at FROM waitlist_entries WHERE id=%s", (entry_id,),
+        ).fetchone()
+        self.assertEqual(stored["status"], "cancelled")
+        self.assertFalse(stored["is_active"])
+        self.assertIsNotNone(stored["cancelled_at"])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking", (entry_id,),
+        ).fetchone()["n"], 0)
+        events = self.conn.execute(
+            "SELECT event_type,note FROM waitlist_events WHERE waitlist_entry_id=%s AND event_type='waitlist_staff_cancelled'",
+            (entry_id,),
+        ).fetchall()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["note"], "고객 요청")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM visits WHERE waitlist_entry_id=%s", (entry_id,),
+        ).fetchone()["n"], 0)
+        other = self.add_entry(queue_number=2)
+        self.assertEqual(self.client.post(self.url(other, "call"), json={"table_id": str(self.table)}).status_code, 200)
+        self.assertEqual(self.client.post(f"/stores/{self.other_store}/waitlist/{entry_id}/cancel", json={"reason": "test"}).status_code, 403)
+
     def test_call_reserves_table_and_retries_without_duplicate_event(self):
         entry_id = self.add_entry(account_id=self.customer)
         for _ in range(2):

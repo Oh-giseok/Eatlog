@@ -1,21 +1,63 @@
-"""Stage-gated AI domain tools; shared services own business reads and visibility."""
+"""Read-only AI tools backed by scoped customer and CRM services."""
 
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
+
+from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from ... import auth
-from ..store_crm import get_store_summary
-from ..store_visit_writes import authorize
-
-from .customer import store_reads
-from .customer import reservation_reads as customer_reservations, waitlist_reads as customer_waitlist
-from .customer import visit_reads as customer_visits
+from eatlog_api import auth
+from eatlog_api.domains.booking.reservation_reads import list_customer_reservations
+from eatlog_api.domains.booking.waitlist_reads import list_own_waitlist
+from eatlog_api.domains.customer_crm.visit_reads import load_visit_history
+from eatlog_api.domains.discovery.store_reads import load_store_detail, search_stores
+from eatlog_api.domains.store_crm import get_store_summary
+from eatlog_api.domains.store_visit_writes import authorize
+from .customer import store_reads as customer_store_reads
+from .customer import reservation_reads as customer_reservation_reads
+from .customer import waitlist_reads as customer_waitlist_reads
+from .customer import visit_reads as customer_visit_reads
 from .merchant import store_reads as merchant_store_reads
 from .merchant import reservation_reads as merchant_reservations, waitlist_reads as merchant_waitlist
 from .merchant import crm_reads as merchant_crm
 from .merchant import comparison_reads as merchant_comparison
+
+store_reads = customer_store_reads
+customer_reservations = customer_reservation_reads
+customer_waitlist = customer_waitlist_reads
+customer_visits = customer_visit_reads
+
+
+class NoArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keyword: str = Field(min_length=1, max_length=80, pattern=r"\S")
+
+
+class StoreArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    store_id: UUID
+
+
+class PeriodArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    period: Literal["today", "last_7", "last_30"] = "last_7"
+
+
+class RecordArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record_id: UUID
+
+
+class AvailabilityArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    store_id: UUID
+    scheduled_start: AwareDatetime
+    party_size: int = Field(ge=1, le=50)
 
 
 class StoreSearch(BaseModel):
@@ -42,16 +84,6 @@ class ReservationAvailability(BaseModel):
     store_id: UUID
     scheduled_start: AwareDatetime
     party_size: int = Field(ge=1, le=50)
-
-
-class SearchArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    keyword: str = Field(min_length=1, max_length=80, pattern=r"\S")
-
-
-class PeriodArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    period: Literal["today", "last_7", "last_30"] = "last_7"
 
 
 class ComparisonArguments(BaseModel):
@@ -138,6 +170,17 @@ MERCHANT_SPECS = {
     "store_customer": {"schema": RecordId, "description": "Read one store-scoped customer reference and bounded confirmed visit history, without names, account IDs, notes or personal payment amounts. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_crm.store_customer},
     "store_customer_attributed_payments": {"schema": RecordId, "description": "Read only a selected store customer's explicitly attributed paid virtual POS payment totals by currency. Requires crm.customers.read AND pos.manage at execution. No attribution is unknown spend, not zero; no contact, account or raw payment fields.", "permissions": ("crm.customers.read", "pos.manage"), "handler": merchant_crm.store_customer_attributed_payments},
 }
+
+
+CUSTOMER_DETAIL_SPECS = {name: SPECS[name] for name in (
+    "search_public_stores", "get_public_store_detail", "my_reservation",
+    "my_waitlist_entry", "reservation_floor_plan", "my_visit",
+)}
+MERCHANT_DETAIL_SPECS = {name: MERCHANT_SPECS[name] for name in (
+    "get_own_store_operations", "store_reservations", "store_waitlist",
+    "store_reservation", "store_waitlist_entry", "store_visits", "store_visit",
+    "store_customers", "store_customer", "store_customer_attributed_payments",
+)}
 
 
 def execute(name, arguments, account_id, mode="customer", store_id=None):

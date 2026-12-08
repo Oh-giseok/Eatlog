@@ -2,6 +2,8 @@
 
 갱신일: 2026-12-03. 범위: M04, C05~C06, 1번 와이어프레임 B02·B04 / CM10·CM15. [자리·시간·상태 계약](seat-time-state-contract.md)의 예약 부분을 구현한다. 앱 프론트 연동과 웨이팅 호출/현장 POS 쓰기는 별도 단계다.
 
+2026-12-08 CRM 예약 목록 연결: `GET /stores/{store_id}/reservations`에 해당 예약 정책의 `grace_deadline`을 포함한다. 화면은 유예 전의 `confirmed` 건에 입장, 유예 종료 후 만료 처리를 표시한다. `grace_expired` 건에는 새 테이블 선택 후 입장과 사유 입력 후 수동 노쇼 확정을 제공한다. 버튼 노출은 편의 기능이며 API가 DB 시각·매장 권한·현재 상태를 다시 검사한다. 처리 후 예약 목록과 POS 좌석 조회를 새로 고친다. 자동 유예 만료 스케줄러는 없다.
+
 | 매장 요청 | 동작 | 응답 |
 | --- | --- | --- |
 | `POST /stores/{store_id}/reservations/{reservation_id}/grace-expire` | 예약 시작 + 정책 `no_show_grace_minutes` 경과를 DB 시각으로 확인. `confirmed → grace_expired`, 방문 없는 예약 배정 해제, `reservation_events` 기록. 재요청은 이벤트를 늘리지 않음 | 예약 ID·매장 ID·상태·방문 ID(null) |

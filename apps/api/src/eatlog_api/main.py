@@ -18,6 +18,7 @@ from .domains.complaints import router as complaints_router
 from .domains.reviews import router as reviews_router
 from .domains.review_media import router as review_media_router
 from .domains.discovery.store_reads import router as customer_stores_router
+from .domains.discovery.kakao_places import router as customer_places_router
 from .domains.store_reservation_writes import router as store_reservation_writes_router
 from .domains.store_waitlist_calls import router as store_waitlist_calls_router
 from .domains.store_visit_writes import router as store_visit_writes_router
@@ -48,6 +49,7 @@ app.include_router(ai_router)
 app.include_router(ai_sessions_router)
 app.include_router(social_router)
 app.include_router(customer_stores_router)
+app.include_router(customer_places_router)
 app.include_router(customer_reservations_router)
 app.include_router(customer_waitlist_router)
 app.include_router(customer_booking_writes_router)

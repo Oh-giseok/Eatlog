@@ -8,7 +8,7 @@
 | `catalog` | 매장·메뉴·영업·자리·배치도·운영 정책 | stores, menu_items, seating_resources, floor_plan_versions |
 | `discovery` | 위치·검색·추천 결과 조회 | stores, behavior_events, recommendation_runs |
 | `booking` | 예약·웨이팅 신청, 상태 이력, 좌석 배정 | reservations, waitlist_entries, seat_allocations |
-| `operations` | 실제 방문, 주문·결제, POS 수집 | visits, sales_orders, payments, import_batches |
+| `operations` | 실제 방문, 가상 POS 주문·결제 | visits, sales_orders, payments, payment_customer_attributions |
 | `customer_crm` | 매장 고객, 멤버십, 혜택·홍보, 다음 행동 | store_customers, store_memberships, campaigns |
 | `support` | 불편 접수·공개 답변·내부 메모, 알림 | complaints, complaint_messages, notifications |
 | `analytics` | 지표 정의, 보고, CSV·Excel 내보내기 | metric_definitions, report_runs, export_jobs |

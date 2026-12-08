@@ -60,8 +60,17 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
             rows = conn.execute(
                 """SELECT id, name, address FROM stores
                    WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
+                     AND (%s::text IS NULL OR EXISTS (
+                         SELECT 1 FROM store_food_categories AS sfc
+                         JOIN food_categories AS fc ON fc.id = sfc.food_category_id
+                         WHERE sfc.store_id = stores.id AND lower(fc.name) = lower(%s)
+                     ) OR EXISTS (
+                         SELECT 1 FROM menu_items AS mi
+                         JOIN food_categories AS fc ON fc.id = mi.food_category_id
+                         WHERE mi.store_id = stores.id AND mi.is_active AND lower(fc.name) = lower(%s)
+                     ))
                    ORDER BY name, id""",
-                (location.region,),
+                (location.region, location.category, location.category, location.category),
             ).fetchall()
         else:
             # The cosine of angular distance orders points from nearest to farthest.
@@ -74,8 +83,17 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                    )
                    SELECT id, name, address FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
+                     AND (%s::text IS NULL OR EXISTS (
+                         SELECT 1 FROM store_food_categories AS sfc
+                         JOIN food_categories AS fc ON fc.id = sfc.food_category_id
+                         WHERE sfc.store_id = nearby.id AND lower(fc.name) = lower(%s)
+                     ) OR EXISTS (
+                         SELECT 1 FROM menu_items AS mi
+                         JOIN food_categories AS fc ON fc.id = mi.food_category_id
+                         WHERE mi.store_id = nearby.id AND mi.is_active AND lower(fc.name) = lower(%s)
+                     ))
                    ORDER BY closeness DESC, id""",
-                (location.latitude, location.latitude, location.longitude),
+                (location.latitude, location.latitude, location.longitude, location.category, location.category, location.category),
             ).fetchall()
     return [StoreSearchResult.model_validate(row) for row in rows]
 

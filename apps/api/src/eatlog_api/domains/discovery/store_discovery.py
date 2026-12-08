@@ -11,6 +11,7 @@ class StoreDiscoveryQuery(BaseModel):
     region: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
     latitude: Annotated[float, Field(ge=-90, le=90)] | None = None
     longitude: Annotated[float, Field(ge=-180, le=180)] | None = None
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
 
     @model_validator(mode="after")
     def validate_location(self) -> Self:

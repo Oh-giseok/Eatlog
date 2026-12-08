@@ -73,9 +73,11 @@ def list_store_reservations(
             """SELECT r.id AS reservation_id,r.store_id,r.status,r.party_size,
                       r.scheduled_start,r.scheduled_end,r.booked_by_account_id,
                       r.contact_name_snapshot,r.contact_phone_snapshot,
+                      r.scheduled_start + p.no_show_grace_minutes * interval '1 minute' AS grace_deadline,
                       a.display_name AS account_name,seat.resource_id AS table_id,
                       resource.label AS table_label,v.id AS visit_id
                FROM reservations r
+               JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
                LEFT JOIN accounts a ON a.id=r.booked_by_account_id
                LEFT JOIN LATERAL (
                    SELECT resource_id FROM seat_allocations

@@ -1,7 +1,9 @@
 import React from 'react';
-import { Box, Button, Paper, Stack } from '@mui/material';
+import { Box, Button, IconButton, Paper, Stack } from '@mui/material';
+import { CustomerBrand } from './customer-brand';
+import { customerColors } from './theme';
 
-type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my';
+type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my' | 'bell';
 type NavItem = { label: string; icon: IconName; page: string; activeFor: string[] };
 
 const items: NavItem[] = [
@@ -19,19 +21,32 @@ function Glyph({ name }: { name: IconName }) {
     calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17" /></>,
     history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
     my: <><path d="M4 20.5C4 18 5.5 14 12 14C18.5 14 20 18 20 20.5" /><path d="M16 7C16 9.20914 14.2091 11 12 11C9.79086 11 8 9.20914 8 7C8 4.79086 9.79086 3 12 3C14.2091 3 16 4.79086 16 7Z" /></>,
+    bell: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" /><path d="M10 21h4" /></>,
   };
   return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'my' ? 1.5 : 1.8} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
 export function CustomerBottomNav({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
-  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff', zIndex: 1200 }}>
+  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
     <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
       {items.map((item, index) => {
         const selected = item.activeFor.includes(page);
-        return <Button key={item.label} onClick={() => onNavigate(item.page)} aria-current={selected ? 'page' : undefined} sx={{ minWidth: 0, px: 0.75, color: selected ? 'primary.main' : index === 4 ? '#424242' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: selected ? 800 : 500 }}>
+        return <Button key={item.label} onClick={() => onNavigate(item.page)} aria-current={selected ? 'page' : undefined} sx={{ minWidth: 0, px: 0.75, color: selected ? 'primary.main' : index === 4 ? 'text.primary' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: selected ? 800 : 500 }}>
           <Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><Glyph name={item.icon} /></Box>{item.label}
         </Button>;
       })}
+    </Stack>
+  </Paper>;
+}
+
+export function CustomerMainHeader({ onNavigate }: { onNavigate: (page: string) => void }) {
+  return <Paper component="header" square elevation={0} sx={{ position: 'fixed', zIndex: 1200, top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderBottom: `1px solid ${customerColors.border}`, bgcolor: 'background.paper' }}>
+    <Stack direction="row" alignItems="center" sx={{ px: 2, height: 56 }}>
+      <CustomerBrand />
+      <Stack direction="row" alignItems="center" spacing={0.25} sx={{ ml: 'auto' }}>
+        <IconButton aria-label="이용 기록" onClick={() => onNavigate('history')} sx={{ color: 'text.secondary' }}><Glyph name="history" /></IconButton>
+        <IconButton aria-label="알림함" onClick={() => onNavigate('notifications')} sx={{ color: 'text.secondary' }}><Glyph name="bell" /></IconButton>
+      </Stack>
     </Stack>
   </Paper>;
 }

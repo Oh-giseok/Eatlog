@@ -4,9 +4,10 @@ import os
 import io
 import sys
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg import errors
@@ -132,6 +133,55 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(Decimal(result.json()["paid_totals_by_currency"][0]["paid_amount"]), Decimal("10000"))
         self.assertEqual(Decimal(result.json()["paid_totals_by_currency"][0]["unattributed_amount"]), Decimal("10000"))
         self.assertEqual(self.client(self.outsider).get(f"/stores/{self.store}/crm/summary", params=params).status_code, 403)
+
+    def test_daily_report_uses_store_local_dates_and_rejects_other_store(self):
+        zone = ZoneInfo("Asia/Seoul")
+        yesterday = self.now.astimezone(zone).date() - timedelta(days=1)
+        arrival = datetime.combine(yesterday, time(23, 30), zone)
+        prior_visit, other_visit, order, payment = (uuid4() for _ in range(4))
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                "INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) "
+                "VALUES (%s,%s,3,'walk_in',%s,'completed')",
+                (prior_visit, self.store, arrival),
+            )
+            conn.execute(
+                "INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) "
+                "VALUES (%s,%s,9,'walk_in',%s,'completed')",
+                (other_visit, self.other_store, arrival),
+            )
+            conn.execute(
+                """INSERT INTO sales_orders
+                   (id,store_id,visit_id,origin,ordered_at,status,currency,gross_amount,discount_amount,net_amount)
+                   VALUES (%s,%s,%s,'pos',%s,'confirmed','KRW',12000,0,12000)""",
+                (order, self.store, prior_visit, arrival),
+            )
+            conn.execute(
+                """INSERT INTO payments
+                   (id,store_id,order_id,amount,currency,method_code,status,paid_at)
+                   VALUES (%s,%s,%s,12000,'KRW','cash','paid',%s)""",
+                (payment, self.store, order, arrival + timedelta(minutes=10)),
+            )
+        url = f"/stores/{self.store}/crm/daily-report"
+        result = self.client(self.owner).get(url, params={"days": 7})
+        self.assertEqual(result.status_code, 200, result.text)
+        report = result.json()
+        self.assertEqual(report["timezone"], "Asia/Seoul")
+        self.assertEqual(report["visit_count"], 2)
+        self.assertEqual(report["visitor_count"], 5)
+        self.assertEqual(report["daily"][-2]["date"], yesterday.isoformat())
+        self.assertEqual(report["daily"][-2]["visit_count"], 1)
+        self.assertEqual(report["daily"][-2]["visitor_count"], 3)
+        self.assertEqual(report["daily"][-2]["paid_totals_by_currency"][0]["currency"], "KRW")
+        self.assertEqual(Decimal(report["daily"][-2]["paid_totals_by_currency"][0]["paid_amount"]), Decimal("12000"))
+        self.assertEqual(report["daily"][-1]["visit_count"], 1)
+        self.assertEqual(report["daily"][-1]["paid_totals_by_currency"], [])
+        one_day = self.client(self.owner).get(url, params={"days": 1}).json()
+        self.assertEqual(one_day["visit_count"], 1)
+        self.assertEqual(one_day["visitor_count"], 2)
+        self.assertEqual(one_day["paid_totals_by_currency"], [])
+        self.assertEqual(self.client(self.outsider).get(url).status_code, 403)
+        self.assertEqual(self.client(self.owner).get(url, params={"days": 32}).status_code, 422)
 
     def test_review_evidence_scope_edit_delete_and_no_repost(self):
         customer, outsider = self.client(self.customer), self.client(self.outsider)

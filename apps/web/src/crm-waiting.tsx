@@ -42,6 +42,11 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
   const [tableError, setTableError] = React.useState(false);
   const [tableLoading, setTableLoading] = React.useState(false);
   const [dialog, setDialog] = React.useState(false);
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [editParty, setEditParty] = React.useState(2);
+  const [editName, setEditName] = React.useState('');
+  const [cancelOpen, setCancelOpen] = React.useState(false);
+  const [cancelReason, setCancelReason] = React.useState('');
   const [name, setName] = React.useState('');
   const [party, setParty] = React.useState(2);
   const [busy, setBusy] = React.useState(false);
@@ -126,8 +131,8 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
 
   async function perform(action: () => Promise<unknown>, text: string) {
     setBusy(true); setNotice(undefined);
-    try { await action(); await reload(true); setNotice({ text }); }
-    catch (error) { setNotice({ text: error instanceof Error ? error.message : '요청을 처리하지 못했습니다.', error: true }); }
+    try { await action(); await reload(true); setNotice({ text }); return true; }
+    catch (error) { setNotice({ text: error instanceof Error ? error.message : '요청을 처리하지 못했습니다.', error: true }); return false; }
     finally { setBusy(false); }
   }
   const act = (action: string, text: string, body = {}) => {
@@ -218,8 +223,10 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
           {callable && !tableLoading && (tableError || !eligibleTables.length) && <Typography variant="body2" color="text.secondary">{tableError ? '호출 테이블을 불러오지 못했습니다.' : '인원에 맞는 테이블이 없습니다.'}</Typography>}
           <Button variant="contained" startIcon={<Glyph name="bell" />} disabled={disabled || !callable || tableLoading || tableError || !eligibleTables.some((table) => table.table_id === tableId)} onClick={() => act('call', '고객을 호출했습니다.', { table_id: tableId })}>호출하기</Button>
           <Button variant="contained" startIcon={<Glyph name="done" />} disabled={disabled || selected?.status !== 'called'} onClick={() => act('admit', '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button>
-          <Button variant="outlined" disabled startIcon={<Glyph name="edit" />}>정보 변경</Button>
-          <Button variant="outlined" color="error" disabled startIcon={<Glyph name="cancel" />}>웨이팅 취소</Button>
+          <Button variant="outlined" disabled={disabled || selected?.status !== 'waiting'} startIcon={<Glyph name="edit" />}
+            onClick={() => { if (selected) { setEditParty(selected.party_size); setEditName(selected.contact_snapshot ?? ''); setEditOpen(true); setNotice(undefined); } }}>정보 변경</Button>
+          <Button variant="outlined" color="error" disabled={disabled || !['waiting', 'called', 'call_expired'].includes(selected?.status ?? '')} startIcon={<Glyph name="cancel" />}
+            onClick={() => { setCancelReason(''); setCancelOpen(true); setNotice(undefined); }}>웨이팅 취소</Button>
           {selected?.status === 'called' && <Button disabled={disabled} onClick={() => act('call-expire', '호출을 만료했습니다.')}>호출 만료</Button>}
           {selected?.visit_id && <Button disabled={disabled} onClick={() => onOpenPos(selected.visit_id!)}>POS 방문 열기</Button>}
         </Stack></Card>
@@ -242,6 +249,37 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
         </Stack></DialogContent>
         <DialogActions><Button disabled={busy} onClick={() => setDialog(false)}>닫기</Button><Button type="submit" variant="contained" disabled={busy || party < 1}>웨이팅 등록</Button></DialogActions>
       </Box>
+    </Dialog>
+    <Dialog open={editOpen} onClose={() => { if (!busy) setEditOpen(false); }} fullWidth maxWidth="xs">
+      <Box component="form" onSubmit={(event) => {
+        event.preventDefault();
+        if (!selected || busy || selected.status !== 'waiting' || !Number.isInteger(editParty) || editParty < 1) return;
+        const body = selected.requested_by_account_id
+          ? { party_size: editParty }
+          : { party_size: editParty, contact_name: editName.trim() || null };
+        void perform(() => request(`${base}/waitlist/${encodeURIComponent(selected.entry_id)}`, { method: 'PATCH', body: JSON.stringify(body) }), '웨이팅 정보를 변경했습니다.')
+          .then((ok) => { if (ok) setEditOpen(false); });
+      }}>
+        <DialogTitle>웨이팅 정보 변경</DialogTitle><DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
+          <Typography variant="body2">호출 전 인원과 현장 호칭만 변경할 수 있습니다. 대기 순서는 유지됩니다.</Typography>
+          {notice?.error && <Alert severity="error">{notice.text}</Alert>}
+          <TextField label="인원" type="number" value={editParty || ''} onChange={(event) => setEditParty(Number(event.target.value))} inputProps={{ min: 1 }} required />
+          {!selected?.requested_by_account_id && <TextField label="현장 호칭 (선택)" value={editName} onChange={(event) => setEditName(event.target.value)} inputProps={{ maxLength: 120 }} />}
+        </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setEditOpen(false)}>닫기</Button>
+          <Button type="submit" variant="contained" disabled={busy || !Number.isInteger(editParty) || editParty < 1}>변경 저장</Button></DialogActions>
+      </Box>
+    </Dialog>
+    <Dialog open={cancelOpen} onClose={() => { if (!busy) setCancelOpen(false); }} fullWidth maxWidth="xs">
+      <DialogTitle>웨이팅 취소</DialogTitle><DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
+        <Typography variant="body2">호출 중이라면 보류된 테이블이 즉시 해제됩니다. 취소 사유는 매장 이력에 남습니다.</Typography>
+        {notice?.error && <Alert severity="error">{notice.text}</Alert>}
+        <TextField autoFocus multiline minRows={2} label="취소 사유" value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} inputProps={{ maxLength: 500 }} required />
+      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setCancelOpen(false)}>닫기</Button>
+        <Button color="error" variant="contained" disabled={busy || !cancelReason.trim()} onClick={() => {
+          if (!selected) return;
+          void perform(() => request(`${base}/waitlist/${encodeURIComponent(selected.entry_id)}/cancel`, { method: 'POST', body: JSON.stringify({ reason: cancelReason.trim() }) }), '웨이팅을 취소했습니다.')
+            .then((ok) => { if (ok) setCancelOpen(false); });
+        }}>웨이팅 취소</Button></DialogActions>
     </Dialog>
   </Stack>;
 }

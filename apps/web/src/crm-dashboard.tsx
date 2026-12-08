@@ -3,17 +3,17 @@ import { Box, Button, Card, CardContent, Chip, Stack, Table, TableBody, TableCel
 import { bookingRequest, localDate, reservationName, reservationStatus, type LiveTable, type Reservation, type StoreDay, type Waiting } from './crm-booking-data';
 import { settingsColors } from './crm-settings-theme';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding } from './crm-page-ui';
+import { CrmTrendBars, reportAmount, type DailyReport } from './crm-report';
 
-type Visit = { arrived_at: string; party_size: number };
 type DashboardData = {
   day: StoreDay | null; reservations: Reservation[] | null; waiting: Waiting[] | null;
-  visits: Visit[] | null; tables: LiveTable[] | null;
+  report: DailyReport | null; tables: LiveTable[] | null;
 };
 type DashboardProps = {
   storeId: string; storeName: string; onOpenPos: () => void; onExport: () => void;
   onReservations: () => void; onWaitlist: () => void; onTables: () => void;
 };
-const emptyData: DashboardData = { day: null, reservations: null, waiting: null, visits: null, tables: null };
+const emptyData: DashboardData = { day: null, reservations: null, waiting: null, report: null, tables: null };
 const failed = '조회할 수 없습니다.';
 const iconPath = {
   calendar: 'M4 6h16a1 1 0 0 1 1 1v13H3V7a1 1 0 0 1 1-1ZM7 3v6m10-6v6M3 11h18',
@@ -52,19 +52,22 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
     const controller = new AbortController();
     const read = <T,>(path: string) => bookingRequest<T>(`${base}${path}`, { signal: controller.signal });
     setLoading(true);
-    void Promise.allSettled([read<StoreDay>('/pos/hours'), read<Reservation[]>('/reservations'), read<Waiting[]>('/waitlist'), read<Visit[]>('/crm/visits?limit=100'), read<LiveTable[]>('/visits/tables')]).then(([day, reservations, waiting, visits, tables]) => {
+    void Promise.allSettled([read<StoreDay>('/pos/hours'), read<Reservation[]>('/reservations'), read<Waiting[]>('/waitlist'), read<DailyReport>('/crm/daily-report?days=7'), read<LiveTable[]>('/visits/tables')]).then(([day, reservations, waiting, report, tables]) => {
       if (controller.signal.aborted) return;
-      setData({ day: valueOf(day), reservations: valueOf(reservations), waiting: valueOf(waiting), visits: valueOf(visits), tables: valueOf(tables) });
+      setData({ day: valueOf(day), reservations: valueOf(reservations), waiting: valueOf(waiting), report: valueOf(report), tables: valueOf(tables) });
       setLoading(false);
     });
     return () => controller.abort();
   }, [base, refresh]);
-  const day = data.day;
+  const day = data.report
+    ? { local_date: data.report.daily.at(-1)?.date ?? '', timezone: data.report.timezone }
+    : data.day;
   const sameDay = (value: string) => day !== null && localDate(value, day.timezone) === day.local_date;
   const reservations = day && data.reservations?.filter((row) => sameDay(row.scheduled_start));
   const queue = data.waiting?.filter((row) => row.status === 'waiting' || row.status === 'called');
   const admissions = day && data.waiting?.filter((row) => row.status === 'admitted' && row.service_date === day.local_date);
-  const visits = day && data.visits?.filter((row) => sameDay(row.arrived_at));
+  const todayReport = data.report?.daily.at(-1);
+  const sales = todayReport?.paid_totals_by_currency ?? [];
   const tableCounts = data.tables && [
     data.tables.filter((table) => !table.is_blocked && !table.is_occupied).length,
     data.tables.filter((table) => table.is_blocked && !table.is_occupied).length,
@@ -77,8 +80,8 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
   const indicators = [
     { label: '오늘 예약', icon: 'calendar', value: amount(reservations?.length ?? null, '건', data.reservations?.length === 200), detail: reservations ? '오늘 예약 목록 기준' : failed },
     { label: '현재 웨이팅', icon: 'people', value: amount(queue?.length ?? null, '팀', data.waiting?.length === 200), detail: queue ? '대기·호출 중인 팀' : failed },
-    { label: '오늘 방문', icon: 'shop', value: amount(visits?.reduce((sum, row) => sum + row.party_size, 0) ?? null, '명', data.visits?.length === 100), detail: visits ? '입장 확인된 방문 인원' : failed },
-    { label: '오늘 매출', icon: 'sales', value: '—', detail: '매출 집계 미연결' },
+    { label: '오늘 방문', icon: 'shop', value: amount(todayReport?.visitor_count ?? null, '명'), detail: todayReport ? '실제 입장한 방문 인원' : failed },
+    { label: '오늘 매출', icon: 'sales', value: todayReport ? (sales.length ? sales.map((item) => reportAmount(item.paid_amount, item.currency)).join(' · ') : '₩0') : '—', detail: todayReport ? '가상 POS 결제일 기준 · 환불 미반영' : failed },
   ] as const;
   return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
     <CrmPageHeading title="대시보드" description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>
@@ -97,7 +100,9 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
       </Stack></CardContent></Card>)}
     </Box>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.1fr) minmax(0, 1fr)' }, gap: 1.5 }}>
-      <Card><CardContent><Typography variant="h6" fontWeight={900}>매출 · 방문 추이</Typography><EmptyPanel icon="chart" label="추이 데이터 미연결" detail="기간별 매출과 방문 집계가 연결되면 표시됩니다." /></CardContent></Card>
+      <Card><CardContent><Typography variant="h6" fontWeight={900} gutterBottom>매출 · 방문 추이</Typography>{data.report
+        ? <CrmTrendBars report={data.report} />
+        : <EmptyPanel icon="chart" label={loading ? '추이를 불러오는 중입니다.' : '추이를 불러오지 못했습니다.'} detail={loading ? undefined : '리포트 조회 권한과 API 연결을 확인해 주세요.'} />}</CardContent></Card>
       <Card><CardContent>
         <Stack direction="row" justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={900}>오늘 예약 현황</Typography><Button size="small" onClick={onReservations}>전체보기 ›</Button></Stack>
         {loading || !reservations?.length ? <EmptyPanel icon="calendar" label={loading ? '예약을 불러오는 중입니다.' : reservations ? '오늘 등록된 예약이 없습니다.' : '예약 현황을 불러오지 못했습니다.'} /> :

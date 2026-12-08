@@ -1,6 +1,8 @@
 # 논리 데이터 모델 적용 원칙
 
-[Notion ERD v1.0](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)은 전체 기획 검토용입니다. 본 설계 78개, 검토 후보 5개, FK 196개를 기술합니다. 하위 7개 문서의 필드·관계는 [출처 목록](../sources/index.md)에 연결했습니다. 물리 테이블·타입·인덱스·마이그레이션은 아직 없습니다.
+[Notion ERD v1.0](https://app.notion.com/p/42ae13efd56881c88157d4a728e86bcf)은 전체 기획 검토용입니다. 본 설계 78개, 검토 후보 5개, FK 196개를 기술합니다. 하위 7개 문서의 필드·관계는 [출처 목록](../sources/index.md)에 연결했습니다. 원본 논리 ERD 자체는 PostgreSQL의 물리 테이블·제약을 확정한 문서가 아닙니다.
+
+**2026-12-07 현행 범위:** 원본 ERD의 수와 관계는 비교 기준으로 보존한다. 실제 PostgreSQL은 `0001`~`0020` 마이그레이션에 서비스 테이블 57개가 정의되어 있다. 외부 POS 연동용 `pos_integrations`·`import_batches`·`import_records`·`pos_record_links`는 가상 POS 대체 결정에 따라 구현 범위에서 제외한다. 검토 후보 `x_dietary_items`·`x_user_dietary_preferences`와 CX03 알레르기·제외 재료 설정은 폐기했다. 따라서 원본의 78+5를 현재 목표 테이블 수로 해석하지 않는다. [결정 목록](../decisions/open-questions.md) 참조.
 
 | 구분 | 논리 관계·불변 조건 | 물리화 전 검토 |
 | --- | --- | --- |
