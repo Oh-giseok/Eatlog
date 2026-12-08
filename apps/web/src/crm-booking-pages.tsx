@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Tab, Tabs, Table as DataTable, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import type { StoreAccess } from './auth-client';
@@ -34,6 +35,8 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
   const [status, setStatus] = React.useState('');
   const [noShowId, setNoShowId] = React.useState<string | null>(null);
   const [noShowReason, setNoShowReason] = React.useState('');
+  const [cancelId, setCancelId] = React.useState<string | null>(null);
+  const [cancelReason, setCancelReason] = React.useState('');
   const phoneForm = React.useRef<HTMLDivElement>(null);
   const reservationKey = React.useRef(crypto.randomUUID());
 
@@ -91,8 +94,8 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
     <CrmPageHeading title="예약·좌석" description="매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.">
       <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
     </CrmPageHeading>
-    <Alert severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</Alert>
-    {message && <Alert severity="warning" onClose={() => setMessage('')}>{message}</Alert>}
+    <CrmNoticeBanner noticeId="booking-app-intake" severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</CrmNoticeBanner>
+    {message && <Alert severity="warning">{message}</Alert>}
     {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
 
       {!layout && <Card ref={phoneForm}><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>전화 예약 접수</Typography>
@@ -147,6 +150,7 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
               title={r.grace_deadline ? `유예 종료: ${new Date(r.grace_deadline).toLocaleString('ko-KR', { timeZone: timezone })}` : '도착 유예시간이 설정되지 않았습니다.'}
               onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/grace-expire`, { method: 'POST' }), '예약 유예가 만료되어 좌석 배정을 해제했습니다.')}>유예 만료 처리</Button>}
             {r.status === 'grace_expired' && <Button variant="outlined" color="error" disabled={busy} onClick={() => { setNoShowId(r.reservation_id); setNoShowReason(''); setMessage(''); }}>노쇼 확정</Button>}
+            <Button variant="outlined" color="error" disabled={busy} onClick={() => { setCancelId(r.reservation_id); setCancelReason(''); setMessage(''); }}>예약 취소</Button>
           </Stack>}
         </TableCell></TableRow>)}
         {!visibleReservations.length && <TableRow><TableCell colSpan={8} align="center" sx={{ py: 4 }}>
@@ -159,6 +163,21 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
       </Box>}
       </CardContent></Card>
       {layout && onEditLayout && <Box role="tabpanel" id="reservation-layout-panel" aria-labelledby="reservation-layout-tab"><CrmReservationLayout base={base} refresh={layoutRefresh} onEdit={onEditLayout} onOpenPos={onOpenPos} /></Box>}
+      <Dialog open={cancelId !== null} onClose={() => { if (!busy) setCancelId(null); }} fullWidth maxWidth="xs">
+        <DialogTitle>예약 취소</DialogTitle><DialogContent><Stack spacing={1.5} sx={{ pt: 1 }}>
+          <Typography variant="body2">예약을 취소하면 배정된 좌석이 해제됩니다. 취소 사유와 이력은 보존됩니다.</Typography>
+          {message && <Alert severity="error">{message}</Alert>}
+          <TextField autoFocus multiline minRows={2} label="취소 사유" value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} inputProps={{ maxLength: 500 }} fullWidth required />
+        </Stack></DialogContent><DialogActions>
+          <Button disabled={busy} onClick={() => setCancelId(null)}>닫기</Button>
+          <Button color="error" variant="contained" disabled={busy || !cancelReason.trim()} onClick={() => {
+            if (!cancelId) return;
+            void perform(() => request(`${base}/reservations/${encodeURIComponent(cancelId)}/cancel`, {
+              method: 'POST', body: JSON.stringify({ reason: cancelReason.trim() }),
+            }), '예약을 취소하고 좌석 배정을 해제했습니다.').then((ok) => { if (ok) setCancelId(null); });
+          }}>예약 취소</Button>
+        </DialogActions>
+      </Dialog>
       <Dialog open={noShowId !== null} onClose={() => { if (!busy) setNoShowId(null); }} fullWidth maxWidth="xs">
         <DialogTitle>노쇼 확정</DialogTitle><DialogContent><Stack spacing={1.5} sx={{ pt: 1 }}>
           <Typography variant="body2">유예 만료된 예약을 노쇼로 확정합니다. 사유와 처리 시각이 이력에 남습니다.</Typography>

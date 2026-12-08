@@ -417,7 +417,7 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
 }
 
 export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
-  const [notice, setNotice] = React.useState('');
+  const [notice, setNotice] = React.useState<{ message: string; severity: 'info' | 'warning' | 'error' } | null>(null);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [location, setLocation] = React.useState<CustomerDiscoveryLocation | null>(null);
   const [regionDialogOpen, setRegionDialogOpen] = React.useState(false);
@@ -429,16 +429,16 @@ export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthent
   };
   const chooseRegion = () => {
     const region = regionDraft.trim();
-    if (!region) { setNotice('검색할 지역을 입력해 주세요.'); return; }
+    if (!region) { setNotice({ message: '검색할 지역을 입력해 주세요.', severity: 'warning' }); return; }
     setLocation({ region });
     setRegionDialogOpen(false);
     navigate('search');
   };
   const locateNearby = () => {
-    if (!navigator.geolocation) { setNotice('이 브라우저에서는 현재 위치를 확인할 수 없어요. 지역을 직접 선택해 주세요.'); return; }
+    if (!navigator.geolocation) { setNotice({ message: '이 브라우저에서는 현재 위치를 확인할 수 없어요. 지역을 직접 선택해 주세요.', severity: 'error' }); return; }
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => { setLocation({ latitude: coords.latitude, longitude: coords.longitude }); navigate('search'); },
-      () => setNotice('현재 위치를 확인하지 못했어요. 위치 권한을 확인하거나 지역을 직접 선택해 주세요.'),
+      () => setNotice({ message: '현재 위치를 확인하지 못했어요. 위치 권한을 확인하거나 지역을 직접 선택해 주세요.', severity: 'error' }),
       { enableHighAccuracy: false, maximumAge: 60_000, timeout: 10_000 },
     );
   };
@@ -450,7 +450,9 @@ export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthent
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {!simplePages.includes(page) && <CustomerWorkPage page={workPage} initialSearchQuery={searchQuery} location={location} onChooseRegion={openRegionDialog} onNavigate={(next) => navigate(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} onAiStoreNavigate={onAiStoreNavigate} />}
-      <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice('')} message={notice} />
+      <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice(null)}>
+        <Alert severity={notice?.severity ?? 'warning'}>{notice?.message}</Alert>
+      </Snackbar>
       <Dialog open={regionDialogOpen} onClose={() => setRegionDialogOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle>지역 선택</DialogTitle>
         <DialogContent>

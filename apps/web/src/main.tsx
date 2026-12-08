@@ -1,7 +1,7 @@
 import React from 'react';
 import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
 import ReactDOM from 'react-dom/client';
-import { Box, CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
+import { Alert, Box, CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
 import { CustomerPage, CustomerPages } from './customer-pages';
 import { CrmWorkspace } from './work-pages';
 import { CrmStoreSettings } from './crm-store-settings';
@@ -180,7 +180,7 @@ function App() {
           <ThemeProvider theme={crmTheme}><CrmWorkspace store={selectedStore} accountId={user?.account.id || ''} onExit={() => writeCustomerRoute('home')} onLogin={() => { setUser(null); writeCustomerRoute('login'); }} /></ThemeProvider>
         ) : (
           <ThemeProvider theme={customerTheme}>
-            {authNotice && <Box sx={{ maxWidth: 480, mx: 'auto', px: 2, pt: 1 }} role="alert">{authNotice}</Box>}
+            {authNotice && <Box sx={{ maxWidth: 480, mx: 'auto', px: 2, pt: 1 }}><Alert severity="warning">{authNotice}</Alert></Box>}
             <CustomerPages page={page} onPageChange={changePage} onAiStoreNavigate={(id, destination) => writeCustomerRoute(destination, false, id)} onAuthenticated={authenticated} user={user} stores={user?.available_stores || []} onEnterStore={enterStoreMode} onSelectStore={selectStore} onRegisterStore={createStoreAndEnter} onLogout={logout} />
           </ThemeProvider>
         )}
