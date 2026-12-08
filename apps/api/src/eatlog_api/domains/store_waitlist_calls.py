@@ -6,7 +6,7 @@ from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from psycopg import errors
 
 from eatlog_api import auth
@@ -25,6 +25,32 @@ class WalkInWaitlistRequest(BaseModel):
     request_key: UUID
     party_size: PositiveInt
     contact_name: str | None = Field(default=None, max_length=120)
+
+
+class WaitlistEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    party_size: PositiveInt | None = None
+    contact_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if not self.model_fields_set or ("party_size" in self.model_fields_set and self.party_size is None):
+            raise ValueError("At least one valid change is required")
+        return self
+
+
+class StaffCancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class WaitlistChangeState(BaseModel):
+    entry_id: UUID
+    store_id: UUID
+    status: str
+    party_size: int
+    contact_snapshot: str | None
+    cancelled_at: datetime | None
 
 
 @router.post("", status_code=201)
@@ -142,6 +168,99 @@ def lock_entry(conn, store_id: UUID, entry_id: UUID):
     if row is None:
         raise HTTPException(404, detail={"code": "WAITLIST_ENTRY_NOT_FOUND"})
     return row
+
+
+@router.patch("/{entry_id}", response_model=WaitlistChangeState)
+def edit_waitlist_entry(
+    store_id: UUID, entry_id: UUID, request: WaitlistEditRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> WaitlistChangeState:
+    """Correct an uncalled entry without changing its identity or queue order."""
+    with transaction(store_id, account["id"]) as (conn, now):
+        row = lock_entry(conn, store_id, entry_id)
+        if row["status"] != "waiting" or not row["is_active"]:
+            raise conflict("WAITLIST_EDIT_NOT_ALLOWED")
+        if blocking_allocation(conn, store_id, entry_id) is not None:
+            raise conflict("WAITLIST_ALLOCATION_ACTIVE")
+        if "contact_name" in request.model_fields_set and row["requested_by_account_id"] is not None:
+            raise conflict("WAITLIST_APP_IDENTITY_FIXED")
+        party_size = request.party_size if "party_size" in request.model_fields_set else row["party_size"]
+        contact = (request.contact_name.strip() or None) if request.contact_name else None
+        if "contact_name" not in request.model_fields_set:
+            contact = row["contact_snapshot"]
+        if party_size != row["party_size"] or contact != row["contact_snapshot"]:
+            conn.execute(
+                "UPDATE waitlist_entries SET party_size=%s,contact_snapshot=%s WHERE id=%s AND store_id=%s",
+                (party_size, contact, entry_id, store_id),
+            )
+            changed = []
+            if party_size != row["party_size"]:
+                changed.append(f"party_size:{row['party_size']}->{party_size}")
+            if contact != row["contact_snapshot"]:
+                changed.append("contact_name:changed")
+            conn.execute(
+                """INSERT INTO waitlist_events
+                   (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at,note)
+                   VALUES (%s,%s,%s,'waitlist_updated','waiting','waiting',%s,%s)""",
+                (uuid4(), entry_id, account["id"], now, ";".join(changed)),
+            )
+        return WaitlistChangeState(
+            entry_id=entry_id, store_id=store_id, status="waiting", party_size=party_size,
+            contact_snapshot=contact, cancelled_at=None,
+        )
+
+
+@router.post("/{entry_id}/cancel", response_model=WaitlistChangeState)
+def cancel_waitlist_entry(
+    store_id: UUID, entry_id: UUID, request: StaffCancelRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> WaitlistChangeState:
+    """Staff cancellation releases a called table and records the reason atomically."""
+    reason = request.reason.strip()
+    if not reason:
+        raise HTTPException(422, detail={"code": "WAITLIST_CANCEL_REASON_REQUIRED"})
+    with transaction(store_id, account["id"]) as (conn, now):
+        row = lock_entry(conn, store_id, entry_id)
+        if row["status"] == "cancelled":
+            return WaitlistChangeState(
+                entry_id=entry_id, store_id=store_id, status="cancelled",
+                party_size=row["party_size"], contact_snapshot=row["contact_snapshot"],
+                cancelled_at=row["cancelled_at"],
+            )
+        if row["status"] not in {"waiting", "called", "call_expired"}:
+            raise conflict("WAITLIST_CANCEL_NOT_ALLOWED")
+        if conn.execute(
+            "SELECT 1 FROM visits WHERE store_id=%s AND waitlist_entry_id=%s LIMIT 1",
+            (store_id, entry_id),
+        ).fetchone():
+            raise conflict("WAITLIST_ALREADY_ADMITTED")
+        allocation = blocking_allocation(conn, store_id, entry_id)
+        if row["status"] == "called" and allocation is None:
+            raise conflict("WAITLIST_ALLOCATION_MISSING")
+        if allocation is not None:
+            if allocation["visit_id"] is not None:
+                raise conflict("WAITLIST_ALREADY_ADMITTED")
+            conn.execute(
+                """UPDATE seat_allocations SET status='released',is_blocking=false,released_at=%s
+                   WHERE id=%s AND store_id=%s""",
+                (now, allocation["id"], store_id),
+            )
+        conn.execute(
+            """UPDATE waitlist_entries SET status='cancelled',is_active=false,cancelled_at=%s
+               WHERE id=%s AND store_id=%s""",
+            (now, entry_id, store_id),
+        )
+        conn.execute(
+            """INSERT INTO waitlist_events
+               (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at,note)
+               VALUES (%s,%s,%s,'waitlist_staff_cancelled',%s,'cancelled',%s,%s)""",
+            (uuid4(), entry_id, account["id"], row["status"], now, reason),
+        )
+        return WaitlistChangeState(
+            entry_id=entry_id, store_id=store_id, status="cancelled",
+            party_size=row["party_size"], contact_snapshot=row["contact_snapshot"],
+            cancelled_at=now,
+        )
 
 
 def blocking_allocation(conn, store_id: UUID, entry_id: UUID):

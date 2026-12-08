@@ -7,6 +7,7 @@ import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAcces
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
 import { CrmDashboard } from './crm-dashboard';
+import { CrmReport } from './crm-report';
 import { ThemeProvider } from '@mui/material/styles';
 import { CrmStoreSettings } from './crm-store-settings';
 import { settingsColors, settingsTheme } from './crm-settings-theme';
@@ -114,7 +115,8 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
   const isSettings = active === '매장 설정';
   const isReservations = active === '예약·좌석';
   const isWaiting = active === '웨이팅';
-  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting;
+  const isReport = active === '분석 리포트';
+  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport;
   const [initialLayout, setInitialLayout] = React.useState(false);
   const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
   const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
@@ -162,6 +164,8 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
           <CrmWaiting key={store.store_id} storeId={store.store_id} onOpenPos={openPos} onExport={exportNotice} />
         ) : active === '고객 CRM' ? (
           <Box sx={{ p: crmPagePadding }}><CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} /></Box>
+        ) : isReport ? (
+          <CrmReport storeId={store.store_id} />
         ) : active === '매장 설정' ? (
           <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
         ) : (

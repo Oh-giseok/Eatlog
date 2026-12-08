@@ -1,7 +1,10 @@
 """M06/M09 store CRM reads and notes, scoped to one active store membership."""
 
+from datetime import datetime, time, timedelta
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, Field
@@ -83,6 +86,78 @@ def get_store_summary(
             "completed_visit_count": visits["completed_visit_count"],
             "visit_count_by_channel": channels,
             "paid_totals_by_currency": payments,
+        }
+
+
+@router.get("/daily-report")
+def get_daily_report(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    days: Annotated[int, Query(ge=1, le=31)] = 7,
+) -> dict:
+    """Store-local daily arrivals and paid virtual POS amounts for a bounded period.
+
+    Visits are counted on arrival, payments on payment time. A reservation or
+    waitlist entry alone never contributes to a visit. Payment amounts are
+    grouped by currency and are recorded gross of any future refund policy.
+    """
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "reports.read")
+        timezone_name = conn.execute(
+            "SELECT timezone FROM stores WHERE id=%s", (store_id,),
+        ).fetchone()["timezone"]
+        timezone = ZoneInfo(timezone_name)
+        today = datetime.now(timezone).date()
+        first_day = today - timedelta(days=days - 1)
+        period_start = datetime.combine(first_day, time.min, timezone)
+        period_end = datetime.combine(today + timedelta(days=1), time.min, timezone)
+        visits = conn.execute(
+            """SELECT (arrived_at AT TIME ZONE %s)::date AS local_date,
+                      count(*) AS visit_count,
+                      coalesce(sum(party_size),0) AS visitor_count
+               FROM visits
+               WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s
+               GROUP BY local_date ORDER BY local_date""",
+            (timezone_name, store_id, period_start, period_end),
+        ).fetchall()
+        payments = conn.execute(
+            """SELECT (p.paid_at AT TIME ZONE %s)::date AS local_date,
+                      p.currency,sum(p.amount) AS paid_amount
+               FROM payments p
+               JOIN sales_orders o ON (o.id,o.store_id)=(p.order_id,p.store_id)
+               WHERE p.store_id=%s AND o.visit_id IS NOT NULL AND p.status='paid'
+                 AND p.paid_at >= %s AND p.paid_at < %s
+               GROUP BY local_date,p.currency ORDER BY local_date,p.currency""",
+            (timezone_name, store_id, period_start, period_end),
+        ).fetchall()
+        by_date = {
+            first_day + timedelta(days=offset): {
+                "date": (first_day + timedelta(days=offset)).isoformat(),
+                "visit_count": 0, "visitor_count": 0, "paid_totals_by_currency": [],
+            }
+            for offset in range(days)
+        }
+        totals: dict[str, Decimal] = {}
+        for row in visits:
+            bucket = by_date[row["local_date"]]
+            bucket["visit_count"] = row["visit_count"]
+            bucket["visitor_count"] = row["visitor_count"]
+        for row in payments:
+            amount = row["paid_amount"]
+            by_date[row["local_date"]]["paid_totals_by_currency"].append(
+                {"currency": row["currency"], "paid_amount": str(amount)},
+            )
+            totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + amount
+        return {
+            "store_id": store_id, "timezone": timezone_name, "days": days,
+            "period_start": period_start, "period_end": period_end,
+            "visit_count": sum(row["visit_count"] for row in by_date.values()),
+            "visitor_count": sum(row["visitor_count"] for row in by_date.values()),
+            "paid_totals_by_currency": [
+                {"currency": currency, "paid_amount": str(amount)}
+                for currency, amount in sorted(totals.items())
+            ],
+            "daily": list(by_date.values()),
         }
 
 

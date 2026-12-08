@@ -3,6 +3,7 @@ export type Reservation = {
   booked_by_account_id: string | null; account_name: string | null;
   contact_name_snapshot: string | null; contact_phone_snapshot: string | null;
   table_id: string | null; table_label: string | null; visit_id: string | null;
+  grace_deadline: string | null;
 };
 
 export type Waiting = {

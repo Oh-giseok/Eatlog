@@ -8,7 +8,6 @@ import {
   Box,
   Button,
   Checkbox,
-  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -30,6 +29,7 @@ import { CustomerBrand } from './customer-brand';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
+import { demoPriceRangeLabels, demoRestaurants, demoRestaurantsByCategory, type DemoCategory } from './customer-demo-restaurants';
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
@@ -60,41 +60,23 @@ function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { na
   );
 }
 
-const foodCategories = ['전체', '한식', '중식', '일식', '양식', '분식', '카페'];
-const priceRangeTabs = ['3만원 이하', '3–5만원', '5–10만원', '10만원 이상'];
+const foodCategories = ['전체', '한식', '중식', '일식', '양식', '분식'] as const;
+const priceRangeTabs = demoPriceRangeLabels;
 const customerHeroBanners = ['/images/eatlog-slide-01.svg', '/images/eatlog-slide-02.svg', '/images/eatlog-slide-03.svg'];
 const customerHeroSlideSequence = Array.from({ length: 3 }, () => customerHeroBanners).flat();
 
 function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, location, user }: { onPageChange: (page: CustomerPage) => void; onNotice: (message: string) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const [query, setQuery] = React.useState('');
-  const [foodCategory, setFoodCategory] = React.useState('전체');
+  const [foodCategory, setFoodCategory] = React.useState<DemoCategory | '전체'>('전체');
   const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
+  const [showAllPriceStores, setShowAllPriceStores] = React.useState(false);
   const priceRangeSwiper = React.useRef<SwiperInstance | null>(null);
-  const [nearbyStores, setNearbyStores] = React.useState<{ id: string; name: string; address: string }[]>([]);
-  const [nearbyLoading, setNearbyLoading] = React.useState(false);
-  const [nearbyError, setNearbyError] = React.useState('');
-  const [nearbyReload, setNearbyReload] = React.useState(0);
-  const nearbyRequest = React.useRef(0);
   const locationLabel = location && 'region' in location ? location.region : location ? '내 주변' : '전국';
+  const categoryStores = demoRestaurantsByCategory(foodCategory);
+  const selectedPriceStores = demoRestaurants.filter((restaurant) => restaurant.priceBand === priceRangeIndex);
   React.useEffect(() => {
-    if (!location) { setNearbyStores([]); setNearbyLoading(false); setNearbyError(''); return; }
-    const requestId = ++nearbyRequest.current;
-    const params = new URLSearchParams();
-    if ('region' in location) params.set('region', location.region);
-    else { params.set('latitude', String(location.latitude)); params.set('longitude', String(location.longitude)); }
-    if (foodCategory !== '전체') params.set('category', foodCategory);
-    setNearbyLoading(true); setNearbyError('');
-    void fetch(`/api/customer/discovery/stores?${params}`, { credentials: 'include' })
-      .then(async (response) => {
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error('STORE_DISCOVERY_FAILED');
-        return body as { id: string; name: string; address: string }[];
-      })
-      .then((stores) => { if (requestId === nearbyRequest.current) setNearbyStores(stores); })
-      .catch(() => { if (requestId === nearbyRequest.current) setNearbyError('매장 목록을 불러오지 못했어요. 다시 시도해 주세요.'); })
-      .finally(() => { if (requestId === nearbyRequest.current) setNearbyLoading(false); });
-    return () => { nearbyRequest.current += 1; };
-  }, [location, nearbyReload, foodCategory]);
+    priceRangeSwiper.current?.updateAutoHeight();
+  }, [showAllPriceStores, priceRangeIndex]);
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>
@@ -114,7 +96,7 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
       </Paper>
 
       <Box sx={{ pl: 2, pr: 0, pt: '68px', pb: 12 }}>
-        <Box component="section" aria-label="메인 배너">
+        <Box component="section" aria-label="메인 배너" sx={{ position: 'relative' }}>
         <Box sx={{ ml: -2, mr: 0, overflow: 'hidden' }}>
           <Swiper
             className="customer-hero-swiper"
@@ -135,25 +117,28 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
             </SwiperSlide>)}
           </Swiper>
         </Box>
-        </Box>
-
-        <Box component="section" aria-labelledby="customer-discovery-title" sx={{ pr: 2, mt: 6 }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2 }}>
-            <Button size="small" startIcon={<Icon name="pin" size={17} />} onClick={onChooseRegion} sx={{ borderRadius: 20, px: 1.25, color: 'text.primary', border: `1px solid ${customerColors.border}` }}>
+        <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', px: 2, py: 2, pointerEvents: 'none', background: 'linear-gradient(0deg, rgba(16,40,65,.68), transparent 70%)' }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pointerEvents: 'auto' }}>
+            <Button size="small" startIcon={<Icon name="pin" size={17} />} onClick={onChooseRegion} sx={{ borderRadius: 20, px: 1.25, color: 'text.primary', bgcolor: 'background.paper', border: `1px solid ${customerColors.border}` }}>
               {locationLabel}
             </Button>
-            <Button size="small" startIcon={<Icon name="pin" size={16} />} onClick={onLocate} sx={{ color: 'text.secondary', fontSize: 12 }}>
+            <Button size="small" startIcon={<Icon name="pin" size={16} />} onClick={onLocate} sx={{ color: 'common.white', fontSize: 12, textShadow: '0 1px 2px rgba(0,0,0,.5)' }}>
               현재 위치로
             </Button>
           </Stack>
-          <Typography component="h1" id="customer-discovery-title" sx={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.055em', lineHeight: 1.25 }}>
-            오늘은 무엇을 먹을까요?
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.65, fontSize: 13 }}>
-            내 주변 맛집과 취향에 맞는 메뉴를 찾아보세요.
-          </Typography>
+          <Box sx={{ pr: 2, color: 'common.white', textShadow: '0 1px 3px rgba(0,0,0,.55)' }}>
+            <Typography component="h1" id="customer-discovery-title" sx={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.055em', lineHeight: 1.25 }}>
+              오늘은 무엇을 먹을까요?
+            </Typography>
+            <Typography variant="body2" sx={{ mt: 0.65, fontSize: 13 }}>
+              내 주변 맛집과 취향에 맞는 메뉴를 찾아보세요.
+            </Typography>
+          </Box>
+        </Box>
+        </Box>
 
-          <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ mt: 2, minHeight: 52, px: 1.5, display: 'flex', alignItems: 'center', borderRadius: 2.5, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
+        <Box component="section" aria-label="매장 검색" sx={{ pr: 2, mt: 2 }}>
+          <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ minHeight: 52, px: 1.5, display: 'flex', alignItems: 'center', borderRadius: 2.5, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
             <Box sx={{ color: customerColors.navy, display: 'flex', alignItems: 'center' }}><Icon name="search" size={20} /></Box>
             <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 1.15, flex: 1, minWidth: 0, py: 0.75, fontSize: 14 }} />
             {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')} sx={{ color: 'text.secondary' }}>×</IconButton>}
@@ -186,49 +171,45 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
 
       <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
         <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
-        <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>먹고 싶은 종류를 골라 주변 매장을 둘러보세요.</Typography>
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>먹고 싶은 종류를 골라 매장을 둘러보세요.</Typography>
         <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
           <Swiper slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor role="tablist" aria-label="음식 종류" style={{ paddingRight: 16 }}>
           {foodCategories.map((category) => {
             const selected = category === foodCategory;
             return <SwiperSlide key={category} style={{ width: 'auto' }}>
-              <Button role="tab" aria-selected={selected} disableRipple onClick={() => { setFoodCategory(category); setNearbyStores([]); }} sx={{ minWidth: 62, px: 1.25, borderRadius: 0, color: selected ? 'text.primary' : 'text.secondary', fontWeight: selected ? 800 : 500, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, '&:hover': { bgcolor: 'transparent' } }}>{category}</Button>
+              <Button role="tab" aria-selected={selected} disableRipple onClick={() => setFoodCategory(category)} sx={{ minWidth: 62, px: 1.25, borderRadius: 0, color: selected ? 'text.primary' : 'text.secondary', fontWeight: selected ? 800 : 500, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, '&:hover': { bgcolor: 'transparent' } }}>{category}</Button>
             </SwiperSlide>;
           })}
           </Swiper>
         </Box>
 
-        {nearbyError ? <Alert severity="error" sx={{ mr: 2 }} action={<Button color="inherit" size="small" onClick={() => setNearbyReload((value) => value + 1)}>다시 시도</Button>}>{nearbyError}</Alert>
-          : nearbyLoading ? <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">공개 매장을 불러오고 있어요.</Typography></Stack>
-            : nearbyStores.length === 0 ? <Typography variant="body2" color="text.secondary" sx={{ mr: 2, py: 2 }}>{location ? '이 지역에 등록된 매장이 없습니다.' : '지역을 선택하면 주변 매장을 확인할 수 있어요.'}</Typography>
-              : <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
+        <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
                 <Swiper key={foodCategory} slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor style={{ paddingBottom: 4 }}>
-                  {Array.from({ length: Math.ceil(nearbyStores.length / 5) }, (_, pageIndex) => {
-                    const pageCount = Math.ceil(nearbyStores.length / 5);
-                    const pageStores = nearbyStores.slice(pageIndex * 5, pageIndex * 5 + 5);
+                  {Array.from({ length: Math.ceil(categoryStores.length / 5) }, (_, pageIndex) => {
+                    const pageCount = Math.ceil(categoryStores.length / 5);
+                    const pageStores = categoryStores.slice(pageIndex * 5, pageIndex * 5 + 5);
                     const isLastPage = pageIndex === pageCount - 1;
                     return <SwiperSlide key={`store-page-${pageIndex}`} style={{ width: isLastPage ? '100%' : 'calc(min(100vw, 480px) - 80px)', height: 'auto' }}>
                       <Stack spacing={0.5}>
-                        {pageStores.map((store) => <Box key={store.id} title={`${store.name} · ${store.address}`} sx={{ height: 68, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                        {pageStores.map((store) => <Box key={store.id} title={`${store.name} · ${store.specialty}`} sx={{ height: 68, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
                           <Box aria-hidden="true" sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="pin" size={19} /></Box>
                           <Box sx={{ flex: 1, minWidth: 0 }}>
                             <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
-                            <Typography variant="caption" color="text.secondary" noWrap>{store.address}</Typography>
+                            <Typography variant="caption" color="text.secondary" noWrap>서울 {store.neighborhood} · {store.specialty}</Typography>
                           </Box>
                         </Box>)}
                       </Stack>
                     </SwiperSlide>;
                   })}
                 </Swiper>
-              </Box>}
+              </Box>
       </Box>
 
       <Box component="section" aria-labelledby="price-range-title" sx={{ mt: 6, pb: 1, overflow: 'hidden' }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pr: 2, mb: 0.5 }}>
-          <Typography id="price-range-title" variant="subtitle1" fontWeight={800}>가격대별 BEST</Typography>
-          <Typography sx={{ px: 0.7, py: 0.2, border: `1px solid ${customerColors.border}`, borderRadius: 1, color: 'text.secondary', fontSize: 9, lineHeight: 1.2 }}>준비 중</Typography>
+          <Typography id="price-range-title" variant="subtitle1" fontWeight={800}>가격대별 매장</Typography>
         </Stack>
-        <Typography variant="caption" color="text.secondary" display="block" sx={{ pr: 2, mb: 0.75 }}>가격대별 매장 정보가 준비되면 이곳에 표시됩니다.</Typography>
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ pr: 2, mb: 0.75 }}>예상 1인 가격대로 매장을 둘러보세요.</Typography>
 
         <Box role="tablist" aria-label="가격대 선택" sx={{ display: 'flex', mr: 2, borderBottom: `1px solid ${customerColors.border}` }}>
           {priceRangeTabs.map((label, index) => {
@@ -242,9 +223,10 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
         <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }}>
           <Swiper
             onSwiper={(swiper) => { priceRangeSwiper.current = swiper; }}
-            onSlideChange={(swiper) => setPriceRangeIndex(swiper.realIndex)}
+            onSlideChange={(swiper) => { setPriceRangeIndex(swiper.realIndex); setShowAllPriceStores(false); }}
             slidesPerView={1}
             slidesPerGroup={1}
+            autoHeight
             spaceBetween={0}
             speed={350}
             grabCursor
@@ -252,15 +234,19 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
             aria-label="가격대별 추천 매장"
           >
             {priceRangeTabs.map((label, index) => <SwiperSlide key={label} role="tabpanel" id={`price-range-panel-${index}`} aria-labelledby={`price-range-tab-${index}`}>
-              <Box sx={{ minHeight: 190, display: 'grid', placeItems: 'center', pr: 2 }}>
-                <Typography variant="body2" color="text.secondary">이 가격대에 표시할 매장 정보가 없습니다.</Typography>
-              </Box>
+              <Stack spacing={0.5} sx={{ pr: 2, py: 1.5 }}>
+                {demoRestaurants.filter((store) => store.priceBand === index).slice(0, showAllPriceStores && priceRangeIndex === index ? undefined : 5).map((store) =>
+                  <Box key={store.id} sx={{ minHeight: 62, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="plate" size={19} /></Box>
+                    <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{store.category} · 서울 {store.neighborhood} · {store.specialty}</Typography></Box>
+                  </Box>)}
+              </Stack>
             </SwiperSlide>)}
           </Swiper>
         </Box>
 
-        <Button fullWidth variant="outlined" onClick={() => onNotice('가격대별 실제 매장 목록은 아직 연결되지 않았어요.')} sx={{ mr: 2, width: 'calc(100% - 16px)', minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontSize: 13, fontWeight: 700 }}>
-          {priceRangeTabs[priceRangeIndex]} 매장 전체보기 <Box component="span" sx={{ ml: 0.75, fontSize: 18, lineHeight: 1 }}>›</Box>
+        <Button fullWidth variant="outlined" onClick={() => setShowAllPriceStores((value) => !value)} sx={{ mr: 2, width: 'calc(100% - 16px)', minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontSize: 13, fontWeight: 700 }}>
+          {showAllPriceStores ? '목록 접기' : `${priceRangeTabs[priceRangeIndex]} 매장 ${selectedPriceStores.length}곳 전체보기`} <Box component="span" sx={{ ml: 0.75, fontSize: 18, lineHeight: 1 }}>›</Box>
         </Button>
       </Box>
       </Box>

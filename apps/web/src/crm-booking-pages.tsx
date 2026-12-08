@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, MenuItem, Stack, Tab, Tabs, Table as DataTable, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Tab, Tabs, Table as DataTable, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import type { StoreAccess } from './auth-client';
 import { bookingRequest as request, localDate, reservationName, reservationStatus, type Reservation, type StoreDay } from './crm-booking-data';
 import { CrmReservationLayout } from './crm-reservation-layout';
@@ -32,6 +32,8 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
   const [rangeStart, setRangeStart] = React.useState('');
   const [rangeEnd, setRangeEnd] = React.useState('');
   const [status, setStatus] = React.useState('');
+  const [noShowId, setNoShowId] = React.useState<string | null>(null);
+  const [noShowReason, setNoShowReason] = React.useState('');
   const phoneForm = React.useRef<HTMLDivElement>(null);
   const reservationKey = React.useRef(crypto.randomUUID());
 
@@ -63,8 +65,8 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
 
   const perform = async (action: () => Promise<unknown>, success: string) => {
     setBusy(true); setMessage('');
-    try { await action(); await reload(); setMessage(success); }
-    catch (error) { setMessage(error instanceof Error ? error.message : '요청을 처리하지 못했습니다.'); }
+    try { await action(); await reload(); setLayoutRefresh((value) => value + 1); setMessage(success); return true; }
+    catch (error) { setMessage(error instanceof Error ? error.message : '요청을 처리하지 못했습니다.'); return false; }
     finally { setBusy(false); }
   };
   const selectTable = (key: string, count: number) => (
@@ -135,12 +137,16 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
         <TableCell>{r.contact_phone_snapshot || '—'}</TableCell><TableCell>{r.party_size}명</TableCell><TableCell>{r.table_label || '미배정'}</TableCell>
         <TableCell><Chip label={reservationStatus(r.status)} size="small" /></TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>
         {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
-          <Stack direction="row" spacing={1}>
+          <Stack direction="row" spacing={1} alignItems="center">
             {r.status === 'grace_expired' && selectTable(r.reservation_id, r.party_size)}
-            <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id])}
+            <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id]) || (r.status === 'confirmed' && !!r.grace_deadline && Date.now() >= Date.parse(r.grace_deadline))}
               onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/admit`, {
                 method: 'POST', body: JSON.stringify(r.status === 'grace_expired' ? { table_id: selectedTables[r.reservation_id] } : {}),
               }), '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button>
+            {r.status === 'confirmed' && <Button variant="outlined" disabled={busy || !r.grace_deadline || Date.now() < Date.parse(r.grace_deadline)}
+              title={r.grace_deadline ? `유예 종료: ${new Date(r.grace_deadline).toLocaleString('ko-KR', { timeZone: timezone })}` : '도착 유예시간이 설정되지 않았습니다.'}
+              onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/grace-expire`, { method: 'POST' }), '예약 유예가 만료되어 좌석 배정을 해제했습니다.')}>유예 만료 처리</Button>}
+            {r.status === 'grace_expired' && <Button variant="outlined" color="error" disabled={busy} onClick={() => { setNoShowId(r.reservation_id); setNoShowReason(''); setMessage(''); }}>노쇼 확정</Button>}
           </Stack>}
         </TableCell></TableRow>)}
         {!visibleReservations.length && <TableRow><TableCell colSpan={8} align="center" sx={{ py: 4 }}>
@@ -153,5 +159,20 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
       </Box>}
       </CardContent></Card>
       {layout && onEditLayout && <Box role="tabpanel" id="reservation-layout-panel" aria-labelledby="reservation-layout-tab"><CrmReservationLayout base={base} refresh={layoutRefresh} onEdit={onEditLayout} onOpenPos={onOpenPos} /></Box>}
+      <Dialog open={noShowId !== null} onClose={() => { if (!busy) setNoShowId(null); }} fullWidth maxWidth="xs">
+        <DialogTitle>노쇼 확정</DialogTitle><DialogContent><Stack spacing={1.5} sx={{ pt: 1 }}>
+          <Typography variant="body2">유예 만료된 예약을 노쇼로 확정합니다. 사유와 처리 시각이 이력에 남습니다.</Typography>
+          {message && <Alert severity="error">{message}</Alert>}
+          <TextField autoFocus multiline minRows={2} label="처리 사유" value={noShowReason} onChange={(event) => setNoShowReason(event.target.value)} inputProps={{ maxLength: 500 }} fullWidth required />
+        </Stack></DialogContent><DialogActions>
+          <Button disabled={busy} onClick={() => setNoShowId(null)}>닫기</Button>
+          <Button color="error" variant="contained" disabled={busy || !noShowReason.trim()} onClick={() => {
+            if (!noShowId) return;
+            void perform(() => request(`${base}/reservations/${encodeURIComponent(noShowId)}/no-show`, {
+              method: 'POST', body: JSON.stringify({ reason: noShowReason.trim() }),
+            }), '노쇼로 확정했습니다.').then((ok) => { if (ok) setNoShowId(null); });
+          }}>노쇼 확정</Button>
+        </DialogActions>
+      </Dialog>
   </Stack>;
 }
