@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import {
   Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem,
@@ -204,7 +205,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
         </Card>
         <Card sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.25} sx={{ '& > .MuiButton-root': { minHeight: 42, fontSize: 16 } }}>
           <Typography variant="h6" fontWeight={900}>웨이팅 처리</Typography>
-          <Alert severity="info">목록에서 웨이팅을 선택하면 처리할 수 있습니다.</Alert>
+          <CrmNoticeBanner noticeId="waiting-actions" severity="info">목록에서 웨이팅을 선택하면 처리할 수 있습니다.</CrmNoticeBanner>
           {selected && <Box sx={{ p: 1.25, border: '1px solid #F3CB78', bgcolor: '#FFF8EA', borderRadius: 2, overflowWrap: 'anywhere' }}>
             <Typography fontWeight={800}>{selected.queue_number}번　{nameOf(selected)}　|　{selected.party_size}명</Typography>
             <Typography variant="body2">등록시간 {time(selected.registered_at)}　|　대기 {ageText(selected)}</Typography>

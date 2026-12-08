@@ -1,4 +1,7 @@
 import React from 'react';
+import { Box, Button, Card, CardContent, Stack, Typography } from '@mui/material';
+import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
+import { CrmGlyph } from './crm-review-ui';
 import { AiApiError, aiSessionKey, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, streamAiMessage } from './ai-chat-client';
 import { Markdown, MerchantReadView, StoreCardView, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
 import './ai-chat.css';
@@ -30,7 +33,7 @@ function RetryIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.5 6" /><path d="M20 4v7h-7" /></svg>;
 }
 
-export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void }) {
+export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, workspace = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; workspace?: boolean }) {
   const [session, setSession] = React.useState<AiSession | null>(null);
   const [messages, setMessages] = React.useState<AiMessage[]>([]);
   const [input, setInput] = React.useState('');
@@ -152,11 +155,17 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     ? ['안녕하세요! 오늘은 어떤 음식점을 찾고 계신가요?', '음식점 검색부터 예약, 웨이팅까지 도와드릴게요.']
     : ['안녕하세요! 오늘의 매장 운영을 도와드릴게요.', '예약, 웨이팅, 고객관리에 필요한 정보를 편하게 물어보세요.'];
 
-  return <section className="eatlog-ai-chat" data-ai-mode={mode} aria-label={mode === 'customer' ? '고객 AI 대화' : '매장 AI 대화'}>
+  const conversation = <section className="eatlog-ai-chat" data-ai-mode={mode} aria-label={mode === 'customer' ? '고객 AI 대화' : '매장 AI 대화'}>
     <div ref={scrollRef} className="eatlog-ai-messages" role="log" aria-label="AI 대화" aria-live="polite" onScroll={() => { const element = scrollRef.current; if (element) nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 75; }}>
-      {!loading && !messages.length && !attempt && !blocked && <div className="eatlog-ai-row eatlog-ai-row-assistant">
+      {workspace && loading && <Typography role="status" color="text.secondary">대화를 불러오는 중입니다.</Typography>}
+      {!loading && !messages.length && !attempt && !blocked && (!workspace || !error) && (workspace
+        ? <Stack className="crm-ai-empty" alignItems="center" justifyContent="center" spacing={1.5} sx={{ minHeight: '100%', textAlign: 'center' }}>
+          <Box sx={{ display: 'grid', placeItems: 'center', width: 104, height: 104, borderRadius: '50%', bgcolor: '#E5EEFC' }}><CrmGlyph name="bot" size={56} /></Box>
+          <Typography component="h3" fontSize={24} fontWeight={900}>아직 대화가 없습니다.</Typography>
+          <Typography color="text.secondary">질문을 입력하면 AI가 도와드립니다.</Typography>
+        </Stack> : <div className="eatlog-ai-row eatlog-ai-row-assistant">
         <Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble">{intro[0]}<br /><span className="eatlog-ai-subtext">{intro[1]}</span></div></div>
-      </div>}
+      </div>)}
       {messages.map(item => <div key={item.id} className={`eatlog-ai-row eatlog-ai-row-${item.role}`}>
         {item.role === 'assistant' && <Avatar />}
         <div className="eatlog-ai-response">{item.role === 'assistant' && <span className="eatlog-ai-name">EatLog AI</span>}
@@ -179,7 +188,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
 
     <div className="eatlog-ai-composer-area">
       {selectedStore && <div className="eatlog-ai-reservation-note">{selectedStore.name}의 예약 조건을 물어볼 수 있어요. AI의 최종 예약 실행은 아직 지원되지 않습니다. <button type="button" onClick={() => onStoreNavigate?.(selectedStore.id, 'reservation')}>직접 예약하기</button><button type="button" aria-label="예약 안내 닫기" onClick={() => setSelectedStore(null)}>×</button></div>}
-      {!panelOpen && <button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
+      {!workspace && !panelOpen && <button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
         {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <span aria-hidden="true">›</span>
       </button>}
       {panelOpen && <div id="eatlog-ai-suggestions" className="eatlog-ai-panel">
@@ -187,10 +196,54 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
         <div className="eatlog-ai-panel-list">{suggestions[mode].map(([category, example]) => <button type="button" key={category} className="eatlog-ai-example-row" onClick={() => chooseExample(example)}><SuggestionIcon category={category} /><span><strong>{category}</strong><small>{example}</small></span><span aria-hidden="true">↗</span></button>)}</div>
       </div>}
       <form className="eatlog-ai-composer" onSubmit={submit}>
-        <button type="button" className={`eatlog-ai-plus ${panelOpen ? 'eatlog-ai-plus-open' : ''}`} aria-label={panelOpen ? '질문 예시 닫기' : '질문 예시 열기'} aria-expanded={panelOpen} aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(open => !open)} disabled={Boolean(blocked)}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d={panelOpen ? "M6 6l12 12M18 6L6 18" : "M12 5v14M5 12h14"} /></svg></button>
+        {workspace ? <CrmGlyph name="message" /> : <button type="button" className={`eatlog-ai-plus ${panelOpen ? 'eatlog-ai-plus-open' : ''}`} aria-label={panelOpen ? '질문 예시 닫기' : '질문 예시 열기'} aria-expanded={panelOpen} aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(open => !open)} disabled={Boolean(blocked)}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d={panelOpen ? "M6 6l12 12M18 6L6 18" : "M12 5v14M5 12h14"} /></svg></button>}
         <textarea ref={inputRef} rows={1} maxLength={2000} aria-label="궁금한 내용 입력" placeholder="궁금한 내용을 입력하세요" value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (!busyRef.current) event.currentTarget.form?.requestSubmit(); } }} disabled={loading || Boolean(blocked)} />
-        <button type="submit" className="eatlog-ai-send" aria-label="전송" disabled={!input.trim() || busy || loading || Boolean(blocked) || Boolean(attempt)}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6" /></svg></button>
+        <button type="submit" className="eatlog-ai-send" aria-label="전송" disabled={!input.trim() || busy || loading || Boolean(blocked) || Boolean(attempt)}>{workspace ? <CrmGlyph name="send" /> : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6" /></svg>}</button>
       </form>
     </div>
   </section>;
+  if (!workspace) return conversation;
+  return <Stack spacing={2.5} sx={{ p: crmPagePadding }}>
+    <CrmPageHeading title="AI 어시스턴트" description="매장 운영과 고객관리에 필요한 내용을 물어보세요.">
+      <Stack direction="row" gap={1} flexWrap="wrap">
+        <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={busy || loading} onClick={() => setRefresh(value => value + 1)}>새로고침</Button>
+        <Button variant="contained" startIcon={<CrmGlyph name="download" />} disabled>내보내기</Button>
+      </Stack>
+    </CrmPageHeading>
+    <Box className="crm-ai-workspace">
+      <Stack spacing={2} sx={{ minWidth: 0 }}>
+        <Card component="article" className="crm-ai-card"><CardContent>
+          <Typography component="h2" variant="h6" fontWeight={900}>추천 질문</Typography>
+          <Typography color="text.secondary" sx={{ mb: 2 }}>질문을 선택하면 입력창에 들어갑니다.</Typography>
+          <Stack gap={1}>
+            {[1, 3, 2, 4].map(index => {
+              const [category, example] = suggestions.merchant[index];
+              return <Button variant="outlined" key={category} className="crm-ai-question" disabled={loading || busy || Boolean(blocked) || Boolean(attempt)}
+                startIcon={<SuggestionIcon category={category} />} endIcon={<span aria-hidden>›</span>} onClick={() => chooseExample(example)}>{example}</Button>;
+            })}
+          </Stack>
+        </CardContent></Card>
+        <Card component="article" className="crm-ai-card"><CardContent>
+          <Typography component="h2" variant="h6" fontWeight={900}>사용 가능 기능</Typography>
+          <Stack gap={1.5} sx={{ mt: 1.5 }}>
+            {[
+              ['예약·웨이팅 요약', '예약과 웨이팅의 처리 현황을 확인합니다.'],
+              ['고객 기록 조회', '매장 고객의 방문 이력을 조회합니다.'],
+              ['운영 데이터 요약', '방문과 결제 등 매장 운영 기록을 요약합니다.'],
+            ].map(([label, detail]) => <Stack key={label} direction="row" gap={1} alignItems="flex-start">
+              <Box sx={{ display: 'grid', placeItems: 'center', width: 30, height: 30, flexShrink: 0, bgcolor: '#E5EEFC', borderRadius: '50%' }}><CrmGlyph name="check" size={17} /></Box>
+              <Box><Typography fontWeight={850}>{label}</Typography><Typography variant="body2" color="text.secondary">{detail}</Typography></Box>
+            </Stack>)}
+          </Stack>
+        </CardContent></Card>
+      </Stack>
+      <Card component="article" className="crm-ai-card crm-ai-conversation">
+        <Box className="crm-ai-conversation-heading">
+          <Typography component="h2" variant="h6" fontWeight={900}>AI 대화</Typography>
+          <Typography color="text.secondary">매장 운영, 방문 이력과 운영 지표를 자유롭게 질문하세요.</Typography>
+        </Box>
+        {conversation}
+      </Card>
+    </Box>
+  </Stack>;
 }

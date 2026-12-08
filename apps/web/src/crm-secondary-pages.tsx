@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { Alert, Box, Button, Chip, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { bookingRequest } from './crm-booking-data';
@@ -21,7 +22,7 @@ export function CrmCampaigns() {
       <CrmReviewCard title="빠른 작업">
         <Button variant="outlined" disabled startIcon={<CrmGlyph name="event" />} sx={{ justifyContent: 'flex-start', py: 1.5 }}>이벤트 만들기</Button>
         <Button variant="outlined" disabled startIcon={<CrmGlyph name="ticket" />} sx={{ justifyContent: 'flex-start', py: 1.5 }}>쿠폰 발행</Button>
-        <Alert severity="info">이벤트 만들기와 쿠폰 발행은 아직 연결되지 않았습니다.</Alert>
+        <CrmNoticeBanner noticeId="campaigns-availability" severity="info">이벤트 만들기와 쿠폰 발행은 아직 연결되지 않았습니다.</CrmNoticeBanner>
       </CrmReviewCard>
     </Box>
   </Stack>;

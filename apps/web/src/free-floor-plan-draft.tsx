@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import { FloorTableChairs, seatHeight, seatWidth } from './floor-table-chairs';
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, IconButton, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -115,6 +116,12 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
   const [remove, setRemove] = React.useState<{ table: DraftTable } | { element: FloorElement } | null>(null);
   const [elementId, setElementId] = React.useState('');
   const [capacityError, setCapacityError] = React.useState('');
+  React.useLayoutEffect(() => {
+    if (editing) return;
+    setSelectedId(null);
+    setElementId('');
+    setCapacityError('');
+  }, [editing]);
   const selectedElement = elements.find((item) => item.id === elementId);
   const canvasRef = React.useRef<HTMLDivElement>(null);
   const editorRef = React.useRef<HTMLDivElement>(null);
@@ -396,7 +403,7 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
           </Stack>
           {overlappingIds.has(selected.id) && <Chip color="warning" label="다른 테이블과 겹침" />}
         </>}
-        {!editing && planStatus === 'draft' && <Alert severity="info" action={<Button size="small" onClick={onPublish} disabled={busy || previewOnly}>발행</Button>}>저장한 배치도를 발행하면 POS에 반영됩니다.</Alert>}
+        {!editing && planStatus === 'draft' && <CrmNoticeBanner noticeId="floor-publish-draft" severity="info" action={<Button size="small" onClick={onPublish} disabled={busy || previewOnly}>발행</Button>}>저장한 배치도를 발행하면 POS에 반영됩니다.</CrmNoticeBanner>}
       </Stack></CardContent></Card>
     </Box>
     {overlappingIds.size > 0 && <Alert severity="warning">테이블이 겹쳐 있습니다. 위치를 조정해 주세요.</Alert>}

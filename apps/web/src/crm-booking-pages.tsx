@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Tab, Tabs, Table as DataTable, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import type { StoreAccess } from './auth-client';
@@ -93,7 +94,7 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
     <CrmPageHeading title="예약·좌석" description="매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.">
       <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
     </CrmPageHeading>
-    <Alert severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</Alert>
+    <CrmNoticeBanner noticeId="booking-app-intake" severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</CrmNoticeBanner>
     {message && <Alert severity="warning">{message}</Alert>}
     {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
 

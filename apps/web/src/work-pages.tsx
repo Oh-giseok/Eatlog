@@ -2,7 +2,7 @@ import { PosGlyph } from './pos-ui';
 import React from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, IconButton,
-  Paper, Stack, Tab, Tabs, TextField, Typography,
+  Paper, Stack, TextField, Typography,
 } from '@mui/material';
 import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
@@ -12,7 +12,7 @@ import { CrmReport } from './crm-report';
 import { ThemeProvider } from '@mui/material/styles';
 import { CrmStoreSettings } from './crm-store-settings';
 import { settingsColors, settingsTheme } from './crm-settings-theme';
-import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
+import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmWaiting } from './crm-waiting';
 import { CrmCampaigns, CrmComplaints } from './crm-secondary-pages';
 import { CrmGlyph } from './crm-review-ui';
@@ -115,7 +115,6 @@ const crmNavPaths = [
 export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: StoreAccess; accountId: string; onExit: () => void; onLogin: () => void }) {
   const [newChatRequest, setNewChatRequest] = React.useState(0);
   const [active, setActive] = React.useState(() => reviewMenus.get(new URLSearchParams(window.location.search).get('crm_menu') ?? '') ?? crmNav[0]);
-  const [tab, setTab] = React.useState(0);
   const [storeName, setStoreName] = React.useState(store.name);
   React.useEffect(() => setStoreName(store.name), [store.store_id, store.name]);
   const currentStore = React.useMemo(() => ({ ...store, name: storeName }), [store, storeName]);
@@ -129,13 +128,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const isReservations = active === '예약·좌석';
   const isWaiting = active === '웨이팅';
   const isReport = active === '분석 리포트';
-  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport;
+  const isAssistant = active === 'AI 어시스턴트';
+  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport && !isAssistant;
   React.useEffect(() => {
-    if (!hasSharedHeading && !isWaiting) return;
+    if (!hasSharedHeading && !isWaiting && !isAssistant) return;
     const previous = document.title;
     document.title = `${active} | EatLog Biz`;
     return () => { document.title = previous; };
-  }, [active, hasSharedHeading, isWaiting]);
+  }, [active, hasSharedHeading, isWaiting, isAssistant]);
   const [initialLayout, setInitialLayout] = React.useState(false);
   const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
   const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
@@ -160,7 +160,12 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
     <Box className="crm-workspace" sx={{ minHeight: '100vh', bgcolor: settingsColors.background, display: 'flex' }}>
       <ThemeProvider theme={settingsTheme}>
       <Paper component="aside" square elevation={0} sx={{ width: 230, position: 'fixed', inset: '0 auto 0 0', p: 2, overflow: 'auto', display: { xs: 'none', md: 'flex' }, flexDirection: 'column', bgcolor: settingsColors.navy, color: '#fff' }}>
-        <Box sx={{ mb: 3 }}><Typography fontSize={25} fontWeight={900}>EatLog Biz</Typography><Typography variant="caption" sx={{ color: '#C4D2E0' }}>매장 운영</Typography></Box>
+        <Box sx={{ mb: 3 }}>
+          <Typography component="button" type="button" aria-label="EatLog Biz 대시보드" onClick={() => openMenu('대시보드')}
+            fontSize={25} fontWeight={900}
+            sx={{ display: 'block', p: 0, border: 0, bgcolor: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left' }}>EatLog Biz</Typography>
+          <Typography variant="caption" sx={{ color: '#C4D2E0' }}>매장 운영</Typography>
+        </Box>
         <Stack component="nav" aria-label="매장 CRM 메뉴" spacing={0.5}>{crmNav.map((label, index) => <Button key={label} aria-current={active === label ? 'page' : undefined} onClick={() => openMenu(label)} variant={active === label ? 'contained' : 'text'}
           startIcon={<svg aria-hidden width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={crmNavPaths[index]} /></svg>}
           sx={{ minHeight: 48, px: 2, fontSize: 16, justifyContent: 'flex-start', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55' } }}>{label}</Button>)}</Stack>
@@ -177,7 +182,7 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         {hasSharedHeading && !isReport && <Box sx={{ p: crmPagePadding, pb: 0 }}>
           <CrmPageHeading title={active} description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>
             <Stack direction="row" gap={1} flexWrap="wrap">
-              <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={active === '이벤트·쿠폰' || active === 'AI 어시스턴트'} onClick={() => {
+              <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={active === '이벤트·쿠폰'} onClick={() => {
                 if (active === '고객 CRM' || active === '불편 접수') setReviewRefresh((value) => value + 1);
                 else setToast('최신 매장 정보를 불러왔습니다.');
               }}>새로고침</Button>
@@ -203,18 +208,9 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
           <CrmReport storeId={store.store_id} />
         ) : active === '매장 설정' ? (
           <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
-        ) : (
-          <Stack spacing={2} sx={{ p: crmPagePadding }}>
-            <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={crmTabStyle}>{['전체', '진행 중', '완료'].map((label) => <Tab key={label} label={label} />)}</Tabs>
-            <Box sx={crmFilterStyle}><Stack direction="row" gap={1} flexWrap="wrap"><TextField size="small" placeholder="이름·예약번호 검색" InputProps={crmSearchAdornment} /><Button variant="outlined">기간 선택</Button><Button variant="outlined">필터</Button></Stack></Box>
-            <Card><CardContent>
-              <Typography fontWeight={800} sx={{ mb: 1 }}>{active} 목록</Typography>
-              <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center', textAlign: 'center', color: 'text.secondary', borderTop: '1px solid #edf0ee' }}>
-                <CrmEmptyState title={`${active} 데이터가 없습니다.`} detail="업무 API가 연결되면 실제 매장 정보를 표시합니다." />
-              </Box>
-            </CardContent></Card>
-          </Stack>
-        )}
+        ) : isAssistant ? (
+          <AiChat key={store.store_id} workspace mode="merchant" storeId={store.store_id} accountId={accountId} onLogin={onLogin} />
+        ) : null}
         {toast && <Alert className="site-message-toast" sx={{ position: 'fixed', pointerEvents: 'none', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
       </ThemeProvider>

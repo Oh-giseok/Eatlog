@@ -1,3 +1,4 @@
+import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { MessageDialog } from './site-message';
 import { floorElementStorageKey, loadFloorElements, type FloorElement } from './floor-plan-elements';
@@ -482,7 +483,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         <Button variant="outlined" disabled={!canWrite} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
       </Stack>}
     </CrmPageHeading>
-    {previewOnly && <Alert severity="warning">개발 미리보기입니다. 로그인한 매장이 없어 저장은 비활성화됩니다.</Alert>}
+    {previewOnly && <CrmNoticeBanner noticeId="settings-preview" severity="warning">개발 미리보기입니다. 로그인한 매장이 없어 저장은 비활성화됩니다.</CrmNoticeBanner>}
     {loading && <Alert severity="info">매장 설정을 불러오는 중입니다…</Alert>}
     {error && <Alert severity="error">{error}</Alert>}
     {notice && <Alert severity="success">{notice}</Alert>}
@@ -559,7 +560,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         <Stack direction="row" justifyContent="space-between" gap={1}><Typography variant="h6" fontWeight={800}>주간 영업시간</Typography>
           {(!editing || exceptionSelection !== null) && <Button variant="outlined" disabled={loading || editing} onClick={beginEditing}>수정하기</Button>}
         </Stack>
-        {weekUnsupported && <Alert severity="warning">기존 설정에 한 요일의 복수 영업·브레이크 구간이 있습니다. 이 화면에서 저장하면 일부 구간이 사라질 수 있어 저장을 막았습니다.</Alert>}
+        {weekUnsupported && <CrmNoticeBanner noticeId="settings-unsupported-hours" severity="warning">기존 설정에 한 요일의 복수 영업·브레이크 구간이 있습니다. 이 화면에서 저장하면 일부 구간이 사라질 수 있어 저장을 막았습니다.</CrmNoticeBanner>}
         <Divider />
         {(!editing || exceptionSelection !== null) ? <TableContainer><Table size="small" aria-label="주간 영업시간"><TableHead sx={{ bgcolor: settingsColors.background }}><TableRow>
           {['요일', '영업', '시작', '종료', '휴게시간', '자정 넘김'].map((value) => <TableCell key={value}>{value}</TableCell>)}
@@ -604,9 +605,9 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     {active === '1E' && <Stack spacing={2}>
       {!editing && <Stack direction="row" justifyContent="flex-end"><Button variant="outlined" disabled={loading || Boolean(policyState?.pending_policy)} onClick={() => startEditor(policyState?.current_policy ? draftFromPolicy(policyState.current_policy) : { ...blankPolicy(), reservation_enabled: 'disabled', waitlist_enabled: 'disabled' })}>수정하기</Button></Stack>}
 
-      {policyState?.current_policy && <Alert severity="success" sx={{ borderRadius: 2 }}>현재 버전 {policyState.current_policy.version} · 예약 {policyState.current_policy.reservation_enabled ? '사용' : '중지'} · 웨이팅 {policyState.current_policy.waitlist_enabled ? '사용' : '중지'} · {policyTimeText(policyState.current_policy.effective_from, policyTimezone)}부터 적용 중</Alert>}
-      {policyState?.pending_policy && <Alert severity="warning" sx={{ borderRadius: 2 }}>버전 {policyState.pending_policy.version}이 {policyTimeText(policyState.pending_policy.effective_from, policyTimezone)}에 적용될 예정입니다. 적용 전에는 새 버전을 발행할 수 없습니다.{!policyState.current_policy && ' 현재 적용 중인 정책이 없어 매장 공개 준비는 아직 완료되지 않습니다.'}</Alert>}
-      {!policyState?.current_policy && !policyState?.pending_policy && <Alert severity="info" sx={{ borderRadius: 2 }}>현재 적용 중인 정책이 없습니다. 운영 기준을 선택한 뒤 새 버전을 발행해 주세요.</Alert>}
+      {policyState?.current_policy && <CrmNoticeBanner noticeId="settings-current-policy" severity="success" sx={{ borderRadius: 2 }}>현재 버전 {policyState.current_policy.version} · 예약 {policyState.current_policy.reservation_enabled ? '사용' : '중지'} · 웨이팅 {policyState.current_policy.waitlist_enabled ? '사용' : '중지'} · {policyTimeText(policyState.current_policy.effective_from, policyTimezone)}부터 적용 중</CrmNoticeBanner>}
+      {policyState?.pending_policy && <CrmNoticeBanner noticeId="settings-pending-policy" severity="warning" sx={{ borderRadius: 2 }}>버전 {policyState.pending_policy.version}이 {policyTimeText(policyState.pending_policy.effective_from, policyTimezone)}에 적용될 예정입니다. 적용 전에는 새 버전을 발행할 수 없습니다.{!policyState.current_policy && ' 현재 적용 중인 정책이 없어 매장 공개 준비는 아직 완료되지 않습니다.'}</CrmNoticeBanner>}
+      {!policyState?.current_policy && !policyState?.pending_policy && <CrmNoticeBanner noticeId="settings-no-policy" severity="info" sx={{ borderRadius: 2 }}>현재 적용 중인 정책이 없습니다. 운영 기준을 선택한 뒤 새 버전을 발행해 주세요.</CrmNoticeBanner>}
 
       {!editing ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>
         <Card><CardContent><PolicyDetails title="예약 운영" rows={[
@@ -618,7 +619,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         <Card><CardContent><PolicyDetails title="웨이팅 운영" rows={[
           ['웨이팅 사용', policyState?.current_policy ? policyState.current_policy.waitlist_enabled ? '사용' : '사용 안 함' : '—'],
           ['호출 후 입장 유예시간', minutesText(policyState?.current_policy?.waitlist_call_grace_minutes)],
-        ]} /><Alert severity="info" sx={{ mt: 2 }}>호출 유예가 지나면 직원이 상태를 확인합니다.</Alert></CardContent></Card>
+        ]} /><CrmNoticeBanner noticeId="settings-call-grace" severity="info" sx={{ mt: 2 }}>호출 유예가 지나면 직원이 상태를 확인합니다.</CrmNoticeBanner></CardContent></Card>
       </Box> : <>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>
         <Card variant="outlined" sx={{ borderRadius: 3, borderColor: '#E2E8F0' }}><CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}><Stack spacing={2}>
@@ -654,7 +655,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         {policyState?.current_policy && <Box><Button variant="outlined" disabled={busy || Boolean(policyState.pending_policy)} onClick={() => setPolicy(draftFromPolicy(policyState.current_policy!))}>현재 정책 값을 입력칸에 불러오기</Button></Box>}
         <TextField select label="적용 방식" size="small" value={policy.activation} onChange={(event) => setPolicy((value) => ({ ...value, activation: event.target.value as PolicyDraft['activation'] }))} sx={{ maxWidth: 240 }}><MenuItem value="now">즉시 적용</MenuItem><MenuItem value="scheduled">미래 시각에 적용</MenuItem></TextField>
         {policy.activation === 'scheduled' && <PolicyEffectiveDatePicker value={policy.effective_from} timezone={policyTimezone} onChange={(effective_from) => setPolicy((value) => ({ ...value, effective_from }))} />}
-        <Alert severity="warning" sx={{ borderRadius: 2 }}>영업 종료만으로 예약을 노쇼 확정하거나 방문 처리하지 않습니다.</Alert>
+        <CrmNoticeBanner noticeId="settings-end-of-day" severity="warning" sx={{ borderRadius: 2 }}>영업 종료만으로 예약을 노쇼 확정하거나 방문 처리하지 않습니다.</CrmNoticeBanner>
         <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={1.5}>
           <Stack spacing={.5}><Chip label={policyState?.current_policy ? `현재 정책 · 버전 ${policyState.current_policy.version}` : '현재 정책 없음'} size="small" variant="outlined" sx={{ alignSelf: 'flex-start', fontWeight: 700 }} /><Typography variant="caption" color="text.secondary">발행 후 서버의 정책 버전과 적용 시각을 다시 조회합니다.</Typography></Stack>
           <Stack direction="row" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite || Boolean(policyState?.pending_policy) || !policyComplete(policy)} onClick={() => { setPolicyConfirmed(false); setPolicyReviewOpen(true); }}>발행 내용 검토</Button></Stack>
@@ -706,13 +707,13 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
             <Button variant="outlined" size="small" onClick={() => selectStep(step.id)}>설정 확인</Button>
           </Stack>
         </Paper>)}
-        {readiness.ready && !readiness.is_published && <Alert severity="success">운영 준비가 완료되었습니다. 매장 공개 단계로 이동할 수 있습니다.</Alert>}
+        {readiness.ready && !readiness.is_published && <CrmNoticeBanner noticeId="settings-ready" severity="success">운영 준비가 완료되었습니다. 매장 공개 단계로 이동할 수 있습니다.</CrmNoticeBanner>}
         {settings?.role_code !== 'owner' && <Typography variant="caption" color="text.secondary">매장 공개는 점주 계정만 할 수 있습니다.</Typography>}
         <Stack direction="row" justifyContent="flex-end" gap={1}>
           <Button variant="outlined" onClick={() => selectStep('1A')}>취소</Button>
           <Button variant="contained" disabled={!canWrite || !readiness.ready || readiness.is_published || settings?.role_code !== 'owner'} onClick={() => setReadyDialog(true)}>다음 단계</Button>
         </Stack>
-      </> : <Alert severity="info">공개 준비 상태가 없습니다.</Alert>}
+      </> : <CrmNoticeBanner noticeId="settings-no-readiness" severity="info">공개 준비 상태가 없습니다.</CrmNoticeBanner>}
     </Stack></CardContent></Card>)}
     <MessageDialog open={readyDialog} onClose={() => setReadyDialog(false)} tone="success"
       title="운영 준비가 완료되었습니다." description="매장 공개 단계로 이동할 수 있습니다.">
