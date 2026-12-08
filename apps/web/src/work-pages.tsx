@@ -1,3 +1,4 @@
+import { PosGlyph } from './pos-ui';
 import React from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, IconButton,
@@ -179,16 +180,23 @@ export function CrmWorkspace({ store, onExit }: { store: StoreAccess; onExit: ()
         {toast && <Alert onClose={() => setToast('')} sx={{ position: 'fixed', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
       </ThemeProvider>
-      <Dialog open={posOpen} onClose={() => setPosOpen(false)} maxWidth="xl" fullWidth PaperProps={{ sx: { m: { xs: 0, sm: 2 }, width: { xs: '100vw', sm: 'calc(100vw - 32px)' }, height: { xs: '100dvh', sm: 'calc(100dvh - 32px)' }, maxHeight: 'none', borderRadius: { xs: 0, sm: 2 } } }}>
-        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, borderBottom: '1px solid', borderColor: 'divider' }}><Box><Typography variant="h6" fontWeight={900}>가상 POS</Typography><Typography variant="body2" color="text.secondary">{storeName} · 테이블, 메뉴, 방문과 결제</Typography></Box><IconButton aria-label="POS 닫기" onClick={() => setPosOpen(false)}>×</IconButton></DialogTitle>
-        <DialogContent dividers sx={{ p: { xs: 1.5, sm: 2 }, bgcolor: '#f7faf9' }}><CrmPosPages active="방문·주문" store={currentStore} focusVisitId={posFocusVisitId} /></DialogContent>
-      </Dialog>
+      <ThemeProvider theme={settingsTheme}>
+        <Dialog open={posOpen} onClose={() => setPosOpen(false)} maxWidth={false} fullWidth aria-labelledby="virtual-pos-title"
+          PaperProps={{ sx: { m: { xs: 0, sm: 2 }, width: { xs: '100vw', sm: '95vw' }, height: { xs: '100dvh', sm: 'calc(100dvh - 32px)' }, maxHeight: 'none', borderRadius: { xs: 0, sm: '22px' }, bgcolor: '#F8FAFE' } }}>
+          <DialogTitle id="virtual-pos-title" sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 2.75, py: 1.5 }}>
+            <Stack direction="row" alignItems="center" gap={1.5}><PosGlyph name="register" size={38} /><Typography component="span" fontSize={32} fontWeight={900}>가상 POS</Typography></Stack>
+            <IconButton aria-label="POS 닫기" color="primary" onClick={() => setPosOpen(false)}><PosGlyph name="close" size={28} /></IconButton>
+          </DialogTitle>
+          <DialogContent sx={{ p: { xs: 1.5, sm: 2.75 }, pt: '0 !important' }}><CrmPosPages active="방문·주문" store={currentStore} focusVisitId={posFocusVisitId}
+            onEditLayout={() => navigate(() => { setPosOpen(false); setSettingsStart('1B'); setActive('매장 설정'); })} /></DialogContent>
+        </Dialog>
+      </ThemeProvider>
       {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={8} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 380 }, height: 500, maxHeight: 'calc(100dvh - 188px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: 3 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.5, bgcolor: green, color: '#fff' }}><Box><Typography fontWeight={800}>EatLog 매장 AI</Typography><Typography variant="caption" sx={{ opacity: .8 }}>운영 브리핑 · 고객관리 도우미</Typography></Box><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22 }}>×</IconButton></Stack>
         <Stack spacing={1.25} sx={{ flex: 1, overflowY: 'auto', p: 1.5, bgcolor: '#f7f9f8' }}>{chatMessages.length ? chatMessages.map((item, index) => <Box key={`${item.from}-${index}`} sx={{ alignSelf: item.from === 'user' ? 'flex-end' : 'flex-start', maxWidth: '88%', p: 1.25, borderRadius: 2, bgcolor: item.from === 'user' ? green : '#fff', color: item.from === 'user' ? '#fff' : 'text.primary' }}><Typography variant="body2">{item.text}</Typography></Box>) : <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', textAlign: 'center', color: 'text.secondary' }}><Typography variant="body2">매장 AI API 연결 전입니다.<br />연결되면 운영 데이터 기반으로 답변합니다.</Typography></Box>}</Stack>
         <Box component="form" onSubmit={sendChat} sx={{ display: 'flex', gap: 1, p: 1.25, borderTop: '1px solid #e8eeea' }}><TextField fullWidth size="small" value={chatInput} onChange={(event) => setChatInput(event.target.value)} placeholder="매장 AI API 연결 전" inputProps={{ 'aria-label': '챗봇 메시지 입력' }} disabled /><Button type="submit" variant="contained" disabled>전송</Button></Box>
       </Paper>}
-      <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: green, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
+      <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: settingsColors.navy, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
         <Stack alignItems="center" spacing={0}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M6 7V4h12v3M6 11h12M7 16h3M14 16h3" /></svg><Typography component="span" fontSize={10} lineHeight={1} fontWeight={900}>POS</Typography></Stack>
       </IconButton>
       <IconButton aria-label={chatOpen ? '챗봇 닫기' : '매장 AI 챗봇 열기'} onClick={() => setChatOpen((open) => !open)} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 24, width: 56, height: 56, borderRadius: '50%', bgcolor: green, color: '#fff', boxShadow: 4, '&:hover': { bgcolor: green } }}>
