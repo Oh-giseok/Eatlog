@@ -1,0 +1,58 @@
+.MuiPaper-root.site-message-dialog {
+  position: relative;
+  background: #fff;
+  color: #102841;
+  border-radius: 14px;
+  padding: 24px 24px 22px;
+  text-align: center;
+  box-shadow: 0 12px 34px #0f234433;
+  overscroll-behavior: contain;
+}
+
+.site-message-symbol {
+  display: grid;
+  place-items: center;
+  margin: 0 auto;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  color: #173b76;
+  background: #e5edfc;
+}
+
+[data-tone="success"] > .site-message-symbol { color: #17623e; background: #e1f4e9; }
+[data-tone="error"] > .site-message-symbol,
+[data-tone="delete"] > .site-message-symbol { color: #a92e35; background: #fbe7e8; }
+.site-message-dialog .MuiDialogTitle-root { padding: 12px 0 8px; font-size: 1.25rem; font-weight: 900; line-height: 1.35; }
+.site-message-dialog .MuiDialogContent-root { padding: 0; line-height: 1.55; color: #34445a; }
+.site-message-dialog .MuiDialogActions-root { padding: 20px 0 0; justify-content: center; }
+.site-message-dialog .MuiButton-root { min-height: 40px; min-width: min(110px, 35%); border-radius: 8px; font-weight: 750; }
+.site-message-dialog .MuiButton-outlined { background: #fff; color: #102841; border-color: #aeb9c5; }
+.site-message-dialog .MuiButton-containedPrimary { color: #fff; background: #102841; }
+.site-message-dialog .MuiButton-containedPrimary:hover { background: #203d58; }
+.site-message-dialog .MuiButton-containedError { color: #fff; background: #b63840; }
+.site-message-dialog .MuiButton-containedError:hover { background: #982831; }
+
+.MuiAlert-root.MuiAlert-standard {
+  --message-ink: #2555a0;
+  --message-icon: #e0ebff;
+  --message-surface: #edf4ff;
+  --message-border: #c8daf4;
+  align-items: center;
+  border: 1px solid var(--message-border);
+  border-radius: 10px;
+  background: var(--message-surface);
+  color: #22344c;
+}
+.MuiAlert-root.MuiAlert-standardSuccess { --message-ink: #1c6846; --message-icon: #e3f4ea; --message-surface: #fff; --message-border: #cce5d6; }
+.MuiAlert-root.MuiAlert-standardWarning { --message-ink: #80551a; --message-icon: #ffedc8; --message-surface: #fff8ea; --message-border: #eddab1; }
+.MuiAlert-root.MuiAlert-standardError { --message-ink: #a32e37; --message-icon: #f9dce1; --message-surface: #fff1f2; --message-border: #efc9ce; }
+.MuiAlert-standard .MuiAlert-icon { align-self: center; padding: 4px; border-radius: 50%; background: var(--message-icon); color: var(--message-ink); opacity: 1; font-size: 17px; }
+.MuiAlert-standard .MuiAlert-message { min-width: 0; overflow-wrap: anywhere; }
+.MuiAlert-standard .MuiAlert-action { align-items: flex-start; align-self: flex-start; }
+.MuiSnackbar-root .MuiAlert-root,
+.MuiAlert-root.site-message-toast { box-shadow: 0 6px 20px #1028411f; }
+
+@media (max-width: 480px) {
+  .MuiPaper-root.site-message-dialog { padding-inline: 17px; }
+}
