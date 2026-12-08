@@ -1,7 +1,8 @@
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
-import { CustomerBottomNav } from './customer-bottom-nav';
-import { CustomerBrand } from './customer-brand';
+import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
+import { customerColors } from './theme';
+import { CustomerEmptyState } from './customer-empty-state';
 
 type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
@@ -190,53 +191,68 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     finally { setBusy(false); }
   };
 
-  return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff', px: 2, pt: 2, pb: 9 }}>
-    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-      <CustomerBrand />
-      <Button onClick={() => go('home')}>홈</Button>
-    </Stack>
-    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+  return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
+    <CustomerMainHeader onNavigate={go} />
+    <Box sx={{ px: 2, pt: '76px', pb: 11 }}>
+    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }} onClose={() => setError('')}>{error}</Alert>}
     {page === 'booking-list' ? <>
-      <Typography variant="h6" fontWeight={800} gutterBottom>예약 · 웨이팅 내역</Typography>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em" gutterBottom>예약 · 웨이팅 내역</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
       {bookingLoading && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">내역을 불러오고 있어요.</Typography></Stack>}
       {!bookingLoading && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
-      {!bookingLoading && !error && history.length === 0 && waitlistHistory.length === 0 && <Alert severity="info">아직 예약이나 웨이팅 내역이 없습니다.</Alert>}
+      {!bookingLoading && !error && history.length === 0 && waitlistHistory.length === 0 && <CustomerEmptyState icon="calendar" title="아직 예약·웨이팅 내역이 없어요" description="예약하거나 웨이팅을 신청하면 이곳에서 확인할 수 있어요." />}
       {!bookingLoading && history.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1, mb: 1 }}>예약</Typography>}
-      {history.map(r => <Card key={r.id} variant="outlined" sx={{ mb: 1 }}><CardContent>
-        <Typography fontWeight={700}>{r.store_name}</Typography><Typography variant="body2">{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography><Chip label={r.status} size="small" />
+      {history.map(r => <Card key={r.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}>
+          <Box><Typography fontWeight={800}>{r.store_name}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography></Box>
+          <Chip label={r.status} size="small" sx={{ bgcolor: customerColors.selected, color: customerColors.navy, fontWeight: 700 }} />
+        </Stack>
       </CardContent></Card>)}
       {!bookingLoading && waitlistHistory.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>웨이팅</Typography>}
-      {waitlistHistory.map((entry) => <Card key={entry.id} variant="outlined" sx={{ mb: 1 }}><CardContent>
-        <Typography fontWeight={700}>{entry.store_name}</Typography>
-        <Typography variant="body2" color="text.secondary">{waitlistLabel(entry)}{entry.position ? ` · ${entry.position}번째` : ''} · 현재 ${entry.waiting_team_count}팀</Typography>
+      {waitlistHistory.map((entry) => <Card key={entry.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}><Box><Typography fontWeight={800}>{entry.store_name}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{entry.position ? `${entry.position}번째 대기` : waitlistLabel(entry)} · 현재 ${entry.waiting_team_count}팀</Typography></Box><Chip label={waitlistLabel(entry)} size="small" sx={{ bgcolor: customerColors.secondaryBackground, color: 'text.secondary', fontWeight: 700 }} /></Stack>
       </CardContent></Card>)}
       {wait && <Alert severity="info" sx={{ mt: 2 }}>현재 웨이팅 {wait.status} · 대기 {wait.waiting_team_count}팀</Alert>}
     </> : page === 'waiting-done' ? <>
-      <Typography variant="h6" fontWeight={800}>웨이팅 신청 완료</Typography>
-      <Typography>{store?.name} · {party}명 · 현재 {wait?.waiting_team_count ?? '-'}팀 대기</Typography>
-      <Button sx={{ mt: 2 }} onClick={() => go('booking-list')}>내 내역 확인</Button>
+      <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
+        <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">웨이팅 신청 완료</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{store?.name} · {party}명 · 현재 {wait?.waiting_team_count ?? '-'}팀 대기</Typography>
+        <Button variant="contained" fullWidth sx={{ mt: 2.5, minHeight: 48 }} onClick={() => go('booking-list')}>내역 확인하기</Button>
+      </Paper>
     </> : page === 'waiting' ? <>
-      <Typography variant="h6" fontWeight={800}>{store?.name || '매장 선택 필요'} · 웨이팅</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>예약 가능한 자리가 없는 경우 웨이팅을 신청할 수 있습니다.</Typography>
-      <TextField label="인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
-      <Button variant="contained" disabled={busy || !store || party < 1} onClick={() => void joinWaiting()} sx={{ ml: 1 }}>웨이팅 신청</Button>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">웨이팅 신청</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>예약 가능한 자리가 없을 때 대기 순서에 등록할 수 있어요.</Typography>
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+        <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>{store?.name || '매장 선택 필요'}</Typography>
+        <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
+        <Button fullWidth variant="contained" disabled={busy || !store || party < 1} onClick={() => void joinWaiting()} sx={{ mt: 1.5, minHeight: 48 }}>{busy ? '신청 중…' : '웨이팅 신청'}</Button>
+      </Paper>
     </> : page === 'reservation-done' ? <>
-      <Typography variant="h6" fontWeight={800}>예약이 확정되었습니다</Typography>
-      {confirmed && <Typography>{confirmed.store_name} · {new Date(confirmed.scheduled_start).toLocaleString('ko-KR')} · {confirmed.party_size}명</Typography>}
-      <Button variant="contained" sx={{ mt: 2 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
+      <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
+        <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약이 확정되었습니다</Typography>
+        {confirmed && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{confirmed.store_name}<br />{new Date(confirmed.scheduled_start).toLocaleString('ko-KR')} · {confirmed.party_size}명</Typography>}
+        <Button fullWidth variant="contained" sx={{ mt: 2.5, minHeight: 48 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
+      </Paper>
     </> : page === 'reservation-form' ? <>
-      <Typography variant="h6" fontWeight={800} gutterBottom>{store?.name} · 좌석 선택</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>예약자는 로그인한 계정으로 기록됩니다. 입장은 매장 직원이 확인합니다.</Typography>
-      <Stack spacing={1}>{tables.map(t => <Button key={t.table_id} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)}>{t.label} · 최대 {t.max_capacity}인 {t.is_available ? '' : '· 예약 불가'}</Button>)}</Stack>
-      {tables.length === 0 && <Alert severity="info">선택할 좌석이 없습니다.</Alert>}
-      <Button fullWidth variant="contained" sx={{ mt: 2 }} disabled={busy || !tableId} onClick={() => void submit()}>예약 확정</Button>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">좌석 선택</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name} · 예약자는 로그인한 계정으로 기록됩니다.</Typography>
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+        <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>예약 가능한 좌석</Typography>
+        <Stack spacing={1}>{tables.map(t => <Button key={t.table_id} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ minHeight: 48, justifyContent: 'space-between' }}>{t.label}<Typography component="span" variant="caption" sx={{ color: tableId === t.table_id ? 'inherit' : 'text.secondary' }}>최대 {t.max_capacity}인 {t.is_available ? '' : '· 예약 불가'}</Typography></Button>)}</Stack>
+        {tables.length === 0 && <Alert severity="info" sx={{ borderRadius: 2 }}>선택할 좌석이 없습니다.</Alert>}
+      </Paper>
+      <Button fullWidth variant="contained" sx={{ mt: 1.5, minHeight: 48 }} disabled={busy || !tableId} onClick={() => void submit()}>예약 확정</Button>
     </> : page === 'reservation' ? <>
-      <Typography variant="h6" fontWeight={800} gutterBottom>{store?.name || '매장 선택 필요'} · 예약</Typography>
-      <Stack spacing={2}>
-        <TextField label="예약 일시" type="datetime-local" value={start} onChange={e => setStart(e.target.value)} InputLabelProps={{ shrink: true }} />
-        <TextField label="인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
-        <Button variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()}>가능한 좌석 확인</Button>
-      </Stack>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약 일정 선택</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name || '매장 선택 필요'} · 방문 날짜와 인원을 입력해 주세요.</Typography>
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+        <Stack spacing={1.5}>
+          <TextField fullWidth label="예약 일시" type="datetime-local" value={start} onChange={e => setStart(e.target.value)} InputLabelProps={{ shrink: true }} />
+          <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
+          <Button fullWidth variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()} sx={{ minHeight: 48 }}>{busy ? '좌석 확인 중…' : '가능한 좌석 확인'}</Button>
+        </Stack>
+      </Paper>
     </> : page === 'detail' && store ? <>
       <Typography variant="h6" fontWeight={800}>{detail?.name ?? store.name}</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>{detail?.address ?? store.address}</Typography>
       {detailLoading && <Typography variant="body2" color="text.secondary">매장 메뉴와 영업시간을 불러오는 중…</Typography>}
@@ -250,27 +266,22 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
       <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>
     </> : <>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
-        <Typography variant="h6" fontWeight={800}>매장 찾기</Typography>
-        <Button size="small" onClick={onChooseRegion}>{location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}</Button>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 0.75, mb: 2 }}>
+        <Typography variant="body2" color="text.secondary">매장 이름이나 메뉴로 찾아보세요.</Typography>
+        <Button size="small" onClick={onChooseRegion} sx={{ color: customerColors.navy, fontWeight: 700, whiteSpace: 'nowrap' }}>{location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}</Button>
       </Stack>
-      <Stack component="form" direction="row" spacing={1} sx={{ mb: 2 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth size="small" label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} /><Button type="submit" variant="contained" disabled={busy || !query.trim()}>{busy ? '검색 중…' : '검색'}</Button></Stack>
+      <Stack component="form" direction="row" spacing={1} sx={{ mb: 2.5 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2.5, bgcolor: customerColors.secondaryBackground } }} /><Button type="submit" variant="contained" disabled={busy || !query.trim()} sx={{ minWidth: 76, borderRadius: 2.5 }}>{busy ? '검색 중…' : '검색'}</Button></Stack>
       {busy && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">공개 매장을 검색하고 있어요.</Typography></Stack>}
       {!busy && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retrySearch}>다시 시도</Button>}>{error}</Alert>}
       {externalError && <Alert severity="warning" sx={{ mb: 2 }}>{externalError === 'KAKAO_LOCAL_NOT_CONFIGURED' ? '카카오 매장 검색 설정이 필요합니다. EatLog 매장은 계속 검색할 수 있습니다.' : '카카오 매장 검색을 잠시 사용할 수 없습니다. EatLog 매장은 계속 검색할 수 있습니다.'}</Alert>}
       {!busy && !error && searchCompleted && places.length === 0 && <Alert severity="info">{query.trim() ? '검색 결과가 없어요. 매장명이나 메뉴를 바꿔 검색해 보세요.' : '이 지역에 공개된 매장이 아직 없습니다.'}</Alert>}
       {!busy && !error && !searchCompleted && <Stack spacing={1} sx={{ py: 1.5 }}><Typography variant="body2" color="text.secondary">매장명이나 메뉴를 검색해 보세요.</Typography><Button variant="outlined" onClick={onChooseRegion} sx={{ alignSelf: 'flex-start' }}>지역을 선택해 매장 목록 보기</Button></Stack>}
       {!busy && !error && searchCompleted && places.length > 0 && !query.trim() && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>선택한 위치의 공개 매장 {places.length}곳</Typography>}
-      {places.map(place => <Card key={`${place.source}:${place.id}`} variant="outlined" sx={{ mb: 1 }}><CardContent>
-        <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}><Typography fontWeight={800}>{place.name}</Typography><Chip size="small" label={place.source === 'eatlog' ? 'EatLog 매장' : '카카오 검색'} color={place.source === 'eatlog' ? 'success' : 'default'} /></Stack>
-        <Typography variant="body2" color="text.secondary">{place.address}</Typography>
-        {place.source === 'kakao' && place.category && <Typography variant="caption" color="text.secondary">{place.category}</Typography>}
-        <Box sx={{ mt: 1 }}>{place.source === 'eatlog'
-          ? <Button onClick={() => { setStore(place); go('detail'); }}>상세·예약</Button>
-          : <Button component="a" href={place.place_url || '#'} target="_blank" rel="noopener noreferrer" disabled={!place.place_url}>카카오맵에서 보기</Button>}</Box>
-      </CardContent></Card>)}
+      {places.map(place => <Card key={`${place.source}:${place.id}`} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}><Stack direction="row" alignItems="center" spacing={1.5}><Box sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 2, bgcolor: customerColors.secondaryBackground, color: customerColors.navy }}>⌖</Box><Box sx={{ flex: 1, minWidth: 0 }}><Stack direction="row" alignItems="center" spacing={1}><Typography fontWeight={800} noWrap>{place.name}</Typography><Chip size="small" label={place.source === 'eatlog' ? 'EatLog 매장' : '카카오 검색'} color={place.source === 'eatlog' ? 'success' : 'default'} /></Stack><Typography variant="body2" color="text.secondary" noWrap>{place.address}</Typography>{place.source === 'kakao' && place.category && <Typography variant="caption" color="text.secondary">{place.category}</Typography>}</Box>{place.source === 'eatlog' ? <Button size="small" onClick={() => { setStore(place); go('detail'); }} sx={{ minWidth: 0, whiteSpace: 'nowrap', color: customerColors.navy }}>상세</Button> : <Button size="small" component="a" href={place.place_url || '#'} target="_blank" rel="noopener noreferrer" disabled={!place.place_url} sx={{ minWidth: 0, whiteSpace: 'nowrap', color: customerColors.navy }}>지도</Button>}</Stack></CardContent></Card>)}
       {nextPage && <Button fullWidth variant="outlined" disabled={busy} onClick={() => void runSearch(query, nextPage)} sx={{ mt: 1 }}>더 보기</Button>}
     </>}
+    </Box>
     <CustomerBottomNav page={page} onNavigate={go} />
   </Box>;
 }
