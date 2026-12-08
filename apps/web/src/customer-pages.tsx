@@ -25,8 +25,7 @@ import {
 } from '@mui/material';
 
 import { CustomerWorkPage, WorkPage } from './work-pages';
-import { CustomerBottomNav } from './customer-bottom-nav';
-import { CustomerBrand } from './customer-brand';
+import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
@@ -98,20 +97,7 @@ function HomePage({ onPageChange, onNotice, onSearch, onChooseRegion, onLocate, 
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>
-      <Paper
-        square
-        elevation={0}
-        component="header"
-        sx={{ position: 'fixed', top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, zIndex: 1200, bgcolor: 'background.paper', borderBottom: `1px solid ${customerColors.border}` }}
-      >
-        <Stack direction="row" alignItems="center" sx={{ px: 2, height: 56 }}>
-          <CustomerBrand />
-          <Stack direction="row" alignItems="center" spacing={0.25} sx={{ ml: 'auto' }}>
-            <IconButton aria-label="이용 기록" onClick={() => onPageChange('history')} sx={{ color: 'text.secondary' }}><Icon name="history" size={24} /></IconButton>
-            <IconButton aria-label="알림함" onClick={() => onPageChange('notifications')} sx={{ color: 'text.secondary' }}><Icon name="bell" size={24} /></IconButton>
-          </Stack>
-        </Stack>
-      </Paper>
+      <CustomerMainHeader onNavigate={(next) => onPageChange(next as CustomerPage)} />
 
       <Box sx={{ pl: 2, pr: 0, pt: '68px', pb: 12 }}>
         <Box component="section" aria-label="메인 배너">
