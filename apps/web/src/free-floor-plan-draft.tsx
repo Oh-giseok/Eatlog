@@ -257,7 +257,7 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
     <Button variant="outlined" color="error" disabled={busy || (!selected && !selectedElement)}
       onClick={() => { if (selectedElement) setRemove({ element: selectedElement }); else if (selected) setRemove({ table: selected }); }}
       sx={{ minWidth: 72, bgcolor: '#fff', borderColor: 'error.main' }}>삭제</Button>
-    <Button variant="contained" disabled={busy || previewOnly || overlappingIds.size > 0} onClick={onSave} sx={{ minWidth: 72 }}>저장</Button>
+    <Button variant="contained" disabled={busy || previewOnly || overlappingIds.size > 0} onClick={onSave} sx={{ minWidth: 72 }}>저장하고 POS에 반영</Button>
   </>;
 
   return <Stack ref={editorRef} spacing={2}>

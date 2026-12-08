@@ -18,7 +18,7 @@ EatLog는 식당 운영자를 위한 B2B CRM과 고객의 음식점 탐색·예�
    uv run uvicorn eatlog_api.main:app --reload --port 8000
    ```
 
-   로컬 `.env`에는 `DATABASE_URL`, 32자 이상 무작위 `EATLOG_PERSON_KEY_SECRET`, mock 가입 시 `EATLOG_AUTH_DEV_MODE=1`, HTTP 테스트용 `EATLOG_COOKIE_SECURE=0`을 설정합니다. 기존 로컬 계정의 소셜 이전이 필요할 때만 `EATLOG_LEGACY_AUTH_ENABLED=1`을 추가합니다. 실제 값과 `.private/mock-auth-fixtures.json`은 커밋하지 않습니다. `http://127.0.0.1:8000/health`에서 프로세스 상태를 확인합니다. `/docs`는 현재 정의된 API만 보여 줍니다.
+   로컬 `.env`에는 `DATABASE_URL`, 32자 이상 무작위 `EATLOG_PERSON_KEY_SECRET`, mock 가입 시 `EATLOG_AUTH_DEV_MODE=1`, HTTP 테스트용 `EATLOG_COOKIE_SECURE=0`을 설정합니다. AI 채팅의 실제 모델 응답을 시험하려면 서버 전용 `OPENAI_API_KEY`와 개발용 `EATLOG_OPENAI_MODEL`도 설정하고 API를 다시 시작합니다. 모델 선정은 아직 팀 확정 사항이 아닙니다. 기존 로컬 계정의 소셜 이전이 필요할 때만 `EATLOG_LEGACY_AUTH_ENABLED=1`을 추가합니다. 실제 값과 `.private/mock-auth-fixtures.json`은 커밋하지 않습니다. `http://127.0.0.1:8000/health`에서 프로세스 상태를 확인합니다. `/docs`는 현재 정의된 API만 보여 줍니다.
 
 3. 별도 웹 터미널:
 

@@ -154,6 +154,25 @@ class StoreReservationWriteTests(unittest.TestCase):
         )
         return reservation_id, allocation_id
 
+    def test_store_cancel_releases_seat_and_preserves_single_event(self):
+        reservation_id, allocation_id = self.add_reservation(minutes_late=-20)
+        url = self.url(reservation_id, "cancel")
+        first = self.client.post(url, json={"reason": "고객 요청"})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["status"], "cancelled")
+        second = self.client.post(url, json={"reason": "고객 요청"})
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM reservations WHERE id=%s", (reservation_id,),
+        ).fetchone()["status"], "cancelled")
+        self.assertFalse(self.conn.execute(
+            "SELECT is_blocking FROM seat_allocations WHERE id=%s", (allocation_id,),
+        ).fetchone()["is_blocking"])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM reservation_events WHERE reservation_id=%s AND event_type='reservation_cancelled_by_store'",
+            (reservation_id,),
+        ).fetchone()["n"], 1)
+
     def url(self, reservation_id, action, store_id=None):
         return f"/stores/{store_id or self.store}/reservations/{reservation_id}/{action}"
 

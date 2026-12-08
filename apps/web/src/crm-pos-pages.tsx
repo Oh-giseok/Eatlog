@@ -5,7 +5,7 @@ import { MessageDialog } from './site-message';
 import { crmSearchAdornment } from './crm-page-ui';
 import { CrmGlyph, CrmMetricCards, CrmReviewCard, CrmReviewEmpty, crmReviewColumns } from './crm-review-ui';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Divider,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
   IconButton, MenuItem, Paper, Popover, Stack, TextField, Typography,
 } from '@mui/material';
 import type { StoreAccess } from './auth-client';
@@ -94,6 +94,7 @@ const makeKey = () => crypto.randomUUID();
 
 export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, onEditLayout }: { onEditLayout?: () => void; active: string; store: StoreAccess; focusVisitId?: string | null; refresh?: number }) {
   const [showHelp, setShowHelp] = React.useState(false);
+  const [confirmDepart, setConfirmDepart] = React.useState(false);
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [selectedVisitId, setSelectedVisitId] = React.useState(focusVisitId || '');
   const [crmVisit, setCrmVisit] = React.useState<CrmVisit | null>(null);
@@ -261,6 +262,17 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     ]);
     if (pos.status === 'fulfilled') setPosVisit(pos.value);
     if (crm.status === 'fulfilled') setCrmVisit(crm.value);
+  };
+
+  const departVisit = async () => {
+    if (!selectedVisitId || posVisit?.visit?.status !== 'arrived') return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/depart`, { method: 'POST' });
+      await Promise.all([refreshPos(), loadPosTables(), loadVisits(true)]);
+      setNotice('방문을 종료하고 테이블 점유를 해제했습니다. 배치도 발행이 보류 중이면 매장 설정에서 다시 발행해 주세요.');
+    } catch (cause) { setError(errorText(cause, 'seating.manage')); }
+    finally { setBusy(false); setConfirmDepart(false); }
   };
 
   const recordPayment = async (order: PosOrder) => {
@@ -450,7 +462,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             </Stack>
           </Stack>
           {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#EDF3FE', borderColor: '#D1DCF1' }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ minWidth: 0 }}><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#102841', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posTables.find((table) => table.table_id === posVisit?.visit?.table_id)?.label || '방문'} · {posVisit?.visit?.status ? visitStatusLabel(posVisit.visit.status) : '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · 방문번호 {selectedVisitId.slice(0, 8)}</Typography></Stack><Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ minWidth: 0 }}><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#102841', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posTables.find((table) => table.table_id === posVisit?.visit?.table_id)?.label || '방문'} · {posVisit?.visit?.status ? visitStatusLabel(posVisit.visit.status) : '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · 방문번호 {selectedVisitId.slice(0, 8)}</Typography></Stack><Stack direction="row" spacing={1}>{posVisit?.visit?.status === 'arrived' && <Button size="small" color="warning" disabled={busy} onClick={() => setConfirmDepart(true)}>이용 종료</Button>}<Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack></Stack>
       </Paper>}
           {visibleVisits.length === 0 && !loading ? <Paper variant="outlined" sx={{ bgcolor: '#F3F6FC', borderRadius: '12px' }}><PosEmpty icon="clip" minHeight={152} title={error ? '방문 조회 상태를 확인해 주세요.' : posVisitFilter === 'all' ? '방문 내역이 없습니다.' : '선택한 조건의 방문 내역이 없습니다.'} detail={posVisitFilter === 'all' && !error ? '예약·웨이팅 입장 또는 현장 이용 시작 후 여기에 표시됩니다.' : undefined} /></Paper> : visibleVisits.map((visit) => <Paper key={visit.id} variant="outlined" role="button" tabIndex={0} onClick={() => setSelectedVisitId(visit.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedVisitId(visit.id); }} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderWidth: selectedVisitId === visit.id ? 2 : 1, borderColor: selectedVisitId === visit.id ? '#102841' : 'divider', bgcolor: selectedVisitId === visit.id ? '#EDF3FE' : '#fff' }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={700}>{visit.entry_channel === 'reservation' ? '예약 방문' : visit.entry_channel === 'walk_in' ? '현장 방문' : visit.entry_channel === 'waitlist' ? '웨이팅 방문' : visit.entry_channel} · {visit.party_size}명</Typography><Chip size="small" color={visit.status === 'arrived' ? 'success' : 'default'} label={visitStatusLabel(visit.status)} /></Stack><Typography variant="caption" color="text.secondary">{toLocalTime(visit.arrived_at)}</Typography><Typography variant="caption" display="block" color="text.secondary">방문번호 {visit.id.slice(0, 8)}</Typography></Paper>)}
         </CardContent></Card>
@@ -547,6 +559,11 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
         </Stack>
       </Box>
     </>}
+    <Dialog open={confirmDepart} onClose={() => !busy && setConfirmDepart(false)}>
+      <DialogTitle>이 방문을 종료할까요?</DialogTitle>
+      <DialogContent>방문을 종료하면 현재 테이블의 점유가 해제됩니다. 주문·결제 내역은 보존됩니다.</DialogContent>
+      <DialogActions><Button disabled={busy} onClick={() => setConfirmDepart(false)}>취소</Button><Button color="warning" variant="contained" disabled={busy} onClick={() => void departVisit()}>이용 종료</Button></DialogActions>
+    </Dialog>
     <MessageDialog open={Boolean(orderToCancel)} onClose={() => setOrderToCancel(null)} tone="delete"
       title="결제 전 주문을 취소할까요?" description="취소 기록은 남습니다.">
       <Button autoFocus variant="outlined" onClick={() => setOrderToCancel(null)}>닫기</Button>

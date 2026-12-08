@@ -8,6 +8,7 @@ type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
 type StoreDetail = Store & {
+  timezone: string;
   menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null }[];
   weekly_hours: { weekday: number; kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[];
   hours_exceptions: { service_date: string; is_closed: boolean | null; periods: { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[] }[];
@@ -15,8 +16,9 @@ type StoreDetail = Store & {
 const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
 const hoursText = (start: string, end: string, overnight: boolean) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
-type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean };
-type Plan = { tables: Table[] };
+type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean; x: number; y: number; width: number; height: number; rotation: number; shape_code: string };
+type Plan = { canvas_width: number; canvas_height: number; tables: Table[] };
+type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
 type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string };
@@ -40,8 +42,15 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [detail, setDetail] = React.useState<StoreDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [start, setStart] = React.useState('');
+  const [serviceDate, setServiceDate] = React.useState(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  });
+  const [slots, setSlots] = React.useState<ReservationSlots['slots']>([]);
+  const [slotsLoading, setSlotsLoading] = React.useState(false);
+  const [slotsError, setSlotsError] = React.useState('');
   const [party, setParty] = React.useState(2);
-  const [tables, setTables] = React.useState<Table[]>([]);
+  const [plan, setPlan] = React.useState<Plan | null>(null);
   const [tableId, setTableId] = React.useState('');
   const [history, setHistory] = React.useState<Reservation[]>([]);
   const [waitlistHistory, setWaitlistHistory] = React.useState<WaitlistEntry[]>([]);
@@ -53,6 +62,18 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const searchSequence = React.useRef(0);
   const [confirmed, setConfirmed] = React.useState<Reservation | null>(null);
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
+  const tables = plan?.tables ?? [];
+
+  React.useEffect(() => {
+    if (page !== 'reservation' || !store || !serviceDate || party < 1) return;
+    const controller = new AbortController();
+    setSlotsLoading(true); setSlotsError(''); setSlots([]); setStart(''); setPlan(null); setTableId('');
+    void call<ReservationSlots>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-slots?service_date=${encodeURIComponent(serviceDate)}&party_size=${party}`, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setSlots(result.slots); })
+      .catch(() => { if (!controller.signal.aborted) setSlotsError('예약 가능한 시간을 불러오지 못했어요. 다시 선택해 주세요.'); })
+      .finally(() => { if (!controller.signal.aborted) setSlotsLoading(false); });
+    return () => controller.abort();
+  }, [page, store?.id, serviceDate, party]);
 
   const runSearch = React.useCallback(async (term: string, pageNumber = 1) => {
     const normalized = term.trim();
@@ -177,7 +198,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     setError(''); setBusy(true);
     try {
       const plan = await call<Plan>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-floor-plan?scheduled_start=${encodeURIComponent(new Date(start).toISOString())}&party_size=${party}`);
-      setTables(plan.tables); setTableId(''); go('reservation-form');
+      setPlan(plan); setTableId(''); go('reservation-form');
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   };
@@ -249,6 +270,10 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">좌석 선택</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name} · 예약자는 로그인한 계정으로 기록됩니다.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+        <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>매장 테이블 배치{start ? ` · ${new Date(start).toLocaleString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</Typography>
+        {plan && <Box sx={{ position: 'relative', width: '100%', aspectRatio: `${plan.canvas_width} / ${plan.canvas_height}`, bgcolor: customerColors.secondaryBackground, border: `1px solid ${customerColors.border}`, borderRadius: 2, mb: 2, overflow: 'hidden' }}>
+          {tables.map(t => <Button key={t.table_id} aria-label={`${t.label} 테이블, 최대 ${t.max_capacity}명, ${t.is_available ? '예약 가능' : '예약 불가'}`} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ position: 'absolute', left: `${Number(t.x) / plan.canvas_width * 100}%`, top: `${Number(t.y) / plan.canvas_height * 100}%`, width: `${Number(t.width) / plan.canvas_width * 100}%`, height: `${Number(t.height) / plan.canvas_height * 100}%`, minWidth: 0, minHeight: 0, p: 0.25, fontSize: 12, fontWeight: 800, lineHeight: 1, borderRadius: ['circle', 'round'].includes(t.shape_code) ? '50%' : 1.5, transform: `rotate(${Number(t.rotation)}deg)`, bgcolor: tableId === t.table_id ? undefined : '#fff' }}>{t.label}</Button>)}
+        </Box>}
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>예약 가능한 좌석</Typography>
         <Stack spacing={1}>{tables.map(t => <Button key={t.table_id} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ minHeight: 48, justifyContent: 'space-between' }}>{t.label}<Typography component="span" variant="caption" sx={{ color: tableId === t.table_id ? 'inherit' : 'text.secondary' }}>최대 {t.max_capacity}인 {t.is_available ? '' : '· 예약 불가'}</Typography></Button>)}</Stack>
         {tables.length === 0 && <Alert severity="info" sx={{ borderRadius: 2 }}>선택할 좌석이 없습니다.</Alert>}
@@ -256,11 +281,19 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Button fullWidth variant="contained" sx={{ mt: 1.5, minHeight: 48 }} disabled={busy || !tableId} onClick={() => void submit()}>예약 확정</Button>
     </> : page === 'reservation' ? <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약 일정 선택</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name || '매장 선택 필요'} · 방문 날짜와 인원을 입력해 주세요.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name || '매장 선택 필요'} · 영업일과 인원을 선택해 주세요.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Stack spacing={1.5}>
-          <TextField fullWidth label="예약 일시" type="datetime-local" value={start} onChange={e => setStart(e.target.value)} InputLabelProps={{ shrink: true }} />
+          <TextField fullWidth label="방문 날짜" type="date" value={serviceDate} onChange={e => setServiceDate(e.target.value)} InputLabelProps={{ shrink: true }} />
           <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
+          <Typography variant="subtitle2" fontWeight={800}>예약 가능한 시간</Typography>
+          {slotsLoading && <Typography variant="body2" color="text.secondary">시간을 확인하고 있어요.</Typography>}
+          {!slotsLoading && slotsError && <Alert severity="error">{slotsError}</Alert>}
+          {!slotsLoading && !slotsError && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없습니다. 다른 영업일을 선택해 주세요.</Alert>}
+          {!slotsLoading && !slotsError && slots.length > 0 && slots.every(slot => slot.available_table_count === 0) && <Alert severity="info">이 날짜에는 예약 가능한 테이블이 없습니다. 날짜나 인원을 바꿔 주세요.</Alert>}
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
+            {slots.map(slot => <Button key={slot.scheduled_start} variant={start === slot.scheduled_start ? 'contained' : 'outlined'} disabled={slot.available_table_count === 0} onClick={() => setStart(slot.scheduled_start)} sx={{ minWidth: 0, minHeight: 48, flexDirection: 'column', fontWeight: 800 }}>{new Date(slot.scheduled_start).toLocaleTimeString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', hour: '2-digit', minute: '2-digit' })}<Typography component="span" variant="caption" sx={{ color: 'inherit' }}>테이블 {slot.available_table_count}개</Typography></Button>)}
+          </Box>
           <Button fullWidth variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()} sx={{ minHeight: 48 }}>{busy ? '좌석 확인 중…' : '가능한 좌석 확인'}</Button>
         </Stack>
       </Paper>
