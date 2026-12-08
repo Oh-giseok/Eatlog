@@ -30,6 +30,10 @@ class NoShowRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class CancelReservationRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class ReservationState(BaseModel):
     reservation_id: UUID
     store_id: UUID
@@ -461,6 +465,38 @@ def admit_reservation(
             (uuid4(), reservation_id, account["id"], row["status"], now),
         )
         return ReservationState(reservation_id=reservation_id, store_id=store_id, status="admitted", visit_id=visit_id)
+
+
+@router.post("/{reservation_id}/cancel", response_model=ReservationState)
+def cancel_store_reservation(
+    store_id: UUID, reservation_id: UUID, request: CancelReservationRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> ReservationState:
+    reason = request.reason.strip()
+    if not reason:
+        raise HTTPException(422, detail={"code": "CANCELLATION_REASON_REQUIRED"})
+    with transaction(store_id, account["id"]) as (conn, now):
+        row = lock_reservation(conn, store_id, reservation_id)
+        if row["status"] == "cancelled":
+            return response(conn, row)
+        if row["status"] not in {"confirmed", "grace_expired"} or existing_visit(conn, store_id, reservation_id):
+            raise conflict("RESERVATION_STATE_CONFLICT")
+        conn.execute(
+            """UPDATE seat_allocations SET status='released', is_blocking=false, released_at=%s
+               WHERE store_id=%s AND reservation_id=%s AND visit_id IS NULL AND is_blocking""",
+            (now, store_id, reservation_id),
+        )
+        conn.execute(
+            "UPDATE reservations SET status='cancelled', cancelled_at=%s WHERE id=%s AND store_id=%s",
+            (now, reservation_id, store_id),
+        )
+        conn.execute(
+            """INSERT INTO reservation_events
+               (id,reservation_id,actor_account_id,event_type,from_status,to_status,reason,occurred_at)
+               VALUES (%s,%s,%s,'reservation_cancelled_by_store',%s,'cancelled',%s,%s)""",
+            (uuid4(), reservation_id, account["id"], row["status"], reason, now),
+        )
+        return response(conn, {**row, "status": "cancelled"})
 
 
 @router.post("/{reservation_id}/no-show", response_model=ReservationState)

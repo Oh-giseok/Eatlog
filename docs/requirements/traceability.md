@@ -1,5 +1,11 @@
 # 유즈케이스 추적표
 
+**2026-12-08 C05·M04/CM 예약 내역·B02 예약 관리 취소:** 고객의 기존 `POST /customer/me/reservations/{reservation_id}/cancel`은 유지하되 고객 화면 버튼은 기석 담당으로 미구현 표시한다. CRM 예약 목록은 새 `POST /stores/{store_id}/reservations/{reservation_id}/cancel`에 사유를 보내고 `reservations.manage` 권한을 재검사한다. 확정·유예 만료 예약만 취소하며 `reservations` 상태·취소 시각, `seat_allocations` 차단 해제, `reservation_events` 사유·처리자를 한 트랜잭션으로 기록한다. 입장·노쇼는 취소 불가, 반복 요청은 중복 이벤트 없음. 현재 로컬 `mbc국밥`의 확정 예약은 사용자 지시 없이 취소하지 않았다. 새 엔터티·마이그레이션 없음. [V52](verification-scenarios.md).
+
+**2026-12-08 M02·M06·M17/B20·B35 배치도 수정→POS 반영:** CRM 1B에서 테이블과 좌표를 저장하면 배치도 초안 저장 직후 발행을 시도한다. 성공하면 POS의 `GET /stores/{store_id}/visits/tables`가 새 발행 배치를 읽고, POS 화면도 주기적으로 재조회한다. `seat_allocations`에 진행 중 방문이나 미래 예약이 있으면 발행을 차단하고 초안을 유지하며 화면에 처리 방법을 알린다. POS에서 기존 `POST /stores/{store_id}/visits/{visit_id}/depart`로 실제 종료된 방문을 완료 처리할 수 있다. `visits`·`visit_events`와 주문·결제 이력은 보존한다. 로컬 `mbc국밥`의 결제 완료 방문 1건은 합계 확인 후 정상 완료 처리해 점유를 해제했다. 미래 확정 예약 1건의 배정은 유지되어 새 배치도는 아직 발행되지 않았으며, 예약 처리 후 재발행이 필요하다. 새 엔터티·마이그레이션 없음. [V51](verification-scenarios.md).
+
+**2026-12-08 C05 고객 예약 시간·배치도 연결:** 1번 CM08~CM10의 매장→영업일·인원→가능 시간→좌석 배치→예약 흐름에 맞춰 `customer-booking-flow.tsx`가 `GET /customer/stores/{store_id}/reservation-slots`와 `reservation-floor-plan`을 순서대로 읽는다. 배치도는 기존 `floor_plan_versions`·`floor_plan_placements`·`seating_resources`의 좌표와 `seat_allocations` 가용 상태를 표시한다. 예약 확정은 기존 `POST /customer/me/reservations`를 사용하며 서버가 정책·좌석을 다시 검사한다. 새 엔터티·마이그레이션 없음. 로컬 공개 매장 `mbc국밥`의 API에서 실제 가능 시간과 배치도 3테이블 중 2개 가용을 확인했고 웹 빌드를 통과했다. 고객 브라우저 클릭과 예약 저장은 아직 미검증. [V40](verification-scenarios.md).
+
 **2026-12-08 C01 고객 배너 배치:** `apps/web/src/customer-pages.tsx`에서 기존 메인 배너 3장·Swiper·버튼 동작을 유지하고 지역 선택·현재 위치 버튼, 제목·설명 문구만 배너 위로 옮겼다. 검색창은 배너 아래에 둔다. API·DB 엔터티 변경 없음. [V50](verification-scenarios.md).
 
 **2026-12-08 C01 고객 메인 가상 카탈로그:** 사용자 지시로 홈의 고정 매장 분류를 지역에서 한식·중식·일식·양식·분식으로 바꾸고 각각 창작한 시드 15곳, 총 75곳을 표시한다. 카페 홈 탭은 제거하고, 기존 지역 선택은 C01 검색 화면으로 이동한다. 홈 가격대 탭도 같은 시드의 시연용 1인 가격대로 채운다. 프론트 읽기 전용 시드이며 `stores`·CRM·예약 엔터티와 연결하지 않고 새 마이그레이션은 없다. [카탈로그 계약](../architecture/customer-demo-catalog-2026-12-08.md)·[V49](verification-scenarios.md).

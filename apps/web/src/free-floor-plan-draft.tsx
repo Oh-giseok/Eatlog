@@ -170,13 +170,13 @@ export function FreeFloorPlanDraft({ tables, setTables, onAdd, editing, dirty, o
         </> : <Stack component="dl" spacing={1} sx={{ m: 0 }}>
           {([['테이블 이름', selected.name], ['최소 인원', `${selected.minimum}명`], ['최대 인원', `${selected.maximum}명`], ['사용 상태', tableStatus(selected)]]).map(([label, value]) => <Stack key={label} direction="row" justifyContent="space-between" gap={1}><Typography component="dt" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }} fontWeight={700}>{value}</Typography></Stack>)}
         </Stack>}
-        {planStatus === 'draft' && <Alert severity="info">저장된 배치도 초안입니다.</Alert>}
+        {planStatus === 'draft' && <Alert severity="info">저장된 배치도 초안입니다. POS에는 발행된 배치도만 표시됩니다. 이전 배치에 진행 중인 방문·예약이 있으면 발행을 기다려야 합니다.</Alert>}
       </Stack></CardContent></Card>
     </Box>
     {overlappingIds.size > 0 && <Alert severity="warning">테이블이 겹쳐 있습니다. 위치를 조정해 주세요.</Alert>}
     {editing && <Stack direction="row" justifyContent="flex-end" gap={1} flexWrap="wrap">
       <Button variant="outlined" disabled={busy} onClick={onCancel}>취소</Button>
-      <Button variant="outlined" disabled={busy || previewOnly || overlappingIds.size > 0} onClick={onSaveDraft}>초안 저장</Button>
+      <Button variant="outlined" disabled={busy || previewOnly || overlappingIds.size > 0} onClick={onSaveDraft}>저장하고 POS에 반영</Button>
       <Button variant="contained" disabled={busy || previewOnly || dirty || planStatus !== 'draft'} onClick={onPublish}>배치도 발행</Button>
     </Stack>}
     <Dialog open={Boolean(remove)} onClose={() => setRemove(null)} fullWidth maxWidth="xs" aria-labelledby="remove-draft-table">

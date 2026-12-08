@@ -5,7 +5,7 @@ import { ThemeProvider } from '@mui/material/styles';
 import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
 import type { StoreAccess } from './auth-client';
 import { FreeFloorPlanDraft, type DraftTable } from './free-floor-plan-draft';
-import { settingsRequest, uploadMenuImage } from './store-settings-client';
+import { settingsRequest, StoreSettingsRequestError, uploadMenuImage } from './store-settings-client';
 import type { FloorPlan, HoursException, StoreHours, StoreMenu, StorePolicy, StorePolicyState, StorePublicationReadiness, StoreSettings, StoreTable, WeeklyPeriod } from './store-settings-client';
 
 type Step = '1A' | '1B' | '1C' | '1D' | '1E' | '1F';
@@ -233,11 +233,11 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       .finally(() => setLoading(false));
   }, [reload, previewOnly]);
 
-  const perform = async (action: () => Promise<unknown>, success: string) => {
+  const perform = async (action: () => Promise<unknown>, success: string | ((result: unknown) => string)) => {
     setBusy(true); setError(''); setNotice('');
     try {
-      await action();
-      setFeedback({ title: '저장이 완료되었습니다.', message: success, onDismiss: refreshAfterSave });
+      const result = await action();
+      setFeedback({ title: '저장이 완료되었습니다.', message: typeof success === 'string' ? success : success(result), onDismiss: refreshAfterSave });
     }
     catch (cause) {
       setFeedback({ title: '저장에 실패했습니다.', message: cause instanceof Error ? cause.message : '요청을 처리하지 못했습니다.', retry: () => void perform(action, success) });
@@ -294,7 +294,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       const tableId = await saveTable({ ...table, tableId: savedIds.get(table.id) ?? table.tableId }, (id) => savedIds.set(table.id, id));
       savedIds.set(table.id, tableId);
     }
-    if (!placed.length) return;
+    if (!placed.length) return 'saved';
     let draft = pendingPlan.current;
     if (!draft) draft = pendingPlan.current = await settingsRequest<FloorPlan>(`${base}/settings/floor-plans/drafts`, {
       method: 'POST', body: JSON.stringify({ canvas_width: canvasWidth, canvas_height: canvasHeight }),
@@ -303,7 +303,19 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       body: JSON.stringify({ placements: placed.map((table) => ({ table_id: savedIds.get(table.id), x: table.x, y: table.y,
         width: table.width, height: table.height, rotation: 0, shape_code: 'rectangle' })) }),
     });
-    }, '테이블과 배치도 변경을 저장했습니다. 배치도는 발행 후 POS에 반영됩니다.');
+    try {
+      await settingsRequest(`${base}/settings/floor-plans/${draft.floor_plan_id}/publish`, { method: 'POST' });
+      pendingPlan.current = null;
+      return 'published';
+    } catch (cause) {
+      if (cause instanceof StoreSettingsRequestError && cause.code === 'FLOOR_PLAN_HAS_ACTIVE_ALLOCATION') return 'pending';
+      throw cause;
+    }
+    }, (result) => result === 'published'
+      ? '테이블과 배치도를 저장·발행했습니다. POS에 새 배치가 반영됩니다.'
+      : result === 'pending'
+        ? '변경사항은 초안으로 저장됐습니다. 진행 중인 방문이나 미래 예약의 기존 테이블 배정이 끝나야 발행할 수 있습니다. POS 방문 종료와 CRM 예약 처리를 확인한 뒤 배치도 발행을 눌러 주세요.'
+        : '테이블 설정을 저장했습니다. 배치할 테이블을 추가하면 POS 배치도를 발행할 수 있습니다.');
   };
 
   const publishPlan = () => {

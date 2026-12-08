@@ -1,7 +1,7 @@
 import React from 'react';
 import { CrmEmptyState } from './crm-page-ui';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Divider,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
   IconButton, MenuItem, Paper, Popover, Stack, TextField, Typography,
 } from '@mui/material';
 import type { StoreAccess } from './auth-client';
@@ -90,6 +90,7 @@ const makeKey = () => crypto.randomUUID();
 
 export function CrmPosPages({ active, store, focusVisitId = null }: { active: string; store: StoreAccess; focusVisitId?: string | null }) {
   const [showHelp, setShowHelp] = React.useState(false);
+  const [confirmDepart, setConfirmDepart] = React.useState(false);
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [selectedVisitId, setSelectedVisitId] = React.useState(focusVisitId || '');
   const [crmVisit, setCrmVisit] = React.useState<CrmVisit | null>(null);
@@ -250,6 +251,17 @@ export function CrmPosPages({ active, store, focusVisitId = null }: { active: st
     ]);
     if (pos.status === 'fulfilled') setPosVisit(pos.value);
     if (crm.status === 'fulfilled') setCrmVisit(crm.value);
+  };
+
+  const departVisit = async () => {
+    if (!selectedVisitId || posVisit?.visit?.status !== 'arrived') return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/depart`, { method: 'POST' });
+      await Promise.all([refreshPos(), loadPosTables(), loadVisits(true)]);
+      setNotice('방문을 종료하고 테이블 점유를 해제했습니다. 배치도 발행이 보류 중이면 매장 설정에서 다시 발행해 주세요.');
+    } catch (cause) { setError(errorText(cause, 'seating.manage')); }
+    finally { setBusy(false); setConfirmDepart(false); }
   };
 
   const recordPayment = async (order: PosOrder) => {
@@ -447,7 +459,7 @@ export function CrmPosPages({ active, store, focusVisitId = null }: { active: st
         <Card variant="outlined" sx={{ borderColor: '#d8e1e1' }}><CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}><Typography variant="h6" fontWeight={800}>방문 상태</Typography><Chip size="small" label={`${visits.length}건`} /></Stack>
           {selectedVisitId && <Paper variant="outlined" sx={{ px: 2, py: 1.25, borderRadius: 2, bgcolor: '#eef7f6', borderColor: '#cbe3df' }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ minWidth: 0 }}><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#087f78', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posTables.find((table) => table.table_id === posVisit?.visit?.table_id)?.label || '방문'} · {posVisit?.visit?.status ? visitStatusLabel(posVisit.visit.status) : '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · 방문번호 {selectedVisitId.slice(0, 8)}</Typography></Stack><Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} gap={1}><Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ minWidth: 0 }}><Chip size="small" label="선택된 방문" sx={{ bgcolor: '#087f78', color: '#fff', fontWeight: 700 }} /><Typography fontWeight={800}>{posTables.find((table) => table.table_id === posVisit?.visit?.table_id)?.label || '방문'} · {posVisit?.visit?.status ? visitStatusLabel(posVisit.visit.status) : '불러오는 중'}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{crmVisit?.customers?.map((customer) => customer.display_name).join(', ') || '익명 방문'} · 방문번호 {selectedVisitId.slice(0, 8)}</Typography></Stack><Stack direction="row" spacing={1}>{posVisit?.visit?.status === 'arrived' && <Button size="small" color="warning" disabled={busy} onClick={() => setConfirmDepart(true)}>이용 종료</Button>}<Button size="small" onClick={() => void refreshPos()}>방문 정보 새로고침</Button></Stack></Stack>
       </Paper>}
           {visits.length === 0 && !loading ? <Alert severity="info">아직 실제 방문이 없습니다. 예약 입장 또는 테이블 이용 시작 후 여기에 표시됩니다.</Alert> : visits.map((visit) => <Paper key={visit.id} variant="outlined" role="button" tabIndex={0} onClick={() => setSelectedVisitId(visit.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedVisitId(visit.id); }} sx={{ p: 1.25, mb: 1, cursor: 'pointer', borderWidth: selectedVisitId === visit.id ? 2 : 1, borderColor: selectedVisitId === visit.id ? '#087f78' : 'divider', bgcolor: selectedVisitId === visit.id ? '#f3faf9' : '#fff' }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={700}>{visit.entry_channel === 'reservation' ? '예약 방문' : visit.entry_channel === 'walk_in' ? '현장 방문' : visit.entry_channel === 'waitlist' ? '웨이팅 방문' : visit.entry_channel} · {visit.party_size}명</Typography><Chip size="small" color={visit.status === 'arrived' ? 'success' : 'default'} label={visitStatusLabel(visit.status)} /></Stack><Typography variant="caption" color="text.secondary">{toLocalTime(visit.arrived_at)}</Typography><Typography variant="caption" display="block" color="text.secondary">방문번호 {visit.id.slice(0, 8)}</Typography></Paper>)}
         </CardContent></Card>
@@ -467,6 +479,11 @@ export function CrmPosPages({ active, store, focusVisitId = null }: { active: st
         </CardContent></Card>
       </Stack>
     </>}
+    <Dialog open={confirmDepart} onClose={() => !busy && setConfirmDepart(false)}>
+      <DialogTitle>이 방문을 종료할까요?</DialogTitle>
+      <DialogContent>방문을 종료하면 현재 테이블의 점유가 해제됩니다. 주문·결제 내역은 보존됩니다.</DialogContent>
+      <DialogActions><Button disabled={busy} onClick={() => setConfirmDepart(false)}>취소</Button><Button color="warning" variant="contained" disabled={busy} onClick={() => void departVisit()}>이용 종료</Button></DialogActions>
+    </Dialog>
   </Stack>;
 }
 
