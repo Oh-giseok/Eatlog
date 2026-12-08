@@ -183,7 +183,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <CustomerBrand />
       <Button onClick={() => go('home')}>홈</Button>
     </Stack>
-    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
       <Typography variant="h6" fontWeight={800} gutterBottom>예약 · 웨이팅 내역</Typography>
       {bookingLoading && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">내역을 불러오고 있어요.</Typography></Stack>}

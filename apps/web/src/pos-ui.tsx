@@ -2,9 +2,6 @@ import type { ReactNode } from 'react';
 import { Box, Stack, Typography } from '@mui/material';
 
 const paths = {
-  people: 'M16 8a4 4 0 1 0-8 0 4 4 0 0 0 8 0ZM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M4 7a3 3 0 0 0 0 6m16-6a3 3 0 0 1 0 6M1 20v-2a4 4 0 0 1 3-4m19 6v-2a4 4 0 0 0-3-4',
-  refresh: 'M20 4v5h-5M4 20v-5h5M4 9a8 8 0 0 1 14-3l2 3M20 15a8 8 0 0 1-14 3l-2-3',
-  calendar: 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',
   register: 'M5 10V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5m-11-3h8M5 18v3h14v-3M2 12a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm4 2h12',
   close: 'm5 5 14 14M19 5 5 19',
   table: 'M6 9h12v2H6zM8 11v9m8-9v9M2 8l1 7h4m-4 0-1 5m4-5 1 5M22 8l-1 7h-4m4 0 1 5m-4-5-1 5',

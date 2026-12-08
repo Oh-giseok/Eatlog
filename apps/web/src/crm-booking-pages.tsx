@@ -90,7 +90,7 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
       <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
     </CrmPageHeading>
     <Alert severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</Alert>
-    {message && <Alert severity="warning" onClose={() => setMessage('')}>{message}</Alert>}
+    {message && <Alert severity="warning">{message}</Alert>}
     {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
 
       {!layout && <Card ref={phoneForm}><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>전화 예약 접수</Typography>
