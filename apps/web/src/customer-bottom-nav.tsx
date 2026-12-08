@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Button, Paper, Stack } from '@mui/material';
+import { customerColors } from './theme';
 
 type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my';
 type NavItem = { label: string; icon: IconName; page: string; activeFor: string[] };
@@ -24,11 +25,11 @@ function Glyph({ name }: { name: IconName }) {
 }
 
 export function CustomerBottomNav({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
-  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff', zIndex: 1200 }}>
+  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
     <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
       {items.map((item, index) => {
         const selected = item.activeFor.includes(page);
-        return <Button key={item.label} onClick={() => onNavigate(item.page)} aria-current={selected ? 'page' : undefined} sx={{ minWidth: 0, px: 0.75, color: selected ? 'primary.main' : index === 4 ? '#424242' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: selected ? 800 : 500 }}>
+        return <Button key={item.label} onClick={() => onNavigate(item.page)} aria-current={selected ? 'page' : undefined} sx={{ minWidth: 0, px: 0.75, color: selected ? 'primary.main' : index === 4 ? 'text.primary' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: selected ? 800 : 500 }}>
           <Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><Glyph name={item.icon} /></Box>{item.label}
         </Button>;
       })}

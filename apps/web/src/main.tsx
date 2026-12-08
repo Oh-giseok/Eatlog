@@ -165,7 +165,9 @@ function App() {
     <ThemeProvider theme={crmTheme}>
       <CssBaseline />
       <GlobalStyles styles={{
+        '@font-face': [{ fontFamily: 'SUIT Variable', src: 'url(/fonts/SUIT-Variable.woff2) format("woff2")', fontStyle: 'normal', fontWeight: '100 900', fontDisplay: 'swap' }],
         '.customer-screen.MuiBox-root': { boxShadow: '0 0 20px #0000000d' },
+        '.customer-screen .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-2px' },
         'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },
       }} />
       <Box sx={{ minHeight: '100dvh', width: '100%', bgcolor: '#fff' }}>

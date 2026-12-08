@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
 import { CustomerBottomNav } from './customer-bottom-nav';
 import { CustomerBrand } from './customer-brand';
 
@@ -11,10 +11,13 @@ type StoreDetail = Store & {
 };
 const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
 const hoursText = (start: string, end: string, overnight: boolean) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
+const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean };
 type Plan = { tables: Table[] };
 type Reservation = { id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
+type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string };
+export type CustomerDiscoveryLocation = { region: string } | { latitude: number; longitude: number };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -25,7 +28,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { page: string; go: (page: string) => void; initialSearchQuery?: string }) {
+export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
   const [stores, setStores] = React.useState<Store[]>([]);
   const [store, setStore] = React.useState<Store | null>(null);
@@ -36,26 +39,97 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
   const [tables, setTables] = React.useState<Table[]>([]);
   const [tableId, setTableId] = React.useState('');
   const [history, setHistory] = React.useState<Reservation[]>([]);
+  const [waitlistHistory, setWaitlistHistory] = React.useState<WaitlistEntry[]>([]);
+  const [bookingLoading, setBookingLoading] = React.useState(false);
+  const [bookingReload, setBookingReload] = React.useState(0);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [searchCompleted, setSearchCompleted] = React.useState(false);
+  const searchSequence = React.useRef(0);
   const [confirmed, setConfirmed] = React.useState<Reservation | null>(null);
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
 
+  const runSearch = React.useCallback(async (term: string) => {
+    const normalized = term.trim();
+    if (!normalized) {
+      setError('매장명이나 메뉴를 입력해 주세요.');
+      setStores([]);
+      setSearchCompleted(false);
+      return;
+    }
+    const sequence = ++searchSequence.current;
+    setQuery(normalized);
+    setError('');
+    setStores([]);
+    setSearchCompleted(true);
+    setBusy(true);
+    try {
+      const result = await call<Store[]>(`/customer/stores?q=${encodeURIComponent(normalized)}`);
+      if (sequence === searchSequence.current) setStores(result);
+    } catch {
+      if (sequence === searchSequence.current) setError('검색 결과를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      if (sequence === searchSequence.current) setBusy(false);
+    }
+  }, []);
+
+  const runDiscovery = React.useCallback(async (selectedLocation: CustomerDiscoveryLocation) => {
+    const sequence = ++searchSequence.current;
+    const params = new URLSearchParams('');
+    if ('region' in selectedLocation) params.set('region', selectedLocation.region);
+    else {
+      params.set('latitude', String(selectedLocation.latitude));
+      params.set('longitude', String(selectedLocation.longitude));
+    }
+    setError('');
+    setStores([]);
+    setSearchCompleted(true);
+    setBusy(true);
+    try {
+      const result = await call<Store[]>(`/customer/discovery/stores?${params.toString()}`);
+      if (sequence === searchSequence.current) setStores(result);
+    } catch {
+      if (sequence === searchSequence.current) setError('매장 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      if (sequence === searchSequence.current) setBusy(false);
+    }
+  }, []);
+
   React.useEffect(() => {
-    if (!initialSearchQuery.trim()) return;
-    let active = true;
-    setBusy(true); setError('');
-    void call<Store[]>(`/customer/stores?q=${encodeURIComponent(initialSearchQuery.trim())}`)
-      .then((result) => { if (active) setStores(result); })
-      .catch((cause) => { if (active) setError(String(cause)); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, [initialSearchQuery]);
+    if (page !== 'search') return;
+    if (initialSearchQuery.trim()) void runSearch(initialSearchQuery);
+    else if (location) void runDiscovery(location);
+    else { setStores([]); setSearchCompleted(false); setError(''); }
+    return () => { searchSequence.current += 1; };
+  }, [page, initialSearchQuery, location, runDiscovery, runSearch]);
 
   React.useEffect(() => {
     if (page !== 'booking-list') return;
-    void call<Reservation[]>('/customer/me/reservations').then(setHistory).catch(e => setError(String(e)));
-  }, [page]);
+    let active = true;
+    setError('');
+    setBookingLoading(true);
+    void Promise.all([
+      call<Reservation[]>('/customer/me/reservations'),
+      call<Omit<WaitlistEntry, 'store_name'>[]>('/customer/me/waitlist'),
+    ]).then(async ([reservations, entries]) => {
+      if (!active) return;
+      setHistory(reservations);
+      const uniqueStoreIds = [...new Set(entries.slice(0, 20).map((entry) => entry.store_id))];
+      const names = new Map<string, string>();
+      await Promise.all(uniqueStoreIds.map(async (storeId) => {
+        try {
+          const visibleStore = await call<StoreDetail>(`/customer/stores/${encodeURIComponent(storeId)}`);
+          names.set(storeId, visibleStore.name);
+        } catch {
+          names.set(storeId, '매장 정보 확인 불가');
+        }
+      }));
+      if (active) setWaitlistHistory(entries.slice(0, 20).map((entry) => ({ ...entry, store_name: names.get(entry.store_id) || '매장 웨이팅' })));
+    }).catch(() => {
+      if (active) setError('예약·웨이팅 내역을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+    }).finally(() => { if (active) setBookingLoading(false); });
+    return () => { active = false; };
+  }, [page, bookingReload]);
 
   React.useEffect(() => {
     if (page !== 'detail' || !store) return;
@@ -68,12 +142,11 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
     return () => { active = false; };
   }, [page, store?.id]);
 
-  const search = async () => {
-    if (!query.trim()) { setError('매장명이나 메뉴를 입력해 주세요.'); return; }
-    setError(''); setBusy(true);
-    try { setStores(await call<Store[]>(`/customer/stores?q=${encodeURIComponent(query.trim())}`)); }
-    catch (e) { setError(String(e)); }
-    finally { setBusy(false); }
+  const search = () => { void runSearch(query); };
+  const retrySearch = () => {
+    if (query.trim()) search();
+    else if (location) void runDiscovery(location);
+    else onChooseRegion();
   };
   const availability = async () => {
     if (!store || !start || party < 1) { setError('매장, 예약 일시와 인원을 확인해 주세요.'); return; }
@@ -105,17 +178,25 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
     finally { setBusy(false); }
   };
 
-  return <Box sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff', px: 2, pt: 2, pb: 9 }}>
+  return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff', px: 2, pt: 2, pb: 9 }}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
       <CustomerBrand />
       <Button onClick={() => go('home')}>홈</Button>
     </Stack>
-    {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
     {page === 'booking-list' ? <>
-      <Typography variant="h6" fontWeight={800} gutterBottom>내 예약</Typography>
-      {history.length === 0 && <Alert severity="info">예약 내역이 없습니다.</Alert>}
+      <Typography variant="h6" fontWeight={800} gutterBottom>예약 · 웨이팅 내역</Typography>
+      {bookingLoading && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">내역을 불러오고 있어요.</Typography></Stack>}
+      {!bookingLoading && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
+      {!bookingLoading && !error && history.length === 0 && waitlistHistory.length === 0 && <Alert severity="info">아직 예약이나 웨이팅 내역이 없습니다.</Alert>}
+      {!bookingLoading && history.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1, mb: 1 }}>예약</Typography>}
       {history.map(r => <Card key={r.id} variant="outlined" sx={{ mb: 1 }}><CardContent>
         <Typography fontWeight={700}>{r.store_name}</Typography><Typography variant="body2">{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography><Chip label={r.status} size="small" />
+      </CardContent></Card>)}
+      {!bookingLoading && waitlistHistory.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>웨이팅</Typography>}
+      {waitlistHistory.map((entry) => <Card key={entry.id} variant="outlined" sx={{ mb: 1 }}><CardContent>
+        <Typography fontWeight={700}>{entry.store_name}</Typography>
+        <Typography variant="body2" color="text.secondary">{waitlistLabel(entry)}{entry.position ? ` · ${entry.position}번째` : ''} · 현재 ${entry.waiting_team_count}팀</Typography>
       </CardContent></Card>)}
       {wait && <Alert severity="info" sx={{ mt: 2 }}>현재 웨이팅 {wait.status} · 대기 {wait.waiting_team_count}팀</Alert>}
     </> : page === 'waiting-done' ? <>
@@ -157,8 +238,16 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
       <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
       <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>
     </> : <>
-      <Typography variant="h6" fontWeight={800} gutterBottom>매장 찾기</Typography>
-      <Stack direction="row" spacing={1} sx={{ mb: 2 }}><TextField fullWidth size="small" label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void search(); }} /><Button variant="contained" disabled={busy} onClick={() => void search()}>검색</Button></Stack>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+        <Typography variant="h6" fontWeight={800}>매장 찾기</Typography>
+        <Button size="small" onClick={onChooseRegion}>{location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}</Button>
+      </Stack>
+      <Stack component="form" direction="row" spacing={1} sx={{ mb: 2 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth size="small" label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} /><Button type="submit" variant="contained" disabled={busy || !query.trim()}>{busy ? '검색 중…' : '검색'}</Button></Stack>
+      {busy && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">공개 매장을 검색하고 있어요.</Typography></Stack>}
+      {!busy && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retrySearch}>다시 시도</Button>}>{error}</Alert>}
+      {!busy && !error && searchCompleted && stores.length === 0 && <Alert severity="info">{query.trim() ? '검색 결과가 없어요. 매장명이나 메뉴를 바꿔 검색해 보세요.' : '이 지역에 공개된 매장이 아직 없습니다.'}</Alert>}
+      {!busy && !error && !searchCompleted && <Stack spacing={1} sx={{ py: 1.5 }}><Typography variant="body2" color="text.secondary">매장명이나 메뉴를 검색해 보세요.</Typography><Button variant="outlined" onClick={onChooseRegion} sx={{ alignSelf: 'flex-start' }}>지역을 선택해 매장 목록 보기</Button></Stack>}
+      {!busy && !error && searchCompleted && stores.length > 0 && !query.trim() && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>선택한 위치의 공개 매장 {stores.length}곳</Typography>}
       {stores.map(s => <Card key={s.id} variant="outlined" sx={{ mb: 1 }}><CardContent><Typography fontWeight={800}>{s.name}</Typography><Typography variant="body2" color="text.secondary">{s.address}</Typography><Button onClick={() => { setStore(s); go('detail'); }}>상세·예약</Button></CardContent></Card>)}
     </>}
     <CustomerBottomNav page={page} onNavigate={go} />
