@@ -31,6 +31,25 @@ def search_stores(keyword: str) -> list[StoreSearchResult]:
     return [StoreSearchResult.model_validate(row) for row in rows]
 
 
+def search_stores_terms(terms: list[str]) -> list[StoreSearchResult]:
+    """All requested terms must match a public store's name, address or active menu."""
+    with auth.connection() as conn:
+        rows = conn.execute(
+            """SELECT s.id,s.name,s.address FROM stores s
+               WHERE s.status='active' AND s.is_published
+                 AND NOT EXISTS (
+                   SELECT 1 FROM unnest(%s::text[]) AS term(value)
+                   WHERE strpos(lower(s.name),lower(term.value))=0
+                     AND strpos(lower(s.address),lower(term.value))=0
+                     AND NOT EXISTS (
+                       SELECT 1 FROM menu_items m
+                       WHERE m.store_id=s.id AND m.is_active
+                         AND strpos(lower(m.name),lower(term.value))>0))
+               ORDER BY s.name,s.id LIMIT 6""", (terms,),
+        ).fetchall()
+    return [StoreSearchResult.model_validate(row) for row in rows]
+
+
 def get_store_search() -> StoreSearch:
     return search_stores
 

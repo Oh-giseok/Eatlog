@@ -52,7 +52,7 @@ class ExecutionAudit:
 
     def tool(self, name, status, started_at):
         from .harness import APPROVED_DOMAIN_TOOLS
-        safe_name = name if name in APPROVED_DOMAIN_TOOLS or name == "ui_action" else "unknown"
+        safe_name = name if name in APPROVED_DOMAIN_TOOLS or name in {"ui_action", "prepare_write_preview"} else "unknown"
         error_code = "AI_TOOL_FAILED" if status == "failed" else None
         with auth.connection() as conn, conn.transaction():
             conn.execute(

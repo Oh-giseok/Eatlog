@@ -7,6 +7,7 @@ import { CrmWorkspace } from './work-pages';
 import { CrmStoreSettings } from './crm-store-settings';
 import { crmTheme, customerTheme } from './theme';
 import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, registerStore, StoreAccess } from './auth-client';
+import { clearAiSessionOnLogout } from './ai-chat-client';
 
 function App() {
   const [page, setPage] = React.useState<CustomerPage>('login');
@@ -17,9 +18,11 @@ function App() {
   const [crm, setCrm] = React.useState(false);
   const [settingsPreview, setSettingsPreview] = React.useState(false);
 
-  const writeCustomerRoute = React.useCallback((nextPage: CustomerPage, replace = false) => {
+  const writeCustomerRoute = React.useCallback((nextPage: CustomerPage, replace = false, catalogStoreId?: string) => {
     const params = new URLSearchParams(window.location.search);
     params.delete('mode'); params.delete('store_id'); params.delete('preview'); params.delete('status'); params.delete('login');
+    if (catalogStoreId) params.set('catalog_store_id', catalogStoreId);
+    else if (!['detail', 'reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done'].includes(nextPage)) params.delete('catalog_store_id');
     if (nextPage === 'home') params.delete('page'); else params.set('page', nextPage);
     const query = params.toString();
     const url = `${window.location.pathname}${query ? `?${query}` : ''}`;
@@ -158,7 +161,7 @@ function App() {
     openCrmForStore(store);
   };
   const logout = async () => {
-    try { await logoutLocal(); } finally { setUser(null); setSelectedStore(null); writeCustomerRoute('login'); }
+    try { await logoutLocal(); } finally { if (user) clearAiSessionOnLogout(user.account.id); setUser(null); setSelectedStore(null); writeCustomerRoute('login'); }
   };
 
   return (
@@ -172,11 +175,11 @@ function App() {
         {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : settingsPreview ? (
           <ThemeProvider theme={crmTheme}><CrmStoreSettings store={selectedStore} previewOnly={!selectedStore} /></ThemeProvider>
         ) : crm && selectedStore ? (
-          <ThemeProvider theme={crmTheme}><CrmWorkspace store={selectedStore} onExit={() => writeCustomerRoute('home')} /></ThemeProvider>
+          <ThemeProvider theme={crmTheme}><CrmWorkspace store={selectedStore} accountId={user?.account.id || ''} onExit={() => writeCustomerRoute('home')} onLogin={() => { setUser(null); writeCustomerRoute('login'); }} /></ThemeProvider>
         ) : (
           <ThemeProvider theme={customerTheme}>
             {authNotice && <Box sx={{ maxWidth: 480, mx: 'auto', px: 2, pt: 1 }} role="alert">{authNotice}</Box>}
-            <CustomerPages page={page} onPageChange={changePage} onAuthenticated={authenticated} user={user} stores={user?.available_stores || []} onEnterStore={enterStoreMode} onSelectStore={selectStore} onRegisterStore={createStoreAndEnter} onLogout={logout} />
+            <CustomerPages page={page} onPageChange={changePage} onAiStoreNavigate={(id, destination) => writeCustomerRoute(destination, false, id)} onAuthenticated={authenticated} user={user} stores={user?.available_stores || []} onEnterStore={enterStoreMode} onSelectStore={selectStore} onRegisterStore={createStoreAndEnter} onLogout={logout} />
           </ThemeProvider>
         )}
       </Box>

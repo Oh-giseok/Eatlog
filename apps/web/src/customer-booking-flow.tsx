@@ -42,6 +42,16 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '' }: { pag
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
 
   React.useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('catalog_store_id');
+    if (!id || !['detail', 'reservation', 'reservation-form'].includes(page)) return;
+    let active = true;
+    void call<StoreDetail>(`/customer/stores/${encodeURIComponent(id)}`)
+      .then(value => { if (active) { setStore({ id: value.id, name: value.name, address: value.address }); setDetail(value); } })
+      .catch(cause => { if (active) setError(`매장 정보를 불러오지 못했습니다. ${String(cause)}`); });
+    return () => { active = false; };
+  }, [page]);
+
+  React.useEffect(() => {
     if (!initialSearchQuery.trim()) return;
     let active = true;
     setBusy(true); setError('');

@@ -2,6 +2,7 @@
 
 from uuid import UUID
 from datetime import datetime, timedelta
+import re
 from zoneinfo import ZoneInfo
 
 from ...discovery import store_reads as discovery
@@ -14,7 +15,9 @@ EXCEPTION_DAYS = 30
 
 
 def search_public_stores(query: str) -> dict:
-    rows = discovery.search_stores(query)
+    terms = [part for part in re.split(r"\s+", query.strip())
+             if part not in {"맛집", "음식점", "식당", "추천", "찾아줘", "찾아주세요", "알려줘", "알려주세요"}]
+    rows = discovery.search_stores_terms(terms) if len(terms) > 1 or (terms and terms[0] != query.strip()) else discovery.search_stores(query)
     return {
         "status": "ok" if rows else "no_results",
         "source": "public_store_catalog",
@@ -39,7 +42,8 @@ def get_public_store_detail(store_id: UUID) -> dict:
         "store": {"id": str(row.id), "name": row.name,
                   "address": row.address, "introduction": row.introduction},
         "menu": [{"name": item.name, "description": item.description,
-                  "price": str(item.price), "currency": item.currency}
+                  "price": str(item.price), "currency": item.currency,
+                  "image_url": item.image_url}
                  for item in row.menu[:MAX_MENU_ITEMS]],
         "menu_more_results": len(row.menu) > MAX_MENU_ITEMS,
         "weekly_hours": [item.model_dump(mode="json") for item in row.weekly_hours[:MAX_WEEKLY_HOURS]],

@@ -120,3 +120,17 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 2026-12-03 고객 UI 시안: A01 로그인·가입 화면과 C01 고객 메인 화면을 apps/web/src/customer-pages.tsx에 구성한다. A01은 서버 인증 API가 일부 구현되어 있으나 프론트 화면·API 연동은 미완료이므로 기존 부분 구현 상태를 유지한다. C01은 예시 화면만 있으며 탐색 API와 실제 매장 데이터가 연결되지 않아 미구현으로 유지한다.
 
 2026-12-03 A01~A02 연동: `apps/web/src/auth-client.ts`·`main.tsx`에서 인증 세션·매장 소속을 확인하고, `customer-pages.tsx` 가입·로그인 요청 및 `work-pages.tsx` 모드 진입·로그아웃을 연결했다. `npm.cmd run build`, 로컬 Vite 프록시 경유 인증 API, `tests/integration_auth.py` 5건을 검증했다. Chrome headless에서 비로그인 CRM 직접 진입 차단, 고객 로그인·새로고침·로그아웃, 매장 로그인·CRM 진입, mock 코드 입력 시 기가입 안내를 확인했다. C05~C07·M04~M05 화면의 예약·웨이팅 데이터는 여전히 시안이며 완료 화면이 DB 저장을 뜻하지 않는다.
+
+## 2026-12-08 AI chatbot frontend (C13, M16)
+
+| Use case / screen | Flow | API modules | Entities | Verification |
+| --- | --- | --- | --- | --- |
+| C13 / customer home to dedicated chat | Authenticated customer -> server session -> READ answer -> restored messages | `domains/ai/sessions.py`, `agent.py`, `harness.py`, `tools.py`, `apps/web/src/ai-chat*` | `ai_sessions`, `ai_turns`, `ai_messages`, customer READ entities | V44; live browser pending |
+| M16 / CRM floating chat | Selected store -> server membership check -> scoped session -> READ answer | Same modules plus store access checks | Conversation entities, authorized merchant READ entities | V44; live browser pending |
+
+Structured merchant READ cards and nine WRITE preview cards are implemented; WRITE execution and approval persistence remain disabled. Customer-specific booking/waitlist structured cards still require separate verification. Tailwind setup: 미구현 (npm DNS unavailable); existing MUI rendering retained.
+
+[2026-12-08 AI 화면별 검수](../architecture/ai-frontend-screen-audit-2026-12-08.md): 고객·매장 각 35페이지의 화면 ID별 구현·보류·미검증 상태.
+# AI 챗봇 2026-12-08 UX 변경
+
+고객·매장 화면 ID, 실제 API·데이터 엔터티, 검증·미검증 결과는 [AI 챗봇 UX 검수](../architecture/ai-chat-ux-review-2026-12-08.md)에 연결한다. 고객 공개 매장 검색은 `search_public_stores`, 세션은 `ai_sessions`와 `ai_messages`, 진행 이벤트는 세션 스트림 API가 담당한다. 예약 직접 진행은 기존 고객 예약 화면으로 연결하고 AI WRITE 하네스는 비활성으로 유지한다.

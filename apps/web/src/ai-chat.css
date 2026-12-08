@@ -1,0 +1,858 @@
+/* Scoped to the new AI surface. Existing customer and CRM MUI styles are untouched. */
+.eatlog-ai-chat {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--ai-background);
+    color: var(--ai-navy);
+    font-family: 'Pretendard Variable', Pretendard, sans-serif;
+}
+
+.eatlog-ai-chat[data-ai-mode="customer"] {
+    --ai-navy: #102841;
+    --ai-background: #fff;
+    --ai-bubble: #F2F5F8;
+    --ai-line: #E5EBF2;
+    --ai-muted: #64748B;
+}
+
+.eatlog-ai-chat[data-ai-mode="merchant"] {
+    --ai-navy: #102841;
+    --ai-background: #fff;
+    --ai-bubble: #F2F5F8;
+    --ai-line: #E5EBF2;
+    --ai-muted: #64748B;
+}
+
+.eatlog-ai-chat button,
+.eatlog-ai-chat textarea,
+.eatlog-ai-chat select {
+    font: inherit;
+}
+
+.eatlog-ai-chat button {
+    cursor: pointer;
+}
+
+.eatlog-ai-chat button:disabled {
+    cursor: default;
+}
+
+.eatlog-ai-chat :focus-visible {
+    outline: 2px solid #527aab;
+    outline-offset: 2px;
+}
+
+.eatlog-ai-chat .eatlog-ai-composer textarea:focus,
+.eatlog-ai-chat .eatlog-ai-composer textarea:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+    border-color: #D8E0E9;
+    background: #fff;
+}
+
+.eatlog-ai-messages {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 22px 18px 18px;
+    scrollbar-width: thin;
+    scrollbar-color: #c4d0dc transparent;
+}
+
+.eatlog-ai-messages::-webkit-scrollbar,
+.eatlog-ai-panel::-webkit-scrollbar {
+    width: 5px;
+}
+
+.eatlog-ai-messages::-webkit-scrollbar-thumb,
+.eatlog-ai-panel::-webkit-scrollbar-thumb {
+    background: #c4d0dc;
+    border-radius: 8px;
+}
+
+.eatlog-ai-row {
+    display: flex;
+    gap: 9px;
+    align-items: flex-start;
+    margin-bottom: 15px;
+}
+
+.eatlog-ai-row-user {
+    justify-content: flex-end;
+}
+
+.eatlog-ai-avatar {
+    width: 32px;
+    height: 32px;
+    flex: none;
+    object-fit: contain;
+    border-radius: 0;
+}
+
+.eatlog-ai-response {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: min(88%, 560px);
+    min-width: 0;
+}
+
+.eatlog-ai-row-user .eatlog-ai-response {
+    align-items: flex-end;
+}
+
+.eatlog-ai-name {
+    color: #364456;
+    font-size: 11px;
+    line-height: 1.5;
+    margin: 0 0 3px;
+}
+
+.eatlog-ai-bubble {
+    padding: 12px 14px;
+    background: var(--ai-bubble);
+    border-radius: 16px;
+    color: #172c43;
+    font-size: 14px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.eatlog-ai-bubble ul,
+.eatlog-ai-bubble ol {
+    margin: 6px 0;
+    padding-left: 21px;
+}
+
+.eatlog-ai-bubble li {
+    padding: 1px 0;
+}
+
+.eatlog-ai-table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+    margin: 7px 0;
+}
+
+.eatlog-ai-table-scroll table {
+    border-collapse: collapse;
+    white-space: normal;
+    font-size: 12px;
+}
+
+.eatlog-ai-table-scroll th,
+.eatlog-ai-table-scroll td {
+    border: 1px solid #d7e0e8;
+    padding: 5px 7px;
+    text-align: left;
+}
+
+.eatlog-ai-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.eatlog-ai-progress>div {
+    display: flex;
+    gap: 7px;
+    align-items: flex-start;
+}
+
+.eatlog-ai-progress>div span {
+    flex: none;
+}
+
+.eatlog-ai-progress-done {
+    color: #64748b;
+    font-size: 12px;
+}
+
+.eatlog-ai-row-user .eatlog-ai-bubble {
+    background: var(--ai-navy);
+    color: #fff;
+    border-top-right-radius: 5px;
+}
+
+.eatlog-ai-subtext {
+    color: #53657a;
+    font-size: 13px;
+}
+
+.eatlog-ai-error {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    min-width: min(240px, 70vw);
+}
+
+.eatlog-ai-error-action {
+    width: 100%;
+    min-height: 39px;
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid #CAD3DE;
+    background: #fff;
+    color: var(--ai-navy);
+    border-radius: 10px;
+    font-weight: 700 !important;
+}
+
+.eatlog-ai-error-action:disabled {
+    opacity: .5;
+}
+
+.eatlog-ai-composer-area {
+    flex: none;
+    background: var(--ai-background);
+}
+
+.eatlog-ai-panel-hint {
+    display: block;
+    text-align: left;
+    border: 0;
+    background: #fff;
+    padding: 10px 17px 6px;
+    color: var(--ai-muted);
+    font-size: 12px !important;
+    width: 100%;
+}
+
+.eatlog-ai-panel-hint span {
+    font-size: 18px;
+    margin-left: 3px;
+    vertical-align: -1px;
+}
+
+.eatlog-ai-panel {
+    padding: 12px 14px 5px;
+    background: #F7F9FB;
+    max-height: min(44dvh, 320px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #c4d0dc transparent;
+}
+
+.eatlog-ai-panel-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 36px;
+    grid-template-rows: minmax(36px, auto) auto;
+    align-items: center;
+    column-gap: 8px;
+    padding: 0 3px 9px;
+}
+
+.eatlog-ai-panel-heading strong {
+    grid-column: 1;
+    grid-row: 1;
+    display: block;
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.eatlog-ai-panel-heading small,
+.eatlog-ai-example-row small {
+    display: block;
+    color: var(--ai-muted);
+    font-size: 11px;
+    line-height: 1.45;
+    margin-top: 2px;
+}
+
+.eatlog-ai-panel-heading button {
+    grid-column: 2;
+    grid-row: 1;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ai-muted);
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    align-self: center;
+}
+
+.eatlog-ai-panel-heading>small {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: 0;
+}
+
+.eatlog-ai-panel-list {
+    border-top: 1px solid var(--ai-line);
+}
+
+.eatlog-ai-example-row {
+    display: flex;
+    gap: 9px;
+    width: 100%;
+    align-items: center;
+    text-align: left;
+    color: var(--ai-navy);
+    padding: 8px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--ai-line);
+    background: transparent;
+}
+
+.eatlog-ai-example-row:last-child {
+    border-bottom: 0;
+}
+
+.eatlog-ai-example-row:hover {
+    background: #EEF3F8;
+}
+
+.eatlog-ai-example-row>span:nth-child(2) {
+    flex: 1;
+    min-width: 0;
+}
+
+.eatlog-ai-example-row strong {
+    font-size: 12px;
+}
+
+.eatlog-ai-example-row>span:last-child {
+    font-size: 15px;
+    color: var(--ai-muted);
+}
+
+.eatlog-ai-example-icon {
+    color: var(--ai-navy);
+    width: 30px;
+    height: 30px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: #EAF0F6;
+}
+
+.eatlog-ai-composer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-top: 1px solid var(--ai-line);
+    padding: 8px 12px;
+    min-height: 65px;
+    box-sizing: border-box;
+}
+
+.eatlog-ai-chat .eatlog-ai-plus {
+    appearance: none;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ai-navy);
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    margin: 0;
+    align-self: center;
+    box-sizing: border-box;
+}
+
+.eatlog-ai-chat .eatlog-ai-plus-open {
+    background: transparent;
+    color: var(--ai-navy);
+    transform: none;
+}
+
+.eatlog-ai-chat .eatlog-ai-plus:hover:not(:disabled),
+.eatlog-ai-panel-heading button:hover {
+    background: var(--ai-bubble);
+}
+
+.eatlog-ai-plus svg,
+.eatlog-ai-panel-heading button svg,
+.eatlog-ai-header-menu>button svg {
+    display: block;
+}
+
+.eatlog-ai-composer textarea {
+    resize: none;
+    min-width: 0;
+    flex: 1;
+    height: 48px;
+    min-height: 48px;
+    max-height: 120px;
+    overflow-y: hidden;
+    border: 1px solid #D8E0E9;
+    border-radius: 24px;
+    padding: 13px 15px;
+    background: #fff;
+    color: var(--ai-navy);
+    font-size: 13px;
+    line-height: 20px;
+    box-sizing: border-box;
+}
+
+.eatlog-ai-composer textarea::placeholder {
+    color: #8491A1;
+}
+
+.eatlog-ai-send {
+    border: 0;
+    border-radius: 12px;
+    background: var(--ai-navy);
+    color: #fff;
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    margin: 0;
+    align-self: center;
+    box-sizing: border-box;
+}
+
+.eatlog-ai-send:disabled {
+    background: #F2F5F8;
+    color: #95A3B2;
+}
+
+@media (max-height: 620px) {
+    .eatlog-ai-panel {
+        max-height: 35dvh;
+    }
+}
+
+.eatlog-ai-store-card {
+    width: min(100%, 340px);
+    border: 1px solid #d7e0e9;
+    border-radius: 13px;
+    overflow: hidden;
+    margin: 7px 0;
+    background: #fff;
+    color: #102841;
+}
+
+.eatlog-ai-read-card {
+    width: min(100%, 420px);
+    box-sizing: border-box;
+    border: 1px solid var(--ai-line);
+    border-radius: 12px;
+    background: #fff;
+    color: var(--ai-navy);
+    padding: 13px;
+    margin: 8px 0;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.eatlog-ai-read-card>strong {
+    display: block;
+    font-size: 14px;
+    margin-bottom: 7px;
+}
+
+.eatlog-ai-read-card>small {
+    display: block;
+    color: var(--ai-muted);
+    margin: 6px 0;
+}
+
+.eatlog-ai-read-card p {
+    margin: 9px 0 0;
+}
+
+.eatlog-ai-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+}
+
+.eatlog-ai-fact {
+    background: var(--ai-bubble);
+    padding: 10px;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.eatlog-ai-fact span,
+.eatlog-ai-read-entry span {
+    color: var(--ai-muted);
+    font-size: 11px;
+}
+
+.eatlog-ai-fact strong {
+    font-size: 17px;
+}
+
+.eatlog-ai-read-entry {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 12px;
+    background: var(--ai-bubble);
+    border-radius: 8px;
+    padding: 10px;
+    margin-top: 7px;
+}
+
+.eatlog-ai-read-entry>div {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.eatlog-ai-read-entry strong {
+    font-size: 12px;
+    font-weight: 650;
+}
+
+.eatlog-ai-chart-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 8px;
+    margin: 9px 0;
+}
+
+.eatlog-ai-chart-row>span {
+    grid-column: 1 / -1;
+}
+
+.eatlog-ai-chart-row>small {
+    color: var(--ai-muted);
+}
+
+.eatlog-ai-chart-track {
+    height: 12px;
+    background: var(--ai-bubble);
+    border-radius: 4px;
+    overflow: hidden;
+    align-self: center;
+}
+
+.eatlog-ai-chart-track div {
+    height: 100%;
+    background: var(--ai-navy);
+    border-radius: 4px;
+}
+
+.eatlog-ai-store-image {
+    width: 100%;
+    height: 128px;
+    object-fit: cover;
+    display: block;
+}
+
+.eatlog-ai-store-placeholder {
+    background: #eef2f6;
+    color: #66778a;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+}
+
+.eatlog-ai-store-details {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+}
+
+.eatlog-ai-store-details>span {
+    color: #64748b;
+    font-size: 12px;
+}
+
+.eatlog-ai-store-menu {
+    display: flex;
+    flex-direction: column;
+    font-size: 11px;
+    color: #52657a;
+    margin-top: 5px;
+}
+
+.eatlog-ai-store-actions {
+    display: flex;
+    gap: 7px;
+    padding: 0 12px;
+}
+
+.eatlog-ai-store-actions button {
+    flex: 1;
+    min-height: 35px;
+    border: 1px solid #102841;
+    background: white;
+    color: #102841;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+.eatlog-ai-store-actions button+button {
+    background: #102841;
+    color: #fff;
+}
+
+.eatlog-ai-store-ask {
+    border: 0;
+    background: transparent;
+    color: #102841;
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    margin: 8px 12px 10px;
+    padding: 2px 0;
+    font-size: 11px;
+}
+
+.eatlog-ai-reservation-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+    padding: 8px 14px;
+    background: #f2f5f8;
+    color: #102841;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.eatlog-ai-reservation-note button {
+    border: 0;
+    background: transparent;
+    color: #102841;
+    text-decoration: underline;
+    padding: 0 2px;
+    font-weight: 700;
+}
+
+.eatlog-ai-header-menu {
+    position: relative;
+    color: inherit;
+    width: 36px;
+    height: 36px;
+}
+
+.eatlog-ai-header-menu-customer {
+    color: #102841;
+}
+
+.eatlog-ai-header-menu-merchant {
+    color: #fff;
+}
+
+.eatlog-ai-header-menu>button {
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+}
+
+.eatlog-ai-header-menu>button:hover,
+.eatlog-ai-header-menu>button[aria-expanded="true"] {
+    background: #10284112;
+}
+
+.eatlog-ai-header-menu-merchant>button:hover,
+.eatlog-ai-header-menu-merchant>button[aria-expanded="true"] {
+    background: #ffffff1c;
+}
+
+.eatlog-ai-header-menu>button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
+.eatlog-ai-menu-popover {
+    position: absolute;
+    z-index: 50;
+    top: 40px;
+    right: 0;
+    width: 165px;
+    padding: 4px;
+    background: #fff;
+    color: #102841;
+    box-shadow: 0 4px 14px #1028411c;
+    border: 1px solid #e5ebf2;
+    border-radius: 8px;
+}
+
+.eatlog-ai-menu-popover button {
+    background: transparent;
+    border: 0;
+    padding: 12px;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.eatlog-ai-dialog-backdrop {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    background: #10284170;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+}
+
+.eatlog-ai-dialog {
+    width: min(100%, 370px);
+    background: #fff;
+    color: #102841;
+    padding: 22px;
+    border-radius: 13px;
+    box-shadow: 0 12px 30px #10284130;
+}
+
+.eatlog-ai-dialog h2 {
+    font-size: 18px;
+    margin: 0 0 10px;
+}
+
+.eatlog-ai-dialog p {
+    font-size: 13px;
+    line-height: 1.6;
+    margin: 0 0 20px;
+}
+
+.eatlog-ai-dialog>div {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.eatlog-ai-dialog button {
+    border: 1px solid #102841;
+    background: white;
+    color: #102841;
+    padding: 9px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.eatlog-ai-dialog button+button {
+    background: #102841;
+    color: white;
+}
+
+.eatlog-ai-merchant-dialog-backdrop {
+    z-index: 1500;
+    background: #10284166;
+}
+
+.eatlog-ai-merchant-dialog-backdrop .eatlog-ai-dialog {
+    box-sizing: border-box;
+    width: min(420px, calc(100vw - 40px));
+    border-radius: 12px;
+    padding: 24px;
+    box-shadow: 0 8px 24px #10284120;
+}
+
+.eatlog-ai-merchant-dialog-backdrop .eatlog-ai-dialog h2 {
+    margin-bottom: 12px;
+}
+
+.eatlog-ai-merchant-dialog-backdrop .eatlog-ai-dialog p {
+    margin-bottom: 24px;
+}
+
+.eatlog-ai-merchant-dialog-backdrop .eatlog-ai-dialog button {
+    min-height: 42px;
+    padding: 9px 15px;
+    border-color: #cbd5e1;
+}
+
+.eatlog-ai-merchant-dialog-backdrop .eatlog-ai-dialog button+button {
+    border-color: #102841;
+}
+
+.eatlog-ai-read-card>.eatlog-ai-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.eatlog-ai-facts-single {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.eatlog-ai-metric-label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.eatlog-ai-metric-label .eatlog-ai-example-icon {
+    width: 22px;
+    height: 22px;
+    background: transparent;
+}
+
+.eatlog-ai-metric-label .eatlog-ai-example-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
+.eatlog-ai-preview-details {
+    border-top: 1px solid var(--ai-line);
+    margin-top: 10px;
+}
+
+.eatlog-ai-preview-field {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--ai-line);
+}
+
+.eatlog-ai-preview-field>span {
+    color: var(--ai-muted);
+    flex: none;
+}
+
+.eatlog-ai-preview-field>div {
+    display: flex;
+    flex-direction: column;
+    text-align: right;
+    min-width: 0;
+}
+
+.eatlog-ai-preview-field small {
+    color: var(--ai-muted);
+}
+
+.eatlog-ai-preview-disabled {
+    width: 100%;
+    min-height: 40px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ai-bubble);
+    color: var(--ai-muted);
+    margin-top: 12px;
+}

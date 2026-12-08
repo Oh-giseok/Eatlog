@@ -92,7 +92,7 @@ function HomePage({ onPageChange, onNotice, onSearch, user, onEnterStore }: { on
           <InputBase value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && query.trim()) onSearch(query.trim()); }} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 1, flex: 1, minWidth: 0, py: 0.75, fontSize: 14 }} />
           {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')}>×</IconButton>}
         </Paper>
-        <Button fullWidth variant="outlined" startIcon={<Icon name="spark" />} onClick={() => onNotice('AI 추천은 로그인 후 연결될 예정입니다.')} sx={{ mt: 1, borderRadius: 2, py: 1.1, color: 'text.primary', borderColor: '#dfe3df', fontWeight: 700 }}>
+        <Button fullWidth variant="outlined" startIcon={<Icon name="spark" />} onClick={() => onPageChange(user ? 'ai' : 'login')} sx={{ mt: 1, borderRadius: 2, py: 1.1, color: 'text.primary', borderColor: '#dfe3df', fontWeight: 700 }}>
           EatLog AI에게 물어보기
         </Button>
 
@@ -310,7 +310,7 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
   );
 }
 
-export function CustomerPages({ page, onPageChange, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
+export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
   const [searchQuery, setSearchQuery] = React.useState('');
   const navigate = (next: CustomerPage) => { if (next === 'search') setSearchQuery(''); onPageChange(next); };
@@ -321,7 +321,7 @@ export function CustomerPages({ page, onPageChange, onAuthenticated, user, store
       {page === 'home' && <HomePage onPageChange={navigate} onNotice={setNotice} onSearch={(query) => { setSearchQuery(query); onPageChange('search'); }} user={user} onEnterStore={onEnterStore} />}
       {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
-      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} initialSearchQuery={searchQuery} onNavigate={(next) => navigate(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}
+      {!simplePages.includes(page) && <CustomerWorkPage page={workPage} initialSearchQuery={searchQuery} onNavigate={(next) => navigate(next as CustomerPage)} onAiStoreNavigate={onAiStoreNavigate} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />}
       <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice('')} message={notice} />
     </>
   );

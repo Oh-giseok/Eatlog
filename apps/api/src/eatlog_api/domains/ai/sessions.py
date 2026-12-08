@@ -2,15 +2,19 @@
 
 import hashlib
 import json
+from queue import Queue
+from threading import Thread
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
 from .agent import respond
 from . import audit
+from . import progress, write_preview
 from .harness import CUSTOMER_PAGES, MERCHANT_PAGES, ScreenContext
 
 
@@ -121,9 +125,21 @@ def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.curren
     with auth.connection() as conn, conn.transaction():
         session = load_session(conn, session_id, account["id"])
         messages = conn.execute(
-            """SELECT id,sequence,role,content,created_at FROM ai_messages
-               WHERE session_id=%s ORDER BY sequence""", (session_id,),
+            """SELECT m.id,m.sequence,m.role,m.content,m.created_at,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'confirmations' END AS confirmations
+               FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
+               WHERE m.session_id=%s ORDER BY m.sequence""", (session_id,),
         ).fetchall()
+        if session['mode'] == 'merchant' and any(row.get('confirmations') for row in messages):
+            from ..store_reservation_writes import authorize_manager
+            try:
+                authorize_manager(conn, account['id'], session['store_id'])
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                messages = [{**row, 'confirmations': []} for row in messages]
         return {"session": session_view(session), "messages": messages}
 
 
@@ -165,7 +181,11 @@ def send_message(session_id: UUID, data: NewMessage,
             if old["request_digest"] != digest:
                 raise HTTPException(409, detail={"code": "AI_REQUEST_KEY_CONFLICT"})
             if old["status"] == "completed":
-                return old["response_json"]
+                response = old["response_json"]
+                if session['mode'] == 'merchant' and response.get('confirmations'):
+                    from ..store_reservation_writes import authorize_manager
+                    authorize_manager(conn, account['id'], session['store_id'])
+                return response
             if old["status"] == "failed":
                 raise HTTPException(old["error_status"], detail={"code": old["error_code"]})
             raise HTTPException(409, detail={"code": "AI_TURN_IN_PROGRESS"})
@@ -189,13 +209,17 @@ def send_message(session_id: UUID, data: NewMessage,
             (turn_id, session_id, data.request_key, digest),
         )
     try:
-        result = audit.run(respond, data.message, [], session["mode"], account["id"],
-                           session["store_id"], data.screen_context, data.answer_mode,
-                           trusted_history=history)
+        with write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]):
+            result = audit.run(respond, data.message, [], session["mode"], account["id"],
+                               session["store_id"], data.screen_context, data.answer_mode,
+                               trusted_history=history)
         if not result.get("answer") or len(result["answer"]) > 10000:
             raise HTTPException(502, detail={"code": "AI_UNAVAILABLE"})
         with auth.connection() as conn, conn.transaction():
             load_session(conn, session_id, account["id"], lock=True)
+            if session['mode'] == 'merchant' and result.get('confirmations'):
+                from ..store_reservation_writes import authorize_manager
+                authorize_manager(conn, account['id'], session['store_id'])
             turn = conn.execute("SELECT status FROM ai_turns WHERE id=%s FOR UPDATE",
                                 (turn_id,)).fetchone()
             if not turn or turn["status"] != "pending":
@@ -234,3 +258,32 @@ def send_message(session_id: UUID, data: NewMessage,
                    WHERE id=%s AND status='pending'""", (turn_id,),
             )
         raise HTTPException(502, detail={"code": "AI_UNAVAILABLE"}) from exc
+
+
+@router.post("/{session_id}/messages/stream")
+def stream_message(session_id: UUID, data: NewMessage,
+                         account: Annotated[dict, Depends(auth.current_account)]):
+    events = Queue()
+
+    def execute():
+        token = progress.listen(lambda event: events.put(("progress", event)))
+        try:
+            result = send_message(session_id, data, account)
+            events.put(("result", result))
+        except HTTPException as exc:
+            code = exc.detail.get("code", "AI_UNAVAILABLE") if isinstance(exc.detail, dict) else "AI_UNAVAILABLE"
+            events.put(("error", {"status": exc.status_code, "code": code}))
+        except Exception:
+            events.put(("error", {"status": 502, "code": "AI_UNAVAILABLE"}))
+        finally:
+            progress.stop(token)
+
+    def stream():
+        Thread(target=execute, daemon=True).start()
+        while True:
+            kind, payload = events.get()
+            yield f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+            if kind in ("result", "error"):
+                break
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

@@ -65,3 +65,9 @@
 이번 작업에서 사용자가 대화로 공유한 고객 와이어프레임을 참고한다. 고객 메인은 480px 기준의 플랫·미니멀 모바일 레이아웃으로 구성하며 로고·로그인 아래 2단 네비게이션(홈, 검색, 예약·웨이팅, 이용기록, 이벤트·쿠폰)을 고정한다. 그 아래에는 위치 선택 후 Swiper 메인 배너를 배치하고, 하단 메뉴도 화면 아래에 고정한다. 로그인 화면에서는 이메일·비밀번호와 Google·Naver·Kakao 진입을 구분한다. 회원가입 화면에는 PASS·토스인증·공공인증서를 신규 계정의 본인확인 선택지로 둔다. 메인 슬라이드는 public/images의 교체용 SVG 시안 3개를 사용한다. 소셜 로그인과 본인확인은 서로 다른 흐름이며 실제 인증·본인확인 API 호출은 담당 백엔드 계약을 받은 뒤 연결한다.
 
 화면 시안의 정적 매장·수치·혜택은 예시이며 실제 데이터로 취급하지 않는다. A01 서버 인증 API는 일부 구현되어 있으나 이 화면과 연동되지 않았다. C01 탐색 API·실제 매장 데이터도 연결되지 않았으므로 A01·C01의 전체 기능 완료나 검증 완료로 표시하지 않는다.
+
+## 2026-12-08 AI screen reconciliation (C13, M16)
+
+Latest supplied customer/merchant status screens: dedicated customer chat with centered title/back button and hidden bottom navigation; CRM floating chat with navy header and close button while dashboard and POS remain. Pending is a textual status, failed requests require manual retry, and completed turns are restored from server messages. Result cards without structured API data and WRITE completion cards remain 미구현. Suggested UI actions and confirmations are not execution. Earlier working wireframes are not treated as final approval.
+
+2026-12-08 update: The earlier implementation-pending note is superseded for supported structured merchant READ cards and nine non-executable WRITE preview cards. Actual WRITE, approval persistence, and browser visual review remain pending.

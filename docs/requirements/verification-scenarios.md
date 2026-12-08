@@ -128,3 +128,7 @@ V21 방문·CRM 2~3단계 검증(2026-12-04): `0011`까지 적용한 테스트 D
 V21 주문·결제 4~5단계 검증(2026-12-04): `tests.test_seat_lifecycle_flow`에서 타 매장·비활성 메뉴 거부, 클라이언트 단가 입력 422, 서버 가격·메뉴 스냅샷, 가격 변경 후 동일 키 재시도 중복 없음과 새 키의 새 가격을 확인했다. 결제 세 건을 두 확인 고객·미귀속 한 건으로 나눠 주문 순액까지 채우고 CRM의 전체·귀속·미귀속 합계 및 고객 본인 금액을 검증했다. 결제 키의 귀속 고객 변경·초과 결제·방문 밖 고객 귀속을 거부했다. 환불·주문 수정·실제 화면은 아직 검증 범위 밖이다.
 
 방문·CRM의 가상 데이터와 본인·매장·익명·취소·노쇼 검증 사례는 [연동 검토안의 T01~T06](../architecture/visit-crm-access-contract.md#검증용-데이터와-기대-결과)을 참고합니다. 물리 DB 검증은 `tests/integration_schema.py`에서 전체 SQL 적용, 다른 매장의 정책·방문 연결 거부, 동일 자리 중복·차단 거부, 활성 대기 중복, 호출 배정의 예약 충돌·방문 연결, 원예약 계정·매장 일치, 익명 방문, 가상 POS 중복 키를 확인합니다. 매장 API의 실제 상태 전이·권한·동시 요청은 별도 통합 검증이 필요합니다.
+
+| V44 | C13, M16 | Customer entry/back; merchant popup open/close; authenticated session restore; sample prompt fills input; pending, manual retry and deduplication; store/account isolation and revoked membership; READ answer checked against DB; no WRITE. Frontend build passed; browser, isolated DB and live model verification pending environment access. |
+
+V44 update (2026-12-08): `eatlog_ai4_test` AI 187/187 and common backend 143/143 passed; the three store detail GET paths are unique. Browser and live OpenAI verification were not performed at the user's request. WRITE preview cards are read-only; approval and execution are disabled.

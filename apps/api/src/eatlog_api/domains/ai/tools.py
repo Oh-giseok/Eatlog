@@ -15,6 +15,7 @@ from .customer import visit_reads as customer_visits
 from .merchant import store_reads as merchant_store_reads
 from .merchant import reservation_reads as merchant_reservations, waitlist_reads as merchant_waitlist
 from .merchant import crm_reads as merchant_crm
+from .merchant import comparison_reads as merchant_comparison
 
 
 class StoreSearch(BaseModel):
@@ -51,6 +52,11 @@ class SearchArguments(BaseModel):
 class PeriodArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     period: Literal["today", "last_7", "last_30"] = "last_7"
+
+
+class ComparisonArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    period_days: Literal[7, 15, 30] = 7
 
 
 def my_complaints(account_id):
@@ -91,7 +97,7 @@ SPECS = {
     "my_complaints": {"schema": OwnStoreOperations, "description": "Read only status and timestamps of the signed-in customer's own complaints; no private complaint text.", "permissions": ("authenticated_customer_chat",), "handler": my_complaints},
     "search_public_stores": {
         "schema": StoreSearch,
-        "description": "Search real public EatLog stores by store or menu keyword. At most five stores are shown; no match means no matching public store.",
+        "description": "Search real public EatLog stores by store name, address region, or active menu name. For combined location and food requests, pass space-separated terms such as '수원 파스타 맛집'; all meaningful terms must match. At most five stores are shown; no match means no matching public store.",
         "permissions": ("authenticated_customer_chat",),
         "handler": store_reads.search_public_stores,
     },
@@ -111,6 +117,8 @@ SPECS = {
 }
 
 MERCHANT_SPECS = {
+    "store_today_operations": {"schema": OwnStoreOperations, "description": "Get accurate full-store counts for today's Korean calendar date: scheduled reservations, confirmed not-yet-admitted reservations, currently waiting and called teams, actual visit records and guests. Requires reservations.manage and visits.read. Does not include canceled/no-show reservations as admitted visits.", "permissions": ("reservations.manage", "visits.read"), "handler": merchant_comparison.store_today_operations},
+    "store_visit_comparison": {"schema": ComparisonArguments, "description": "Compare actual arrived visit counts and guest counts for the last 7, 15 or 30 complete Korea calendar days against the immediately preceding equal period. Requires reports.read. Zero counts are real; percentage is unavailable if the previous guest count is zero. No sales inference.", "permissions": ("reports.read",), "handler": merchant_comparison.store_visit_comparison},
     "store_sales_summary": {"schema": PeriodArguments, "description": "Read shared store visit and paid totals by currency for the selected period; team payments are not personal spend. Requires reports.read.", "permissions": ("reports.read",), "handler": store_sales_summary},
     "store_customer_overview": {"schema": OwnStoreOperations, "description": "Count CRM customers in the authorized selected store.", "permissions": ("crm.customers.read",), "handler": store_customer_overview},
     "store_complaint_summary": {"schema": OwnStoreOperations, "description": "Read only complaint status counts in the authorized selected store.", "permissions": ("complaints.read",), "handler": store_complaint_summary},
@@ -139,6 +147,8 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         args = MERCHANT_SPECS[name]["schema"].model_validate(arguments)
         if name == "store_sales_summary":
             return store_sales_summary(account_id, store_id, args.period)
+        if name == "store_visit_comparison":
+            return merchant_comparison.store_visit_comparison(account_id, store_id, args.period_days)
         if name in ("store_reservation", "store_waitlist_entry", "store_visit", "store_customer", "store_customer_attributed_payments"):
             return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.record_id)
         return MERCHANT_SPECS[name]["handler"](account_id, store_id)

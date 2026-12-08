@@ -1,7 +1,7 @@
 """Store-scoped read API; role policy must be supplied explicitly by the team.
 
-This router is deliberately not registered in main. It reads the shared tables;
-it does not create reservations, waitlist entries, visits, orders or payments.
+The reservation and waitlist detail routes are registered in main. The existing
+visit detail route remains with store_visit_writes. Reads do not create records.
 """
 
 from collections.abc import Callable, Mapping
@@ -41,6 +41,8 @@ def read_booking_record(store_id: UUID, record_id: UUID, account_id: UUID, kind:
 def create_store_operations_router(
     permission_check: PermissionCheck,
     connection_factory: Callable = connection,
+    *,
+    include_visit_detail: bool = True,
 ) -> APIRouter:
     """Build scoped reads, using a caller-supplied role and permission policy.
 
@@ -77,8 +79,9 @@ def create_store_operations_router(
     def get_waitlist_entry(store_id: UUID, entry_id: UUID, account: Annotated[dict, Depends(current_account)]):
         return read_record(store_id, entry_id, account, "waitlist")
 
-    @router.get("/visits/{visit_id}")
-    def get_visit(store_id: UUID, visit_id: UUID, account: Annotated[dict, Depends(current_account)]):
-        return read_record(store_id, visit_id, account, "visits")
+    if include_visit_detail:
+        @router.get("/visits/{visit_id}")
+        def get_visit(store_id: UUID, visit_id: UUID, account: Annotated[dict, Depends(current_account)]):
+            return read_record(store_id, visit_id, account, "visits")
 
     return router

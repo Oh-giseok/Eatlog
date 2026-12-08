@@ -1,6 +1,7 @@
 """Store queue list using the shared reservations.manage service."""
 
 from uuid import UUID
+from datetime import datetime, timezone
 from fastapi import HTTPException
 
 from ... import store_waitlist_calls as shared
@@ -11,7 +12,9 @@ MAX_RESULTS = 20
 
 def store_waitlist(account_id: UUID, store_id: UUID):
     rows = shared.list_store_waitlist(store_id, {"id": account_id})
+    as_of = datetime.now(timezone.utc)
     return {"status": "ok" if rows else "no_results", "source": "store_waitlist",
+            "as_of": as_of.isoformat(),
             "scope": "service_date_from_server_yesterday", "source_limit": 200,
             "source_may_be_truncated": len(rows) == 200,
             "entries": [
@@ -19,6 +22,7 @@ def store_waitlist(account_id: UUID, store_id: UUID):
                  "party_size": row["party_size"], "queue_number": row["queue_number"],
                  "service_date": row["service_date"].isoformat(),
                  "registered_at": row["registered_at"].isoformat(),
+                 "wait_minutes": max(0, int(((row["called_at"] if row["status"] == "called" and row["called_at"] else as_of) - row["registered_at"]).total_seconds() // 60)) if row["status"] in ("waiting", "called") else None,
                  "called_at": row["called_at"].isoformat() if row["called_at"] else None,
                  "table_label": row["table_label"]}
                 for row in rows[:MAX_RESULTS]],
