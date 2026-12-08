@@ -32,13 +32,15 @@ import { demoPriceRangeLabels, demoRestaurants, demoRestaurantsByCategory, type 
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
-type IconName = 'my' | 'search' | 'pin' | 'spark' | 'calendar' | 'bell' | 'user' | 'arrow' | 'home' | 'clock' | 'plate' | 'ticket' | 'gift' | 'menu' | 'history';
+type IconName = 'my' | 'search' | 'pin' | 'locate' | 'chevronDown' | 'spark' | 'calendar' | 'bell' | 'user' | 'arrow' | 'home' | 'clock' | 'plate' | 'ticket' | 'gift' | 'menu' | 'history';
 
 function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { name: IconName; size?: number; strokeWidth?: number }) {
   const icons: Record<IconName, React.ReactNode> = {
     my: <><path d="M4 20.5C4 18 5.5 14 12 14C18.5 14 20 18 20 20.5" /><path d="M16 7C16 9.20914 14.2091 11 12 11C9.79086 11 8 9.20914 8 7C8 4.79086 9.79086 3 12 3C14.2091 3 16 4.79086 16 7Z" /></>,
     search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
     pin: <><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z" /><circle cx="12" cy="10" r="2.2" /></>,
+    locate: <path fillRule="evenodd" clipRule="evenodd" d="M12.9001 2.1001V4.1508C16.544 4.56403 19.4362 7.45621 19.8494 11.1001H21.9001V12.9001H19.8494C19.4362 16.544 16.544 19.4362 12.9001 19.8494V21.9001H11.1001V19.8494C7.45621 19.4362 4.56403 16.544 4.1508 12.9001H2.1001V11.1001H4.1508C4.56403 7.45621 7.45621 4.56403 11.1001 4.1508V2.1001H12.9001ZM12.0001 5.9001C8.63116 5.9001 5.9001 8.63116 5.9001 12.0001C5.9001 15.369 8.63116 18.1001 12.0001 18.1001C15.369 18.1001 18.1001 15.369 18.1001 12.0001C18.1001 8.63116 15.369 5.9001 12.0001 5.9001ZM12.0001 9.9001C10.8403 9.9001 9.9001 10.8403 9.9001 12.0001C9.9001 13.1599 10.8403 14.1001 12.0001 14.1001C13.1599 14.1001 14.1001 13.1599 14.1001 12.0001C14.1001 10.8403 13.1599 9.9001 12.0001 9.9001ZM8.1001 12.0001C8.1001 9.84619 9.84619 8.1001 12.0001 8.1001C14.154 8.1001 15.9001 9.84619 15.9001 12.0001C15.9001 14.154 14.154 15.9001 12.0001 15.9001C9.84619 15.9001 8.1001 14.154 8.1001 12.0001Z" fill="currentColor" stroke="none" />,
+    chevronDown: <path d="m6 9 6 6 6-6" />,
     spark: <><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3Z" /><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" /></>,
     calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17" /></>,
     bell: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" /><path d="M10 21h4" /></>,
@@ -70,19 +72,37 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, location, 
   const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
   const [showAllPriceStores, setShowAllPriceStores] = React.useState(false);
   const priceRangeSwiper = React.useRef<SwiperInstance | null>(null);
-  const locationLabel = location && 'region' in location ? location.region : location ? '내 주변' : '전국';
+  const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const categoryStores = demoRestaurantsByCategory(foodCategory);
   const selectedPriceStores = demoRestaurants.filter((restaurant) => restaurant.priceBand === priceRangeIndex);
   React.useEffect(() => {
     priceRangeSwiper.current?.updateAutoHeight();
   }, [showAllPriceStores, priceRangeIndex]);
+  const homeSearch = <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ minWidth: 0, height: 38, px: 1, display: 'flex', alignItems: 'center', borderRadius: 99, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
+    <Box sx={{ color: customerColors.navy, display: 'flex', alignItems: 'center', flexShrink: 0 }}><Icon name="search" size={18} /></Box>
+    <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 0.75, flex: 1, minWidth: 0, fontSize: 12 }} />
+    {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')} sx={{ width: 22, height: 26, p: 0, flexShrink: 0, color: 'text.secondary', fontSize: 14 }}>×</IconButton>}
+    <IconButton type="submit" size="small" aria-label="검색 실행" disabled={!query.trim()} sx={{ width: 28, height: 28, ml: 0.25, flexShrink: 0, color: query.trim() ? customerColors.navy : customerColors.disabledText, '&.Mui-disabled': { color: customerColors.disabledText } }}>
+      <Icon name="arrow" size={16} />
+    </IconButton>
+  </Paper>;
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>
-      <CustomerMainHeader onNavigate={(next) => onPageChange(next as CustomerPage)} />
+      <CustomerMainHeader onNavigate={(next) => onPageChange(next as CustomerPage)} searchSlot={homeSearch} />
 
       <Box sx={{ pl: 2, pr: 0, pt: '68px', pb: 12 }}>
-        <Box component="section" aria-label="메인 배너" sx={{ position: 'relative' }}>
+        <Box component="section" aria-label="위치 선택" sx={{ pr: 2, mb: 1.5 }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between">
+            <Button size="small" startIcon={<Icon name="pin" size={16} />} endIcon={<Icon name="chevronDown" size={15} />} onClick={onChooseRegion} sx={{ minHeight: 36, borderRadius: 99, px: 1.35, color: customerColors.navy, bgcolor: '#fff', border: `1px solid ${customerColors.border}`, fontSize: 12, fontWeight: 700, lineHeight: 1, '&:hover': { bgcolor: customerColors.secondaryBackground }, '& .MuiButton-startIcon': { mr: 0.65 }, '& .MuiButton-endIcon': { ml: 0.15, mr: -0.25 } }}>
+              {locationLabel}
+            </Button>
+            <Button size="small" startIcon={<Icon name="locate" size={16} />} onClick={onLocate} sx={{ minHeight: 36, borderRadius: 99, px: 1.25, color: customerColors.navy, fontSize: 12, fontWeight: 700, lineHeight: 1, '&:hover': { bgcolor: customerColors.secondaryBackground }, '& .MuiButton-startIcon': { mr: 0.65 } }}>
+              현재 위치로
+            </Button>
+          </Stack>
+        </Box>
+        <Box component="section" aria-label="메인 배너">
         <Box sx={{ ml: -2, mr: 0, overflow: 'hidden' }}>
           <Swiper
             className="customer-hero-swiper"
@@ -99,59 +119,22 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, location, 
             aria-label="EatLog 추천 배너"
           >
             {customerHeroSlideSequence.map((src, index) => <SwiperSlide key={`hero-${index}`}>
-              <Box component="img" src={src} alt={`EatLog 메인 배너 ${(index % customerHeroBanners.length) + 1}`} sx={{ display: 'block', width: '100%', aspectRatio: '960 / 520', objectFit: 'cover', borderRadius: 2.5 }} />
+              {({ isActive }) => <Box sx={{ position: 'relative', width: '100%', aspectRatio: '960 / 520', overflow: 'hidden', borderRadius: 2.5 }}>
+                <Box component="img" src={src} alt={`EatLog 메인 배너 ${(index % customerHeroBanners.length) + 1}`} sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+                {isActive && <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', px: 2, py: 2, pointerEvents: 'none', background: 'linear-gradient(0deg, rgba(16,40,65,.68), transparent 70%)' }}>
+                  <Box sx={{ pr: 2, color: 'common.white', textShadow: '0 1px 3px rgba(0,0,0,.55)' }}>
+                    <Typography component="h1" id="customer-discovery-title" sx={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.055em', lineHeight: 1.25 }}>
+                      오늘은 무엇을 먹을까요?
+                    </Typography>
+                    <Typography variant="body2" sx={{ mt: 0.65, fontSize: 13 }}>
+                      내 주변 맛집과 취향에 맞는 메뉴를 찾아보세요.
+                    </Typography>
+                  </Box>
+                </Box>}
+              </Box>}
             </SwiperSlide>)}
           </Swiper>
         </Box>
-        <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', px: 2, py: 2, pointerEvents: 'none', background: 'linear-gradient(0deg, rgba(16,40,65,.68), transparent 70%)' }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pointerEvents: 'auto' }}>
-            <Button size="small" startIcon={<Icon name="pin" size={17} />} onClick={onChooseRegion} sx={{ borderRadius: 20, px: 1.25, color: 'text.primary', bgcolor: 'background.paper', border: `1px solid ${customerColors.border}` }}>
-              {locationLabel}
-            </Button>
-            <Button size="small" startIcon={<Icon name="pin" size={16} />} onClick={onLocate} sx={{ color: 'common.white', fontSize: 12, textShadow: '0 1px 2px rgba(0,0,0,.5)' }}>
-              현재 위치로
-            </Button>
-          </Stack>
-          <Box sx={{ pr: 2, color: 'common.white', textShadow: '0 1px 3px rgba(0,0,0,.55)' }}>
-            <Typography component="h1" id="customer-discovery-title" sx={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.055em', lineHeight: 1.25 }}>
-              오늘은 무엇을 먹을까요?
-            </Typography>
-            <Typography variant="body2" sx={{ mt: 0.65, fontSize: 13 }}>
-              내 주변 맛집과 취향에 맞는 메뉴를 찾아보세요.
-            </Typography>
-          </Box>
-        </Box>
-        </Box>
-
-        <Box component="section" aria-label="매장 검색" sx={{ pr: 2, mt: 2 }}>
-          <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ minHeight: 52, px: 1.5, display: 'flex', alignItems: 'center', borderRadius: 2.5, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
-            <Box sx={{ color: customerColors.navy, display: 'flex', alignItems: 'center' }}><Icon name="search" size={20} /></Box>
-            <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 1.15, flex: 1, minWidth: 0, py: 0.75, fontSize: 14 }} />
-            {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')} sx={{ color: 'text.secondary' }}>×</IconButton>}
-            <IconButton type="submit" size="small" aria-label="검색 실행" disabled={!query.trim()} sx={{ width: 34, height: 34, ml: 0.5, bgcolor: query.trim() ? customerColors.navy : 'transparent', color: query.trim() ? '#fff' : customerColors.disabledText, '&:hover': { bgcolor: customerColors.navyPressed }, '&.Mui-disabled': { color: customerColors.disabledText } }}>
-              <Icon name="arrow" size={18} />
-            </IconButton>
-          </Paper>
-
-          <Button fullWidth variant="outlined" onClick={() => onPageChange(user ? 'ai' : 'login')} sx={{ mt: 1, minHeight: 48, justifyContent: 'flex-start', px: 1.25, borderRadius: 2.5, color: 'text.primary', borderColor: customerColors.border, fontWeight: 700, textAlign: 'left' }}>
-            <Box sx={{ width: 30, height: 30, mr: 1, display: 'grid', placeItems: 'center', borderRadius: 1.5, bgcolor: customerColors.selected, color: customerColors.navy, flexShrink: 0 }}><Icon name="spark" size={17} /></Box>
-            <Box sx={{ flex: 1 }}>EatLog AI에게 물어보기</Box>
-          </Button>
-
-          <Paper variant="outlined" sx={{ mt: 1.75, p: 1.5, borderRadius: 2.5, boxShadow: 'none' }}>
-            <Stack direction="row" alignItems="center" spacing={1.25}>
-              <Box sx={{ width: 44, height: 44, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, color: customerColors.navy, borderRadius: 2, flexShrink: 0 }}>
-                <Icon name="calendar" size={21} />
-              </Box>
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="body2" fontWeight={800}>나의 예약 · 웨이팅 현황</Typography>
-                <Typography variant="caption" color="text.secondary">{user ? '내 예약과 웨이팅 신청 상태를 확인하세요.' : '로그인 후 예약·웨이팅 내역을 확인할 수 있어요.'}</Typography>
-              </Box>
-              <Button size="small" onClick={() => onPageChange(user ? 'booking-list' : 'login')} endIcon={<Icon name="arrow" size={15} />} sx={{ color: customerColors.navy, fontWeight: 700, minWidth: 0, px: 0.5, whiteSpace: 'nowrap' }}>
-                {user ? '내역 보기' : '로그인'}
-              </Button>
-            </Stack>
-          </Paper>
         </Box>
 
       <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
@@ -235,6 +218,10 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, location, 
         </Button>
       </Box>
       </Box>
+
+      <IconButton aria-label="EatLog AI에게 물어보기" title="EatLog AI에게 물어보기" onClick={() => onPageChange(user ? 'ai' : 'login')} sx={{ position: 'fixed', zIndex: 1199, right: 'max(16px, calc((100vw - 480px) / 2 + 16px))', bottom: 'calc(76px + env(safe-area-inset-bottom))', width: 56, height: 56, bgcolor: customerColors.navy, color: '#fff', border: '1px solid rgba(255,255,255,.9)', boxShadow: '0 4px 14px rgba(16,40,65,.2)', '&:hover': { bgcolor: customerColors.navyPressed } }}>
+        <Icon name="spark" size={24} />
+      </IconButton>
 
       <CustomerBottomNav page="home" onNavigate={(next) => onPageChange(next as CustomerPage)} />
     </Box>

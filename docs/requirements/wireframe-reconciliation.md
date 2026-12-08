@@ -23,7 +23,7 @@
 | --- | --- | --- | --- | --- |
 | 계정·매장 모드 | C01·C02·C24·C34, B38 | A01~A02, 공통 진입 | `accounts`, `auth_identities`, `auth_mock_people`, `account_person_keys`, `identity_verifications`, `store_staff`, `stores` | 1번의 진입 흐름에 공통 가입·로그인 시작 화면과 mock 확인/기존 계정 안내 상태를 추가. 실제 본인확인 API는 사용하지 않음. mock 코드 UI와 매장 접근 권한 세부는 프론트 연동에서 확인 |
 | 고객 탐색·매장 상세 | CM03·CM04·CM07·CM39·CM40, C03·C04 | C01~C04, 고객 탐색 | `stores`, `menu_items`, `operating_hours`, `behavior_events` | 적합. 외부 식당 정보와 자체 가상 매장의 필드·예약 가능 여부 분리 필요 |
-| 좌석 선택·예약·변경 | CM08~CM10·CM14·CM25·CM26·CM37·CM41·CM42, B02·B20·B26·B27·B33 | C05~C06, M02~M04, 고객 예약↔매장 처리 | `floor_plan_versions`, `seating_resources`, `seat_allocations`, `reservations`, `reservation_events` | 양쪽 화면 연결 가능. 접수/확정·좌석 선점/배정·변경/취소 규칙 미결정 |
+| 좌석 선택·예약·변경 | CM08~CM10·CM14·CM25·CM26·CM37·CM41·CM42, B02·B20·B26·B27·B33 | C05~C06, M02~M04, 고객 예약↔매장 처리 | `floor_plan_versions`, `seating_resources`, `seat_allocations`, `reservations`, `reservation_events` | 양쪽 화면 연결 가능. 예약 내역에서 API가 허용하는 `confirmed`·`grace_expired` 상태에만 취소 버튼을 보이고 확인 후 취소한다. 접수/확정·좌석 선점/배정 및 그 외 변경·취소 정책은 미결정 |
 | 웨이팅·호출·입장 | CM11·CM12·CM32·CM35, B03·B25·B34·B47, BP03·BP25·BP34·BP47 | C07, M04~M05, 대기→호출→입장 | `waitlist_entries`, `waitlist_events`, `visits`, `visit_events` | 양쪽 화면 연결 가능. 예상 시간 산정·호출 만료 규칙 미결정 |
 | 실제 방문·주문·고객 연결 | CM15·CM33, B04~B08·B24·B28·B35·B41 | C08, M06·M08~M09, 현장/예약 방문→기록 | `visits`, `visit_customers`, `store_customers`, `sales_orders`, `payments` | 흐름이 드러남. 익명 방문을 가짜 회원으로 만들지 않고, 예약/웨이팅 자체를 방문으로 집계하지 않도록 구현 필요 |
 | 혜택·멤버십·홍보 | CM16·CM17·CM27·CM29·CM30, B10~B13·B23·B29·B30·B32·B39·B40 | C09~C11, M07·M10 | `store_memberships`, `promotions`, `issued_coupons`, `campaigns`, `customer_consents` | 화면은 있음. 수신 동의, 발송·사용 처리, 회원 연결 조건은 미결정 |

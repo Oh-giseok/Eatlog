@@ -39,10 +39,11 @@ export function CustomerBottomNav({ page, onNavigate }: { page: string; onNaviga
   </Paper>;
 }
 
-export function CustomerMainHeader({ onNavigate }: { onNavigate: (page: string) => void }) {
+export function CustomerMainHeader({ onNavigate, searchSlot }: { onNavigate: (page: string) => void; searchSlot?: React.ReactNode }) {
   return <Paper component="header" square elevation={0} sx={{ position: 'fixed', zIndex: 1200, top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderBottom: `1px solid ${customerColors.border}`, bgcolor: 'background.paper' }}>
-    <Stack direction="row" alignItems="center" sx={{ px: 2, height: 56 }}>
-      <CustomerBrand />
+    <Stack direction="row" alignItems="center" sx={{ px: 2, height: 60 }}>
+      <CustomerBrand onClick={() => onNavigate('home')} />
+      {searchSlot && <Box sx={{ flex: 1, minWidth: 0, ml: 1.25, mr: 0.5 }}>{searchSlot}</Box>}
       <Stack direction="row" alignItems="center" spacing={0.25} sx={{ ml: 'auto' }}>
         <IconButton aria-label="이용 기록" onClick={() => onNavigate('history')} sx={{ color: 'text.secondary' }}><Glyph name="history" /></IconButton>
         <IconButton aria-label="알림함" onClick={() => onNavigate('notifications')} sx={{ color: 'text.secondary' }}><Glyph name="bell" /></IconButton>

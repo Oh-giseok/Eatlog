@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
@@ -47,6 +47,8 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [waitlistHistory, setWaitlistHistory] = React.useState<WaitlistEntry[]>([]);
   const [bookingLoading, setBookingLoading] = React.useState(false);
   const [bookingReload, setBookingReload] = React.useState(0);
+  const [reservationToCancel, setReservationToCancel] = React.useState<Reservation | null>(null);
+  const [cancellingReservationId, setCancellingReservationId] = React.useState<string | null>(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [searchCompleted, setSearchCompleted] = React.useState(false);
@@ -201,6 +203,21 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   };
+  const cancelReservation = async () => {
+    if (!reservationToCancel || cancellingReservationId) return;
+    const target = reservationToCancel;
+    setCancellingReservationId(target.id);
+    setError('');
+    try {
+      await call<Reservation>(`/customer/me/reservations/${encodeURIComponent(target.id)}/cancel`, { method: 'POST' });
+      setReservationToCancel(null);
+      setBookingReload((count) => count + 1);
+    } catch {
+      setError('예약을 취소하지 못했어요. 예약 상태를 확인한 뒤 다시 시도해 주세요.');
+    } finally {
+      setCancellingReservationId(null);
+    }
+  };
 
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
@@ -213,12 +230,20 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       {!bookingLoading && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
       {!bookingLoading && !error && history.length === 0 && waitlistHistory.length === 0 && <CustomerEmptyState icon="calendar" title="아직 예약·웨이팅 내역이 없어요" description="예약하거나 웨이팅을 신청하면 이곳에서 확인할 수 있어요." />}
       {!bookingLoading && history.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1, mb: 1 }}>예약</Typography>}
-      {history.map(r => <Card key={r.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}>
-          <Box><Typography fontWeight={800}>{r.store_name}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography></Box>
-          <Chip label={r.status} size="small" sx={{ bgcolor: customerColors.selected, color: customerColors.navy, fontWeight: 700 }} />
-        </Stack>
-      </CardContent></Card>)}
+      {history.map((r) => {
+        const canCancel = ['confirmed', 'grace_expired'].includes(r.status);
+        return <Card key={r.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+          <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}>
+            <Box><Typography fontWeight={800}>{r.store_name}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography></Box>
+            <Chip label={r.status} size="small" sx={{ bgcolor: customerColors.selected, color: customerColors.navy, fontWeight: 700 }} />
+          </Stack>
+          {canCancel && <Stack direction="row" justifyContent="flex-end" sx={{ mt: 1.25, pt: 1, borderTop: `1px solid ${customerColors.border}` }}>
+            <Button size="small" color="error" disabled={cancellingReservationId !== null} onClick={() => setReservationToCancel(r)} sx={{ fontWeight: 700 }}>
+              {cancellingReservationId === r.id ? '취소 중…' : '예약 취소하기'}
+            </Button>
+          </Stack>}
+        </CardContent></Card>;
+      })}
       {!bookingLoading && waitlistHistory.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>웨이팅</Typography>}
       {waitlistHistory.map((entry) => <Card key={entry.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
         <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}><Box><Typography fontWeight={800}>{entry.store_name}</Typography>
@@ -294,5 +319,16 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     </>}
     </Box>
     <CustomerBottomNav page={page} onNavigate={go} />
+    <Dialog open={Boolean(reservationToCancel)} onClose={() => { if (!cancellingReservationId) setReservationToCancel(null); }} fullWidth maxWidth="xs">
+      <DialogTitle>예약을 취소할까요?</DialogTitle>
+      <DialogContent>
+        {reservationToCancel && <Typography variant="body2" color="text.secondary">{reservationToCancel.store_name} · {new Date(reservationToCancel.scheduled_start).toLocaleString('ko-KR')} · {reservationToCancel.party_size}명</Typography>}
+        {error && <Alert severity="error" sx={{ mt: 1.5 }}>{error}</Alert>}
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={() => setReservationToCancel(null)} disabled={Boolean(cancellingReservationId)}>돌아가기</Button>
+        <Button color="error" variant="contained" onClick={() => void cancelReservation()} disabled={Boolean(cancellingReservationId)}>{cancellingReservationId ? '취소 중…' : '예약 취소하기'}</Button>
+      </DialogActions>
+    </Dialog>
   </Box>;
 }

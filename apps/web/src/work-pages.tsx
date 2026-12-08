@@ -82,7 +82,7 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
           { label: '불편 접수 · 처리 결과', page: 'support' },
           { label: '계정 · 알림 설정', page: 'account' },
           { label: '이벤트 · 쿠폰', page: 'coupons' },
-        ].map((item, index, list) => <Button key={item.label} fullWidth onClick={() => go(item.page)} sx={{ minHeight: 56, px: 2.25, justifyContent: 'space-between', borderRadius: 0, borderBottom: index < list.length - 1 ? `1px solid ${customerColors.border}` : 'none', color: 'text.primary', fontWeight: 650, '&:hover': { bgcolor: customerColors.secondaryBackground } }}>
+        ].map((item, index, list) => <Button key={item.label} fullWidth onClick={() => go(item.page)} sx={{ minHeight: 50, px: 2.25, justifyContent: 'space-between', borderRadius: 0, borderBottom: index < list.length - 1 ? `1px solid ${customerColors.border}` : 'none', color: 'text.primary', fontWeight: 650, '&:hover': { bgcolor: customerColors.secondaryBackground } }}>
           {item.label}<Typography component="span" color="text.secondary" sx={{ fontSize: 20 }}>›</Typography>
         </Button>)}
       </Paper>
