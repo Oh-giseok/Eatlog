@@ -22,6 +22,8 @@ import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
 import { CustomerEmptyState } from './customer-empty-state';
 import { AiChat } from './ai-chat';
+import { aiSessionKey } from './ai-chat-client';
+import { CrmAiHistory } from './crm-ai-history';
 import { AiNewConversationMenu } from './ai-chat-parts';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
@@ -166,19 +168,38 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const [reviewRefresh, setReviewRefresh] = React.useState(0);
   const [toast, setToast] = React.useState('');
   const [chatOpen, setChatOpen] = React.useState(false);
+  const [chatRequest, setChatRequest] = React.useState<{ id: string; storeId: string; accountId: string }>();
+  const currentChatRequest = chatRequest?.storeId === store.store_id && chatRequest.accountId === accountId ? chatRequest : undefined;
+  const loadChatHistory = (id: string) => {
+    setChatRequest({ id, storeId: store.store_id, accountId });
+    setChatOpen(true);
+  };
+  const forgetChatHistory = (id: string) => {
+    const key = aiSessionKey(accountId, 'merchant', store.store_id);
+    let wasStored = false;
+    try {
+      wasStored = sessionStorage.getItem(key) === id;
+      if (wasStored) sessionStorage.removeItem(key);
+    } catch { /* The deleted session is still removed from the server. */ }
+    if (wasStored || currentChatRequest?.id === id) {
+      setChatRequest(undefined);
+      setChatOpen(false);
+    }
+  };
   const isDashboard = active === '대시보드';
   const isSettings = active === '매장 설정';
   const isReservations = active === '예약·좌석';
   const isWaiting = active === '웨이팅';
   const isReport = active === '분석 리포트';
   const isAssistant = active === 'AI 어시스턴트';
-  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport && !isAssistant;
+  const isReviews = active === '리뷰';
+  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport && !isAssistant && !isReviews;
   React.useEffect(() => {
-    if (!hasSharedHeading && !isWaiting && !isAssistant) return;
+    if (!hasSharedHeading && !isWaiting && !isAssistant && !isReviews) return;
     const previous = document.title;
     document.title = `${active} | EatLog Biz`;
     return () => { document.title = previous; };
-  }, [active, hasSharedHeading, isWaiting, isAssistant]);
+  }, [active, hasSharedHeading, isWaiting, isAssistant, isReviews]);
   const [initialLayout, setInitialLayout] = React.useState(false);
   const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
   const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
@@ -226,7 +247,7 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
           <CrmPageHeading title={active} description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>
             <Stack direction="row" gap={1} flexWrap="wrap">
               <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={active === '이벤트·쿠폰'} onClick={() => {
-                if (active === '고객 CRM' || active === '불편 접수' || active === '리뷰') setReviewRefresh((value) => value + 1);
+                if (active === '고객 CRM' || active === '불편 접수') setReviewRefresh((value) => value + 1);
                 else setToast('최신 매장 정보를 불러왔습니다.');
               }}>새로고침</Button>
               <Button variant="contained" startIcon={<CrmGlyph name="download" />} onClick={exportNotice}>내보내기</Button>
@@ -247,14 +268,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
           <Box sx={{ p: crmPagePadding }}><CrmCampaigns /></Box>
         ) : active === '불편 접수' ? (
           <Box sx={{ p: crmPagePadding }}><CrmComplaints key={store.store_id} storeId={store.store_id} refresh={reviewRefresh} /></Box>
-        ) : active === '리뷰' ? (
-          <Box sx={{ p: crmPagePadding }}><CrmReviews key={store.store_id} storeId={store.store_id} refresh={reviewRefresh} /></Box>
+        ) : isReviews ? (
+          <CrmReviews key={store.store_id} storeId={store.store_id} />
         ) : isReport ? (
           <CrmReport storeId={store.store_id} />
         ) : active === '매장 설정' ? (
           <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
         ) : isAssistant ? (
-          <AiChat key={store.store_id} workspace mode="merchant" storeId={store.store_id} accountId={accountId} onLogin={onLogin} />
+          <CrmAiHistory key={accountId + ':' + store.store_id} storeId={store.store_id} accountId={accountId} onLoad={loadChatHistory} onDelete={forgetChatHistory} />
         ) : null}
         {toast && <Alert className="site-message-toast" sx={{ position: 'fixed', pointerEvents: 'none', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
@@ -271,8 +292,8 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         </Dialog>
       </ThemeProvider>
       {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={0} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 460, lg: 500 }, maxWidth: 'calc(100vw - 24px)', height: { xs: 'min(620px, calc(100dvh - 168px))', sm: 'min(660px, calc(100dvh - 168px))', lg: 'min(700px, calc(100dvh - 168px))' }, display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: '12px', boxShadow: '0 10px 28px #10284121' }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff' }}><Typography fontWeight={800}>EatLog 매장 AI</Typography><Stack direction="row" alignItems="center" spacing={.5}><AiNewConversationMenu mode="merchant" onConfirm={() => setNewChatRequest(value => value + 1)} /><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22, width: 36, height: 36, p: 0, '&:hover': { bgcolor: '#ffffff1c' } }}>×</IconButton></Stack></Stack>
-        <AiChat key={store.store_id} accountId={accountId} newChatRequest={newChatRequest} mode="merchant" storeId={store.store_id} onLogin={onLogin} />
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff' }}><Typography fontWeight={800}>EatLog 매장 AI</Typography><Stack direction="row" alignItems="center" spacing={.5}><AiNewConversationMenu mode="merchant" onConfirm={() => { setChatRequest(undefined); setNewChatRequest(value => value + 1); }} /><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22, width: 36, height: 36, p: 0, '&:hover': { bgcolor: '#ffffff1c' } }}>×</IconButton></Stack></Stack>
+        <AiChat key={store.store_id} accountId={accountId} newChatRequest={newChatRequest} sessionRequest={currentChatRequest} mode="merchant" storeId={store.store_id} onLogin={onLogin} />
       </Paper>}
       <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: settingsColors.navy, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
         <Stack alignItems="center" spacing={0}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M6 7V4h12v3M6 11h12M7 16h3M14 16h3" /></svg><Typography component="span" fontSize={10} lineHeight={1} fontWeight={900}>POS</Typography></Stack>
