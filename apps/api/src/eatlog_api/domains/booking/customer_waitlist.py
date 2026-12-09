@@ -22,7 +22,9 @@ class WaitlistTable(BaseModel):
 
 def can_join_waitlist(tables: Sequence[WaitlistTable], party_size: int) -> bool:
     """Evaluate a complete snapshot of registered tables against the C07 rule."""
-    return party_size > 0 and bool(tables) and not any(
+    return party_size > 0 and any(
+        table.min_capacity <= party_size <= table.capacity for table in tables
+    ) and not any(
         table.min_capacity <= party_size <= table.capacity
         and not (table.occupied or table.reserved or table.assigned_to_called_party)
         for table in tables

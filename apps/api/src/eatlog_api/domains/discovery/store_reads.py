@@ -105,8 +105,16 @@ def get_discover_stores() -> DiscoverStores:
 def load_store_detail(store_id: UUID) -> StoreDetail | None:
     with auth.connection() as conn:
         store = conn.execute(
-            """SELECT id, name, introduction, address, latitude, longitude, timezone
-               FROM stores WHERE id = %s AND status = 'active' AND is_published""", (store_id,),
+            """SELECT s.id,s.name,s.introduction,s.address,s.latitude,s.longitude,s.timezone,
+                      coalesce(p.reservation_enabled,false) AS reservation_enabled,
+                      coalesce(p.waitlist_enabled,false) AS waitlist_enabled
+               FROM stores s LEFT JOIN LATERAL (
+                   SELECT reservation_enabled,waitlist_enabled FROM operating_policies
+                   WHERE store_id=s.id AND effective_from<=statement_timestamp()
+                     AND (effective_to IS NULL OR statement_timestamp()<effective_to)
+                   ORDER BY effective_from DESC,id DESC LIMIT 1
+               ) p ON true
+               WHERE s.id = %s AND s.status = 'active' AND s.is_published""", (store_id,),
         ).fetchone()
         if store is None:
             return None

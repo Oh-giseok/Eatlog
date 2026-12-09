@@ -42,6 +42,8 @@ class StoreDetail(BaseModel):
     latitude: Decimal | None
     longitude: Decimal | None
     timezone: str
+    reservation_enabled: bool = False
+    waitlist_enabled: bool = False
     image_urls: list[str]
     menu: list[MenuItem]
     weekly_hours: list[WeeklyHours]

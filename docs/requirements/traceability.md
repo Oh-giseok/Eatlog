@@ -1,5 +1,9 @@
 # 유즈케이스 추적표
 
+**2026-12-09 C04/C07 웨이팅 버튼 API:** 1번 고객 매장 상세→웨이팅 신청 화면에 `GET /customer/stores/{id}`의 예약·웨이팅 정책 사용 여부와 `GET /customer/stores/{id}/waitlist-eligibility?party_size=`를 연결할 계약을 구현했다. `discovery`·`booking`이 `stores`·`operating_policies`·영업시간/예외·발행 배치도·테이블·차단/배정·활성 웨이팅을 읽고, 실제 신청은 기존 트랜잭션에서 다시 검사한다. 인원에 맞는 테이블 자체가 없으면 신청 불가다. [계약](../architecture/customer-waitlist-eligibility-2026-12-09.md)·[V60](verification-scenarios.md). 기석형님 화면의 새 조회 API 연결과 실제 브라우저 버튼 검증은 **미구현**이다.
+
+**2026-12-09 C01/C04 가상 매장 노출 사양:** [시드 공개 사양](../architecture/seed-store-publication-spec-2026-12-09.md)에 고객 메인·검색·상세, `discovery`·`store_publication_readiness`, `stores`·분류·메뉴·영업시간·운영 정책·테이블·배치도, [V58](verification-scenarios.md)을 연결했다. 현행 수원 10곳은 검색·상세용 시드이며 예약·웨이팅과 점주 CRM은 꺼져 있다. 시드 확장 구현과 브라우저 시연은 **미구현**이다.
+
 **2026-12-09 혜택 DB·API:** C09·C10·M07·M10의 매장별 회원 가입·조회·정정, POS 결제별 1% 적립·포인트 사용·가입 쿠폰, 부분·전액 환불 역처리를 `0024`와 API에 구현했다. 전화번호는 매장별 고유, 이름은 중복 허용이며 앱 계정 자동 연결·익명 가짜 회원은 없다. `store_customers`·`store_memberships`·`issued_coupons`·`payment_benefits`·`points_ledger`와 매장 CRM/POS·고객 혜택 화면의 연결은 [V56](verification-scenarios.md)와 [계약](../architecture/store-membership-demo-contract-2026-12-09.md)을 따른다. 프론트 화면·기존 중복 회원 병합·비활성 전환은 **미구현**이다.
 
 **2026-12-09 프론트 연결:** M06/M13/M14/M10·C06~C07. `apps/web/src/crm-pos-pages.tsx`에서 POS 결제별 환불 가능액·환불액을 표시하고 환불 사유·금액·멱등 `source_key`를 전송한 뒤 방문 상세를 재조회한다. `crm-report.tsx`·`crm-analysis-report.tsx`·`crm-dashboard.tsx`는 결제액·환불액·순매출을 구분하고, 분석 화면은 7/30일 예약·유예 만료·확정 노쇼·취소 건수를 노출한다(노쇼율 미표시, 기존 확정 버튼 유지). `work-pages.tsx` 알림함은 앱 내 알림 조회·읽음 API에 연결하며 브라우저 푸시는 범위에서 제외한다. 백엔드 계약은 현재 체크아웃에 포함되었고 화면 코드는 병합되었으나, API·브라우저 연동 검증은 별도 확인이 필요하다. [V55](verification-scenarios.md).
@@ -147,7 +151,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 
 원본에는 33개 기획 유즈케이스와 3개 검토 후보가 있습니다. 현재 CX03은 폐기, CX02는 채택·백엔드 구현, CX01은 검토 대기입니다. `미구현`에는 화면 틀·폴더 생성이 포함되지 않습니다. 기능 착수 시 화면 경로, API 경로, 물리 테이블, 테스트 링크를 행 단위로 추가합니다.
 
-2026-12-09 M06/M17 추가 주문 보정: 매장 B35에서 첫 주문 후 결제 전 추가 메뉴를 같은 `sales_orders.id`에 누적하는 `store_visit_writes` API를 구현했다. `sales_order_items`와 `sales_order_events`에 메뉴·가격 스냅샷 및 전후 변경 이력을 남기고 같은 요청 키의 중복 누적을 막는다. 기존 `payments`는 해당 주문 합계 한 번 결제를 지원한다. POS의 새 API 연결·누적 합계 표시는 **미구현**이며 [V57](verification-scenarios.md)은 API/DB만 검증했다.
+2026-12-09 M06/M17 추가 주문 보정: 매장 B35에서 첫 주문 후 결제 전 추가 메뉴를 같은 `sales_orders.id`에 누적하는 `store_visit_writes` API를 구현했다. `sales_order_items`와 `sales_order_events`에 메뉴·가격 스냅샷 및 전후 변경 이력을 남기고 같은 요청 키의 중복 누적을 막는다. POS `CrmPosPages`는 결제 전 기존 주문이 하나면 추가 메뉴 API를 호출하고, 여러 개면 대상 주문을 선택하게 한다. 서버 응답의 누적 합계와 갱신된 방문 주문을 표시하며 기존 `payments` 입력을 같은 주문에 사용한다. 이미 별도 생성된 주문은 자동 병합하지 않는다. [V57](verification-scenarios.md)은 API/DB를 검증했고 브라우저 수동 시연은 별도 확인이 필요하다.
 
 
 2026-12-03 고객 UI 시안: A01 로그인·가입 화면과 C01 고객 메인 화면을 apps/web/src/customer-pages.tsx에 구성한다. A01은 서버 인증 API가 일부 구현되어 있으나 프론트 화면·API 연동은 미완료이므로 기존 부분 구현 상태를 유지한다. C01은 예시 화면만 있으며 탐색 API와 실제 매장 데이터가 연결되지 않아 미구현으로 유지한다.
