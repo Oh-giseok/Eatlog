@@ -12,6 +12,7 @@ from psycopg import errors
 from psycopg.types.json import Jsonb
 
 from eatlog_api import auth
+from eatlog_api.domains import membership_benefits
 from eatlog_api.domains.booking import booking_schedule, booking_storage
 from eatlog_api.domains.store_reservation_writes import conflict
 
@@ -62,6 +63,8 @@ class PaymentRequest(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     method_code: str = Field(min_length=1, max_length=120)
     visit_customer_id: UUID | None = None
+    points_to_use: int = Field(default=0, ge=0)
+    coupon_id: UUID | None = None
 
 
 def authorize(conn, account_id: UUID, store_id: UUID, permission: str):
@@ -493,6 +496,53 @@ def update_order(
         return {key: after[key] for key in ("order_id", "visit_id", "status", "net_amount", "currency")}
 
 
+@router.post("/{visit_id}/orders/{order_id}/items", status_code=201)
+def append_order_items(
+    store_id: UUID, visit_id: UUID, order_id: UUID, request: OrderChangeRequest,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    """Add another round to an unpaid POS order without creating another bill."""
+    with operation(store_id, account["id"], "pos.manage") as (conn, now):
+        visit = visit_for_store(conn, store_id, visit_id)
+        order = conn.execute(
+            "SELECT * FROM sales_orders WHERE id=%s AND store_id=%s AND visit_id=%s FOR UPDATE",
+            (order_id, store_id, visit_id),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(404, detail={"code": "ORDER_NOT_FOUND"})
+        fingerprint = {**change_fingerprint("order_edited", request.items), "operation": "append"}
+        replay = existing_change(conn, store_id, order_id, request.source_key,
+                                 "order_edited", fingerprint)
+        if replay is not None:
+            return replay
+        if conn.execute(
+            "SELECT 1 FROM sales_orders WHERE store_id=%s AND source_key=%s LIMIT 1",
+            (store_id, request.source_key),
+        ).fetchone():
+            raise conflict("ORDER_CHANGE_SOURCE_KEY_CONFLICT")
+        if visit["status"] != "arrived" or order["origin"] != "virtual_pos" or order["status"] != "placed":
+            raise conflict("ORDER_CHANGE_NOT_ALLOWED")
+        if conn.execute("SELECT 1 FROM payments WHERE store_id=%s AND order_id=%s LIMIT 1",
+                        (store_id, order_id)).fetchone():
+            raise conflict("ORDER_HAS_PAYMENT")
+        menu_items, currency, added = priced_menu_items(conn, store_id, request.items)
+        if currency != order["currency"]:
+            raise conflict("ORDER_CURRENCY_MISMATCH")
+        if order["gross_amount"] + added > Decimal("9999999999.99"):
+            raise conflict("ORDER_TOTAL_INVALID")
+        before = order_snapshot(conn, order_id, store_id)
+        insert_order_items(conn, store_id, visit_id, order_id, menu_items)
+        conn.execute(
+            """UPDATE sales_orders SET gross_amount=gross_amount+%s,net_amount=net_amount+%s
+               WHERE id=%s AND store_id=%s""",
+            (added, added, order_id, store_id),
+        )
+        after = order_snapshot(conn, order_id, store_id)
+        save_order_change(conn, store_id, order_id, account["id"], "order_edited",
+                          request.source_key, fingerprint, before, after, now)
+        return {key: after[key] for key in ("order_id", "visit_id", "status", "net_amount", "currency")}
+
+
 @router.post("/{visit_id}/orders/{order_id}/cancel")
 def cancel_order(
     store_id: UUID, visit_id: UUID, order_id: UUID, request: OrderCancelRequest,
@@ -549,9 +599,15 @@ def record_payment(
                 (existing["id"],),
             ).fetchone()
             attributed_id = attribution["visit_customer_id"] if attribution else None
+            applied = conn.execute(
+                "SELECT points_spent,coupon_id FROM payment_benefits WHERE payment_id=%s AND store_id=%s",
+                (existing["id"], store_id),
+            ).fetchone()
             if (existing["order_id"] != order_id or existing["amount"] != request.amount
                     or existing["method_code"] != request.method_code
-                    or attributed_id != request.visit_customer_id):
+                    or attributed_id != request.visit_customer_id
+                    or (applied["points_spent"] if applied else 0) != request.points_to_use
+                    or (applied["coupon_id"] if applied else None) != request.coupon_id):
                 raise conflict("PAYMENT_SOURCE_KEY_CONFLICT")
             return {"payment_id": existing["id"], "order_id": order_id,
                     "visit_id": visit_id, "visit_customer_id": attributed_id,
@@ -566,12 +622,31 @@ def record_payment(
             ).fetchone()
             if participant is None:
                 raise conflict("PAYMENT_CUSTOMER_NOT_ON_VISIT")
+        member = membership_benefits.member_for_participant(conn, store_id, request.visit_customer_id)
         paid = conn.execute(
             "SELECT coalesce(sum(amount),0) AS amount FROM payments WHERE store_id=%s AND order_id=%s AND status='paid'",
             (store_id, order_id),
         ).fetchone()["amount"]
-        if paid + request.amount > order["net_amount"]:
+        if (request.points_to_use or request.coupon_id) and conn.execute(
+            """SELECT 1 FROM payment_benefits b JOIN payments p ON p.id=b.payment_id
+               WHERE p.store_id=%s AND p.order_id=%s
+                 AND (b.coupon_discount>0 OR b.points_spent>0) LIMIT 1""",
+            (store_id, order_id),
+        ).fetchone():
+            raise conflict("ORDER_BENEFIT_ALREADY_APPLIED")
+        discount = membership_benefits.planned_discount(
+            conn, store_id=store_id, order=order, member=member, cash_amount=request.amount,
+            coupon_id=request.coupon_id, points_spent=request.points_to_use, now=now,
+        )
+        due = order["net_amount"] - Decimal(discount)
+        if paid + request.amount > due:
             raise conflict("PAYMENT_EXCEEDS_ORDER")
+        if discount:
+            conn.execute(
+                """UPDATE sales_orders SET discount_amount=discount_amount+%s,net_amount=net_amount-%s
+                   WHERE id=%s AND store_id=%s""",
+                (discount, discount, order_id, store_id),
+            )
         payment_id = uuid4()
         conn.execute(
             """INSERT INTO payments
@@ -589,8 +664,13 @@ def record_payment(
                 (payment_id, order_id, store_id, visit_id, request.visit_customer_id,
                  account["id"], now),
             )
+        membership_benefits.apply_payment_benefits(
+            conn, store_id=store_id, member=member, payment_id=payment_id,
+            cash_amount=request.amount, coupon_id=request.coupon_id,
+            points_spent=request.points_to_use, now=now,
+        )
         visit_completed = False
-        if paid + request.amount == order["net_amount"]:
+        if paid + request.amount == due:
             conn.execute(
                 "UPDATE sales_orders SET status='paid' WHERE id=%s AND store_id=%s",
                 (order_id, store_id),
@@ -607,4 +687,5 @@ def record_payment(
                 visit_completed = True
         return {"payment_id": payment_id, "order_id": order_id,
                 "visit_id": visit_id, "visit_customer_id": request.visit_customer_id,
-                "visit_completed": visit_completed}
+                 "visit_completed": visit_completed,
+                 "discount_amount": discount, "remaining_amount": due - paid - request.amount}

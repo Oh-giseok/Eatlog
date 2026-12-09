@@ -4,7 +4,7 @@ export type AiSession = { id: string; mode: AiMode; store_id: string | null; cre
 export type StoreCard = { id: string; name: string; address: string; image_url: string | null; menu: { name: string; price: string; currency: string; image_url?: string | null }[] };
 export type AiReadView = { kind: string; display_metrics?: string[]; data?: Record<string, unknown> | Record<string, unknown>[]; shown?: number; more_results?: boolean; source_may_be_truncated?: boolean; scope?: string; current?: { start: string; end_exclusive: string; guest_count: number; visit_count: number }; previous?: { start: string; end_exclusive: string; guest_count: number; visit_count: number }; guest_difference?: number; guest_change_percent?: number | null; period_days?: number; visit_count?: number; start?: string; end?: string; customer_count?: number; date?: string; reservation_count?: number; not_admitted_reservations?: number; waiting_teams?: number; called_teams?: number; guest_count?: number; as_of?: string };
 export type AiWritePreview = { action: string; title?: string; before?: Record<string, unknown>; after?: Record<string, unknown>; confirmation_id: null; execution_available: false; availability_is_snapshot?: boolean };
-export type AiMessage = { id: string; sequence: number; role: 'user' | 'assistant'; content: string; store_cards?: StoreCard[] | null; read_views?: AiReadView[] | null; confirmations?: AiWritePreview[] | null };
+export type AiMessage = { id: string; sequence: number; role: 'user' | 'assistant'; content: string; created_at?: string; store_cards?: StoreCard[] | null; read_views?: AiReadView[] | null; confirmations?: AiWritePreview[] | null };
 export type AiAnswer = { answer: string; session_id: string; turn_id: string; tools_used: string[]; reservation_execution_available: false; store_cards?: StoreCard[]; read_views?: AiReadView[]; confirmations?: AiWritePreview[] };
 export type AiProgress = { stage: 'started' | 'completed' | 'failed'; tool: string; message: string };
 
@@ -27,14 +27,17 @@ async function aiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     const body = await response.json().catch(() => ({}));
     throw new AiApiError(response.status, body?.error?.code || body?.detail?.code || `HTTP_${response.status}`);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
-export const listAiSessions = () => aiRequest<AiSession[]>('/sessions');
+export const listAiSessions = (signal?: AbortSignal) => aiRequest<AiSession[]>('/sessions', { signal });
 export const createAiSession = (mode: AiMode, storeId: string | null, requestKey: string) =>
   aiRequest<AiSession>('/sessions', { method: 'POST', body: JSON.stringify({ request_key: requestKey, mode, store_id: storeId }) });
-export const listAiMessages = (sessionId: string) =>
-  aiRequest<{ session: AiSession; messages: AiMessage[] }>(`/sessions/${encodeURIComponent(sessionId)}/messages`);
+export const listAiMessages = (sessionId: string, signal?: AbortSignal) =>
+  aiRequest<{ session: AiSession; messages: AiMessage[] }>(`/sessions/${encodeURIComponent(sessionId)}/messages`, { signal });
+export const deleteAiSession = (sessionId: string) =>
+  aiRequest<void>(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 export const sendAiMessage = (sessionId: string, message: string, requestKey: string, answerMode: AnswerMode) =>
   aiRequest<AiAnswer>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: 'POST', body: JSON.stringify({ request_key: requestKey, message, answer_mode: answerMode }),

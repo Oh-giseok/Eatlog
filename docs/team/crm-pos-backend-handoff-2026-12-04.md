@@ -41,3 +41,10 @@ apps/api/.venv/Scripts/python.exe -m unittest tests.test_store_reservation_write
 `tests.test_store_reservation_writes`는 예약→입장→동일 방문 ID의 고객 이력·CRM→주문·수정→확인 고객과 익명으로 분할 결제→퇴장을 한 시나리오로 검증한다. `tests.test_seat_lifecycle_flow`는 변경 전후 이력, 첫 결제 후 변경 차단, 재시도, 익명 현장 방문을 확인한다. 동시 입장·호출 경쟁 테스트는 한 테이블에 한 건만 남기는지 확인한다. 화면은 이 계약을 붙인 뒤 고객/매장 양쪽에서 직접 시현해야 한다.
 
 현재 결제 귀속은 **결제 건별** 확인 고객 또는 미귀속이다. 일행 총액을 예약자에게 자동 배분하지 않는다. 환불·분할 환불, 직원 초대 및 역할별 기본 권한, 쿠폰·멤버십 정책은 [결정 목록](../decisions/open-questions.md)의 후속이다.
+
+## 2026-12-09 문정님 POS 추가 주문 연결
+
+- 첫 주문은 기존 `POST /stores/{store_id}/visits/{visit_id}/orders`를 사용하고 반환된 `order_id`를 유지한다.
+- 같은 방문의 결제 전 추가 주문은 `POST /stores/{store_id}/visits/{visit_id}/orders/{order_id}/items`에 `{"source_key":"<새 UUID>","items":[{"menu_item_id":"<uuid>","quantity":2}]}`를 보낸다. `201` 응답의 `net_amount`는 **누적 주문 합계**다. 해당 요청이 성공한 뒤 `GET /stores/{store_id}/visits/{visit_id}`를 다시 읽어 결제 금액과 내역을 갱신한다.
+- 추가 주문 버튼은 결제 기록이 없는 `placed` 주문에만 연결한다. 같은 테이블의 미결제 주문이 여러 개 남은 기존 데이터는 임의로 합치지 않고 각 주문을 표시한다. 첫 결제 이후 추가는 `ORDER_HAS_PAYMENT`(409), 방문 종료·취소 주문은 `ORDER_CHANGE_NOT_ALLOWED`(409), 키 재사용 충돌은 `ORDER_CHANGE_SOURCE_KEY_CONFLICT`(409)로 안내한다.
+- 고객 귀속·쿠폰·포인트는 결제 입력 시 기존 계약을 따른다. 서버는 현재 메뉴 가격으로 추가분을 계산하고 기존 메뉴의 주문 당시 가격은 유지한다. 새 마이그레이션은 없다. API/DB 검증은 [V57](../requirements/verification-scenarios.md), 브라우저 시현은 화면 연결 뒤 진행한다.

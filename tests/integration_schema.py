@@ -440,7 +440,7 @@ def main():
         conn.execute(event_insert, (uuid4(), old_store, old_order, old_account, start))
         rejected(conn, event_insert, (uuid4(), old_store, old_order, old_account, start), "23505")
         conn.rollback()
-    print("fresh 0001-0023 schema and existing 0009-to-0015 upgrade passed; publication, policy, menu, complaint, review, AI and notification schema validated")
+    print("fresh 0001-0024 schema and existing 0009-to-0024 upgrade passed; publication, policy, menu, complaint, review, AI, notification and membership schema validated")
 
 
 if __name__ == "__main__":

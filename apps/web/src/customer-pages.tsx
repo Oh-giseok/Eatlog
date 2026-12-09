@@ -54,7 +54,8 @@ function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { na
     ticket: <><path d="M3 7a2 2 0 0 0 0 4v2a2 2 0 0 0 0 4v2h18v-2a2 2 0 0 1 0-4v-2a2 2 0 0 1 0-4V7H3Z" /><path d="M12 8v2m0 3v3" /></>,
     gift: <><rect x="3" y="10" width="18" height="11" rx="1" /><path d="M2 7h20v3H2zM12 7v14M12 7H8a2 2 0 1 1 2-2c0 1.3 2 2 2 2Zm0 0h4a2 2 0 1 0-2-2c0 1.3-2 2-2 2Z" /></>,
     menu: <><path d="M4 6h16M4 12h16M4 18h16" /></>,
-    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,  };
+    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
+  };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">
       {icons[name]}
@@ -320,7 +321,7 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
 }
 
 
-function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void> }) {
+function LoginPage({ onAuthenticated }: { onAuthenticated: () => Promise<void> }) {
   const initialPhoneLogin = import.meta.env.DEV && new URLSearchParams(window.location.search).get('login') === 'phone';
   const [phoneForm, setPhoneForm] = React.useState(initialPhoneLogin);
   const [identifier, setIdentifier] = React.useState('');
@@ -368,45 +369,74 @@ function LoginPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cus
   const socialLogin = (provider: SocialProvider) => startSocialLogin(provider);
 
   if (!phoneForm) {
+    const buttonStyle = {
+      minHeight: { xs: 55, sm: 72 }, borderRadius: { xs: '11px', sm: '14px' },
+      px: 6, fontSize: { xs: 16, sm: 23 }, fontWeight: 800, position: 'relative',
+    } as const;
+    const providerIcon = { position: 'absolute', left: { xs: 14, sm: 22 }, width: { xs: 23, sm: 32 }, height: { xs: 23, sm: 32 } } as const;
+    const utilityStyle = { color: '#536477', fontSize: { xs: 14, sm: 18 }, py: 1, px: 1.5 } as const;
     return (
-      <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto', px: 3, pb: '74px', display: 'flex', flexDirection: 'column' }}>
-        <Box sx={{ pt: '20vh', textAlign: 'center' }}>
-          <Typography variant="caption" sx={{ color: '#6b7280', fontSize: 11 }}>맛집 찾기부터 예약까지, EatLog</Typography>
-          <Box component="img" src="/images/eatlog-logo.png" alt="EatLog" sx={{ display: 'block', width: 250, height: 132, objectFit: 'cover', mx: 'auto' }} />
-        </Box>
+      <Box component="main" sx={{
+        '--ticket-surround': '#f2f4f6', bgcolor: 'var(--ticket-surround)', minHeight: '100dvh',
+        display: 'flex', px: 2, py: 1.5
+      }}>
+        <Box component="section" aria-labelledby="eatlog-login-title" sx={{
+          width: '100%', maxWidth: 644, m: 'auto',
+          bgcolor: '#fff', borderRadius: { xs: '24px', sm: '34px' }, overflow: 'hidden', textAlign: 'center', color: '#102841',
+          zoom: 0.8,
+          '@media (min-width: 600px) and (max-height: 800px)': { zoom: 0.74 },
+          '@media (min-width: 600px) and (max-height: 720px)': { zoom: 0.68 },
+          '@media (min-width: 600px) and (max-height: 680px)': { zoom: 0.62 },
+          '@media (min-width: 600px) and (max-height: 620px)': { zoom: 0.6 },
+          '& .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-3px' }
+        }}>
+          <Box sx={{ px: 2.5, pt: { xs: 2.75, sm: 5.25 }, pb: { xs: 4, sm: 7.5 } }}>
+            <Box component="img" src="/images/eatlog-logo.png" width={2159} height={728} alt="EatLog"
+              sx={{ display: 'block', width: { xs: 247, sm: 368 }, maxWidth: '100%', height: 'auto', mx: 'auto', mb: { xs: 2.5, sm: 5.5 } }} />
+            <Typography id="eatlog-login-title" component="h1" sx={{ fontSize: { xs: 28, sm: 44 }, lineHeight: 1.2, fontWeight: 850 }}>당신의 다음 맛집은?</Typography>
+            <Typography sx={{ mt: 1.25, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>맛집 찾기부터 예약까지, EatLog</Typography>
+          </Box>
 
-        <Box sx={{ mt: 'auto', pb: 2, textAlign: 'center' }}>
-          <Stack spacing={1.25}>
-            <Button fullWidth onClick={() => socialLogin('kakao')} sx={{ height: 50, borderRadius: '8px', bgcolor: '#fee500', color: '#111', fontWeight: 800, position: 'relative', '&:hover': { bgcolor: '#f4dc00' } }}>
-              <Box component="img" src="/images/kakao-talk.svg" alt="" draggable={false} sx={{ width: 20, height: 20, position: 'absolute', left: 18 }} /> 카카오로 시작하기
-            </Button>
-            <Button fullWidth onClick={() => socialLogin('naver')} sx={{ height: 50, borderRadius: '8px', bgcolor: '#03c75a', color: '#fff', fontWeight: 800, position: 'relative', '&:hover': { bgcolor: '#02b350' } }}>
-              <Box component="span" aria-hidden="true" sx={{ position: 'absolute', left: 18, fontFamily: 'Arial, sans-serif', fontSize: 22, fontWeight: 900, lineHeight: 1 }}>N</Box> 네이버로 시작하기
-            </Button>
-            <Button fullWidth onClick={() => socialLogin('google')} sx={{ height: 50, borderRadius: '8px', bgcolor: '#fff', color: '#202124', border: '1px solid #dadce0', fontWeight: 800, position: 'relative', '&:hover': { bgcolor: '#f7f8f8' } }}>
-              <Box component="img" src="/images/google-g.svg" alt="" draggable={false} sx={{ width: 20, height: 20, position: 'absolute', left: 18 }} /> 구글로 시작하기
-            </Button>
-          </Stack>
-          {import.meta.env.DEV && <Button onClick={openPhoneLogin} sx={{ mt: 1.5, color: '#666', fontSize: 11 }}>기존 로컬 계정 이전</Button>}
-          <Button onClick={() => setMessage('고객센터는 서비스 준비 중입니다.')} sx={{ mt: 2.5, textDecoration: 'underline', color: '#8a8a8a', fontSize: 11 }}>고객센터</Button>
-          {message && <Alert severity="info" sx={{ mt: 1, textAlign: 'left' }}>{message}</Alert>}
-        </Box>
+          <Box aria-hidden="true" sx={{
+            '--ticket-notch': { xs: '28px', sm: '40px' }, position: 'relative', height: '1px',
+            '&::before, &::after': {
+              content: '""', position: 'absolute', top: '50%', width: 'var(--ticket-notch)', height: 'var(--ticket-notch)',
+              bgcolor: 'var(--ticket-surround)', borderRadius: '50%'
+            },
+            '&::before': { left: 0, transform: 'translate(-50%, -50%)' },
+            '&::after': { right: 0, transform: 'translate(50%, -50%)' }
+          }}>
+            <Box sx={{ mx: { xs: '20px', sm: '28px' }, height: '1px', background: 'repeating-linear-gradient(to right, #c7beb1 0 9px, transparent 9px 16px)' }} />
+          </Box>
 
-        <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: '1px solid #eceeec', bgcolor: '#fff', zIndex: 1200 }}>
-          <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
-            {[
-              { label: '홈', icon: 'home' as const },
-              { label: '검색', icon: 'search' as const },
-              { label: '예약', icon: 'calendar' as const },
-              { label: '이용 기록', icon: 'history' as const },
-              { label: '마이', icon: 'my' as const },
-            ].map((item, index) => (
-              <Button key={item.label} onClick={() => index === 0 ? onPageChange('home') : index === 4 ? undefined : setMessage(item.label + ' 화면은 서비스 준비 중입니다.')} sx={{ minWidth: 0, px: 0.75, color: index === 0 ? 'primary.main' : index === 4 ? '#424242' : 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25, fontSize: 10, fontWeight: index === 0 ? 800 : 500 }}>
-                <Box sx={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}><Icon name={item.icon} size={24} /></Box>{item.label}
+          <Box sx={{ px: { xs: 2.75, sm: 5.5 }, pt: { xs: 3.5, sm: 5.75 }, pb: { xs: 3.5, sm: 8 } }}>
+            <Typography component="h2" sx={{ fontSize: { xs: 24, sm: 34 }, fontWeight: 850, lineHeight: 1.25 }}>간편 로그인</Typography>
+            <Typography sx={{ mt: { xs: 1, sm: 1.5 }, mb: { xs: 2.5, sm: 4 }, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>자주 사용하는 계정으로 시작하세요.</Typography>
+            <Stack spacing={{ xs: 1.25, sm: 2.25 }}>
+              <Button fullWidth onClick={() => socialLogin('kakao')} sx={{ ...buttonStyle, bgcolor: '#fee500', color: '#211700', '&:hover': { bgcolor: '#f4dc00' } }}>
+                <Box component="img" src="/images/kakao-talk.svg" alt="" draggable={false} sx={providerIcon} />카카오로 시작하기
               </Button>
-            ))}
-          </Stack>
-        </Paper>
+              <Button fullWidth onClick={() => socialLogin('naver')} sx={{ ...buttonStyle, bgcolor: '#03c75a', color: '#fff', '&:hover': { bgcolor: '#02b350' } }}>
+                <Box component="span" aria-hidden="true" sx={{ ...providerIcon, display: 'grid', placeItems: 'center', fontFamily: 'Arial, sans-serif', fontSize: { xs: 23, sm: 32 }, fontWeight: 900, lineHeight: 1 }}>N</Box>네이버로 시작하기
+              </Button>
+              <Button fullWidth onClick={() => socialLogin('google')} sx={{ ...buttonStyle, bgcolor: '#fff', color: '#202124', border: '1px solid #d6dde5', '&:hover': { bgcolor: '#f7f8f8' } }}>
+                <Box component="img" src="/images/google-g.svg" alt="" draggable={false} sx={providerIcon} />구글로 시작하기
+              </Button>
+            </Stack>
+            <Stack direction="row" alignItems="center" justifyContent="center"
+              sx={{
+                mt: { xs: 2, sm: 3.75 }, pt: { xs: 1.5, sm: 4.25 }, borderTop: '1px solid #dcd4c7',
+                '& > button': { flex: '0 1 45%' }
+              }}>
+              {import.meta.env.DEV && <>
+                <Button onClick={openPhoneLogin} sx={utilityStyle}>기존 로컬 계정 이전</Button>
+                <Box aria-hidden="true" sx={{ width: '1px', height: 24, bgcolor: '#d0cbc4', flexShrink: 0 }} />
+              </>}
+              <Button onClick={() => setMessage('고객센터는 서비스 준비 중입니다.')} sx={utilityStyle}>고객센터</Button>
+            </Stack>
+            {message && <Alert severity="info" sx={{ mt: 1, textAlign: 'left' }}>{message}</Alert>}
+          </Box>
+        </Box>
       </Box>
     );
   }
@@ -538,7 +568,7 @@ export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthent
   return (
     <>
       {page === 'home' && <HomePage onPageChange={navigate} onSearch={(query) => { setSearchQuery(query); onPageChange('search'); }} onChooseRegion={openRegionDialog} onLocate={locateNearby} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} location={location} user={user} />}
-      {page === 'login' && <LoginPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
+      {page === 'login' && <LoginPage onAuthenticated={onAuthenticated} />}
       {page === 'signup' && <SignupPage onPageChange={onPageChange} onAuthenticated={onAuthenticated} />}
       {!simplePages.includes(page) && <CustomerWorkPage page={workPage} initialSearchQuery={searchQuery} location={location} onChooseRegion={openRegionDialog} onNavigate={(next) => navigate(next as CustomerPage)} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} onAiStoreNavigate={onAiStoreNavigate} />}
       <Snackbar open={Boolean(notice)} autoHideDuration={2600} onClose={() => setNotice(null)}>

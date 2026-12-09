@@ -421,6 +421,52 @@ class SeatLifecycleFlowTests(unittest.TestCase):
             "SELECT count(*) AS n FROM sales_order_events WHERE order_id=%s", (paid_id,),
         ).fetchone()["n"], 0)
 
+    def test_additional_round_stays_on_one_unpaid_order_and_one_payment(self):
+        visit = self.client.post(
+            f"/stores/{self.store}/visits/walk-in",
+            json={"source_key": "round-visit", "table_id": str(self.table), "party_size": 2},
+        )
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        menu = self.add_menu("추가 주문 메뉴", "10000.00")
+        orders_url = f"/stores/{self.store}/visits/{visit_id}/orders"
+        first = self.client.post(orders_url, json={
+            "source_key": "round-first", "items": [{"menu_item_id": str(menu), "quantity": 1}],
+        })
+        self.assertEqual(first.status_code, 201, first.text)
+        order_id = first.json()["order_id"]
+        append_url = f"{orders_url}/{order_id}/items"
+        additional = {"source_key": "round-second", "items": [
+            {"menu_item_id": str(menu), "quantity": 2}]}
+        appended = self.client.post(append_url, json=additional)
+        self.assertEqual(appended.status_code, 201, appended.text)
+        self.assertEqual(appended.json()["order_id"], order_id)
+        self.assertEqual(appended.json()["net_amount"], "30000.00")
+        self.assertEqual(self.client.post(append_url, json=additional).json(), appended.json())
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_orders WHERE visit_id=%s", (visit_id,),
+        ).fetchone()["n"], 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM sales_order_items WHERE order_id=%s", (order_id,),
+        ).fetchone()["n"], 2)
+        event = self.conn.execute(
+            "SELECT before_snapshot,after_snapshot FROM sales_order_events WHERE source_key='round-second'",
+        ).fetchone()
+        self.assertEqual(event["before_snapshot"]["net_amount"], "10000.00")
+        self.assertEqual(event["after_snapshot"]["net_amount"], "30000.00")
+        changed = self.client.post(append_url, json={**additional, "items": [
+            {"menu_item_id": str(menu), "quantity": 1}]})
+        self.assertEqual(changed.status_code, 409)
+        payment = self.client.post(f"{orders_url}/{order_id}/payments", json={
+            "source_key": "round-payment", "amount": "30000.00", "method_code": "card",
+        })
+        self.assertEqual(payment.status_code, 201, payment.text)
+        self.assertTrue(payment.json()["visit_completed"])
+        self.assertEqual(self.client.post(append_url, json={
+            "source_key": "round-after-payment", "items": [
+                {"menu_item_id": str(menu), "quantity": 1}],
+        }).status_code, 409)
+
     def test_reservation_expiry_rewait_call_recall_admit_pos_and_departure(self):
         self.conn.execute(
             "UPDATE operating_policies SET no_show_grace_minutes=10 WHERE id=%s", (self.policy,),
