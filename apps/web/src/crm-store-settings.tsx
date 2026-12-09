@@ -3,7 +3,7 @@ import React from 'react';
 import { MessageDialog } from './site-message';
 import { floorElementStorageKey, loadFloorElements, type FloorElement } from './floor-plan-elements';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
-import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
 import type { StoreAccess } from './auth-client';
@@ -116,6 +116,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   });
   const [loading, setLoading] = React.useState(!previewOnly);
   const [busy, setBusy] = React.useState(false);
+  const [pointsRateDraft, setPointsRateDraft] = React.useState('');
   const [menuToDelete, setMenuToDelete] = React.useState<MenuRow | null>(null);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
@@ -509,7 +510,22 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       </>}
       </Stack>
     </Box></CardContent></Card>
-    {editing && <Stack direction="row" justifyContent="flex-end" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite} onClick={saveBasic}>저장하기</Button></Stack>}</>}
+    {editing && <Stack direction="row" justifyContent="flex-end" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite} onClick={saveBasic}>저장하기</Button></Stack>}
+    <Card variant="outlined"><CardContent>
+      <Stack spacing={1.25}>
+        <Typography component="h2" variant="h6" fontWeight={800}>멤버십 포인트 적립률</Typography>
+        <TextField size="small" value={pointsRateDraft} placeholder="포인트 적립률"
+          onChange={event => {
+            const value = event.target.value;
+            if (/^\d{0,3}(?:\.\d{0,2})?$/.test(value) && Number(value || 0) <= 100) setPointsRateDraft(value);
+          }}
+          inputProps={{ inputMode: 'decimal', 'aria-label': '포인트 적립률' }}
+          InputProps={{ endAdornment: pointsRateDraft ? <InputAdornment position="end">%</InputAdornment> : undefined }}
+          sx={{ maxWidth: 240, '& input': { textAlign: pointsRateDraft ? 'right' : 'left' } }}
+          helperText="입력한 값은 아직 저장하거나 결제에 적용할 수 없습니다." />
+        <Button variant="outlined" disabled sx={{ alignSelf: 'flex-start' }}>적립률 저장</Button>
+      </Stack>
+    </CardContent></Card></>}
 
     {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} elements={elements} setElements={setElements} editing={editing} onEdit={beginEditing} onCancel={cancel} onAdd={(width, height) => {
       const id = nextTableId.current++;
