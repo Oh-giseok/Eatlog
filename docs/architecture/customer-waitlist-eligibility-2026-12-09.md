@@ -25,4 +25,4 @@ C04 매장 상세·C07 웨이팅 신청 화면에서 현재 매장 정책과 실
 
 새 마이그레이션은 없다. `stores`, `operating_policies`, `operating_hours`, `operating_exceptions`, `floor_plan_versions`, `floor_plan_placements`, `seating_resources`, `seating_blocks`, `seat_allocations`, `waitlist_entries`를 읽는다. 좌석 가능성은 실제 신청의 `eligible_waitlist_day`를 재사용하며, 인원 수용 범위 밖 테이블은 웨이팅 자격을 만들지 않는다. 계정별 활성 웨이팅 중복도 조회에서 거절한다.
 
-검증 시나리오 V60: 정책 꺼짐→비활성, 빈 적합 테이블→비활성, 적합 테이블 없음→비활성, 적합 테이블 차단→활성, 비공개 매장→404. `tests.customer.test_booking_storage`·`tests.customer.test_store_detail`·`tests.customer.test_waitlist` 23건 통과. 기석형님 화면은 아직 개인 브랜치에 반영되지 않았으므로 실제 버튼 클릭 검증은 후속이다.
+검증 시나리오 V60: 정책 꺼짐→비활성, 빈 적합 테이블→비활성, 적합 테이블 없음→비활성, 적합 테이블 차단→활성, 비공개 매장→404. `tests.customer.test_booking_storage`·`tests.customer.test_store_detail`·`tests.customer.test_waitlist` 23건 통과. 고객 상세·웨이팅 화면에 인원별 조회를 연결했고 15초마다 재조회한다. 빌드는 통과했으며 실제 버튼 클릭 검증은 후속이다.

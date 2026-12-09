@@ -3,25 +3,26 @@ import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, 
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
-import { CustomerReviewList } from './customer-review-list';
+import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
-type StoreDetail = Store & {
-  timezone: string;
-  menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null }[];
-  weekly_hours: { weekday: number; kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[];
-  hours_exceptions: { service_date: string; is_closed: boolean | null; periods: { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[] }[];
-};
-const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
-const hoursText = (start: string, end: string, overnight: boolean) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
+type StoreDetail = CustomerStoreDetailData;
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean; x: number; y: number; width: number; height: number; rotation: number; shape_code: string };
 type Plan = { canvas_width: number; canvas_height: number; tables: Table[] };
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
+export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
+const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
+  AVAILABLE: '웨이팅을 신청할 수 있어요.',
+  WAITLIST_DISABLED: '이 매장은 현재 웨이팅을 운영하지 않아요.',
+  ALREADY_WAITING: '이 매장에 이미 신청한 웨이팅이 있어요. 내역에서 확인해 주세요.',
+  NOT_ELIGIBLE: '지금은 웨이팅을 신청할 수 없어요. 영업시간이나 빈자리를 확인해 주세요.',
+  SETUP_UNAVAILABLE: '매장의 웨이팅 설정이 아직 준비되지 않았어요.',
+})[reason];
 type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string };
 export type CustomerDiscoveryLocation = { region: string } | { latitude: number; longitude: number };
 
@@ -30,9 +31,38 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     ...init, credentials: 'include', headers: { 'Content-Type': 'application/json', ...init?.headers },
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body?.error?.code || body?.detail?.code || body?.detail || `HTTP ${response.status}`);
+  if (!response.ok) {
+    // 백엔드가 코드 없이 문장만 보내면 공통 처리기가 REQUEST_FAILED로 감싸므로 원문 message를 쓴다.
+    const code = body?.error?.code === 'REQUEST_FAILED' ? body?.error?.message : body?.error?.code;
+    throw new Error(code || body?.detail?.code || body?.detail || `HTTP ${response.status}`);
+  }
   return body as T;
 }
+
+// 예약·웨이팅 오류를 고객용 문구로 바꾼다. 백엔드에 코드가 생기면 같은 표에 코드도 추가한다.
+const bookingErrorMessages: Record<string, string> = {
+  AUTH_REQUIRED: '로그인 후 이용할 수 있어요.',
+  INVALID_REQUEST: '입력한 날짜와 인원을 다시 확인해 주세요.',
+  'Waitlist unavailable': '지금은 웨이팅을 받지 않는 매장이에요.',
+  'Waitlist entry is not eligible': '지금은 웨이팅을 신청할 수 없어요. 영업시간이 아니거나 바로 앉을 수 있는 자리가 있어요.',
+  'Active waitlist entry already exists': '이 매장에 이미 웨이팅 중이에요. 내역에서 확인해 주세요.',
+  'Waitlist entry cannot be cancelled': '이미 입장했거나 종료된 웨이팅이라 취소할 수 없어요.',
+  'Reservations unavailable': '지금은 예약을 받지 않는 매장이에요.',
+  'Reservation time unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
+  'Reservation interval unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
+  'Reservation time has passed': '이미 지난 시간이에요. 다른 시간을 골라 주세요.',
+  'Table unavailable': '방금 다른 손님이 선택한 자리예요. 다른 자리를 골라 주세요.',
+  'Reservation allocation unavailable': '방금 다른 손님이 선택한 자리예요. 다른 자리를 골라 주세요.',
+  'Published floor plan changed': '매장 좌석 배치가 바뀌었어요. 다시 선택해 주세요.',
+  'Reservation policy changed': '매장 예약 조건이 바뀌었어요. 다시 시도해 주세요.',
+  'Reservation cannot be cancelled': '이미 진행된 예약이라 취소할 수 없어요.',
+};
+const bookingErrorText = (cause: unknown, fallback: string) => {
+  const key = (cause instanceof Error ? cause.message : String(cause)).trim();
+  if (bookingErrorMessages[key]) return bookingErrorMessages[key];
+  if (/policy|floor plan|Store not found/i.test(key)) return '매장의 예약·웨이팅 설정이 아직 준비되지 않았어요.';
+  return fallback;
+};
 
 export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
@@ -65,7 +95,31 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const searchSequence = React.useRef(0);
   const [confirmed, setConfirmed] = React.useState<Reservation | null>(null);
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
+  const [waitlistEligibility, setWaitlistEligibility] = React.useState<WaitlistEligibility | null>(null);
+  const [waitlistChecking, setWaitlistChecking] = React.useState(false);
+  const [waitlistCheckError, setWaitlistCheckError] = React.useState(false);
+  const [waitlistRefresh, setWaitlistRefresh] = React.useState(0);
   const tables = plan?.tables ?? [];
+  const currentWaitlistEligibility = waitlistEligibility && waitlistEligibility.store_id === store?.id && waitlistEligibility.party_size === party ? waitlistEligibility : null;
+  const waitingAllowed = !!currentWaitlistEligibility?.can_join && !waitlistChecking && !waitlistCheckError;
+
+  React.useEffect(() => {
+    if (!['detail', 'waiting'].includes(page) || !store || !Number.isInteger(party) || party < 1 || party > 100) return;
+    const controller = new AbortController();
+    setWaitlistChecking(true);
+    setWaitlistCheckError(false);
+    void call<WaitlistEligibility>(`/customer/stores/${encodeURIComponent(store.id)}/waitlist-eligibility?party_size=${party}`, { signal: controller.signal, cache: 'no-store' })
+      .then(value => { if (!controller.signal.aborted) setWaitlistEligibility(value); })
+      .catch(() => { if (!controller.signal.aborted) { setWaitlistEligibility(null); setWaitlistCheckError(true); } })
+      .finally(() => { if (!controller.signal.aborted) setWaitlistChecking(false); });
+    return () => controller.abort();
+  }, [page, store?.id, party, waitlistRefresh]);
+
+  React.useEffect(() => {
+    if (!['detail', 'waiting'].includes(page)) return;
+    const timer = window.setInterval(() => setWaitlistRefresh(value => value + 1), 15000);
+    return () => window.clearInterval(timer);
+  }, [page]);
 
   React.useEffect(() => {
     if (page !== 'reservation' || !store || !serviceDate || party < 1) return;
@@ -202,7 +256,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     try {
       const plan = await call<Plan>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-floor-plan?scheduled_start=${encodeURIComponent(new Date(start).toISOString())}&party_size=${party}`);
       setPlan(plan); setTableId(''); go('reservation-form');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '예약 가능한 좌석을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
   const submit = async () => {
@@ -213,16 +267,16 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         store_id: store.id, table_id: tableId, scheduled_start: new Date(start).toISOString(), party_size: party,
       }) });
       setConfirmed(result); go('reservation-done');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '예약하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
   const joinWaiting = async () => {
-    if (!store || party < 1) return;
+    if (!store || !waitingAllowed) return;
     setError(''); setBusy(true);
     try {
       setWait(await call<WaitlistStatus>('/customer/me/waitlist', { method: 'POST', body: JSON.stringify({ store_id: store.id, party_size: party }) }));
       go('waiting-done');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '웨이팅을 신청하지 못했어요. 잠시 후 다시 시도해 주세요.')); setWaitlistRefresh(value => value + 1); }
     finally { setBusy(false); }
   };
   const cancelReservation = async () => {
@@ -283,8 +337,9 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>예약 가능한 자리가 없을 때 대기 순서에 등록할 수 있어요.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>{store?.name || '매장 선택 필요'}</Typography>
-        <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
-        <Button fullWidth variant="contained" disabled={busy || !store || party < 1} onClick={() => void joinWaiting()} sx={{ mt: 1.5, minHeight: 48 }}>{busy ? '신청 중…' : '웨이팅 신청'}</Button>
+        <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1, max: 100 }} />
+        {!Number.isInteger(party) || party < 1 || party > 100 ? <Alert severity="info" sx={{ mt: 1.5 }}>방문 인원은 1~100명으로 입력해 주세요.</Alert> : waitlistChecking ? <Typography variant="body2" sx={{ mt: 1.5 }}>웨이팅 가능 여부를 확인하고 있어요.</Typography> : waitlistCheckError ? <Alert severity="warning" sx={{ mt: 1.5 }} action={<Button color="inherit" size="small" onClick={() => setWaitlistRefresh(value => value + 1)}>다시 확인</Button>}>웨이팅 가능 여부를 확인하지 못했어요.</Alert> : currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? <Alert severity="info" sx={{ mt: 1.5 }}>{waitlistReasonText(currentWaitlistEligibility.reason)}</Alert> : null}
+        <Button fullWidth variant="contained" disabled={busy || !waitingAllowed} onClick={() => void joinWaiting()} sx={{ mt: 1.5, minHeight: 48 }}>{busy ? '신청 중…' : '웨이팅 신청'}</Button>
       </Paper>
     </> : page === 'reservation-done' ? <>
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
@@ -324,18 +379,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         </Stack>
       </Paper>
     </> : page === 'detail' && store ? <>
-      <Typography variant="h6" fontWeight={800}>{detail?.name ?? store.name}</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>{detail?.address ?? store.address}</Typography>
-      {detailLoading && <Typography variant="body2" color="text.secondary">매장 메뉴와 영업시간을 불러오는 중…</Typography>}
-      {detail && <>
-        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>메뉴</Typography>
-        {detail.menu.length ? detail.menu.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 1, mb: 1 }}><Stack direction="row" gap={1.5} alignItems="center">{item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 64, height: 64, borderRadius: 1, objectFit: 'cover' }} />}<Box sx={{ flex: 1 }}><Typography fontWeight={700}>{item.name}</Typography>{item.description && <Typography variant="caption" color="text.secondary">{item.description}</Typography>}</Box><Typography fontWeight={800}>{Number(item.price).toLocaleString('ko-KR')} {item.currency}</Typography></Stack></Paper>) : <Typography variant="body2" color="text.secondary">공개된 메뉴가 없습니다.</Typography>}
-        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>영업시간</Typography>
-        {weekdays.map((day, index) => { const periods = detail.weekly_hours.filter((item) => item.weekday === index); const opens = periods.filter((item) => item.kind === 'open'); const breaks = periods.filter((item) => item.kind === 'break'); return <Stack key={day} direction="row" gap={1} sx={{ py: .5, borderBottom: '1px solid #edf0ee' }}><Typography fontWeight={700} sx={{ width: 25 }}>{day}</Typography><Box><Typography variant="body2">{opens.length ? opens.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ') : '휴무'}</Typography>{breaks.length > 0 && <Typography variant="caption" color="text.secondary">브레이크 {breaks.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}</Box></Stack>; })}
-        {detail.hours_exceptions.length > 0 && <><Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1.5 }}>날짜별 변경</Typography>{detail.hours_exceptions.map((item) => <Typography key={item.service_date} variant="body2">{item.service_date} · {item.is_closed ? '휴무' : item.periods.map((period) => hoursText(period.starts_at, period.ends_at, period.crosses_midnight)).join(', ')}</Typography>)}</>}
-        <CustomerReviewList storeId={detail.id} />
-      </>}
-      <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
-      <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>
+      <CustomerStoreDetail detail={detail?.id === store.id ? detail : null} loading={detailLoading} fallbackName={store.name} fallbackAddress={store.address} waitlistParty={party} onWaitlistPartyChange={setParty} waitlistAvailable={waitingAllowed} waitlistReason={currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? waitlistReasonText(currentWaitlistEligibility.reason) : null} waitlistChecking={waitlistChecking} waitlistCheckError={waitlistCheckError} onWaitlistRetry={() => setWaitlistRefresh(value => value + 1)} onReserve={() => go('reservation')} onWaiting={() => go('waiting')} />
     </> : <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 0.75, mb: 2 }}>
