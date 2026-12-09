@@ -3,7 +3,7 @@
 `0019_ai_conversations.sql`은 C13/M16의 작성 계정·모드·매장 범위에 고정된 30일 대화, 요청 키별 진행 상태와 순서 있는 메시지를 만든다. 대화 삭제·만료 정리 시 하위 기록이 함께 삭제된다. 배포 환경에서는 `scripts/purge_ai_sessions.py`를 매일 실행해 API 트래픽이 없는 동안에도 만료 원문을 물리 삭제한다. [AI 1~2단계 계약](../../docs/architecture/ai-conversations-stage-1-2-contract.md)을 참고한다.
 `0020_ai_execution_audit.sql`은 본문·도구 인자·조회 결과 없이 AI 실행/도구 상태·시간·토큰 수·오류 코드의 30일 기록을 만든다. 같은 정리 스크립트가 만료 실행 기록도 삭제한다. [AI 3~4단계 계약](../../docs/architecture/ai-read-tools-and-audit-stage-3-4.md)을 참고한다.
 
-`0016_complaints.sql`은 고객 불편 접수·공개 답변/내부 메모·상태 이력을 저장한다. `0017_visit_reviews.sql`은 확인된 방문의 리뷰 1건 유일 제약, 별점·글·사진 증빙 제약, 이미지 메타데이터와 수정·삭제 이력을 저장한다. 사진 바이너리는 DB에 넣지 않는다. `review_replies`는 향후 정책용 저장 공간이며 현재 작성 API는 미구현이다. [4~6단계 백엔드 계약](../../docs/architecture/customer-feedback-backend-stage-4-6.md)을 참고한다.
+`0016_complaints.sql`은 고객 불편 접수·공개 답변/내부 메모·상태 이력을 저장한다. `0017_visit_reviews.sql`은 확인된 방문의 리뷰 1건 유일 제약, 별점·글·사진 증빙 제약, 이미지 메타데이터와 수정·삭제 이력을 저장한다. 사진 바이너리는 DB에 넣지 않는다. `0021_review_reply_history.sql`·`0022_review_reply_restore.sql`은 리뷰당 매장 공개 답변 1개와 수정·삭제·재공개 이력을 보강한다. `0023_customer_notifications.sql`은 로그인 회원의 예약·웨이팅 이벤트 알림함을 추가한다. [4~6단계 백엔드 계약](../../docs/architecture/customer-feedback-backend-stage-4-6.md)·[시연 확장 계약](../../docs/architecture/demo-expansion-2026-12-08.md)을 참고한다.
 
 `0018_complaint_reservations.sql`은 방문 전 앱 예약에 대한 불편 접수를 연결한다. 고객 API는 자기 계정으로 예약한 건만 참조하도록 검증하고, DB는 매장 일치와 방문/예약의 동시 연결 금지를 보장한다.
 

@@ -30,9 +30,13 @@ def load_visit_history(account_id: UUID) -> list[VisitHistoryEntry]:
                 SELECT jsonb_agg(jsonb_build_object('currency', t.currency, 'amount', t.amount::text)
                                  ORDER BY t.currency) AS totals
                 FROM (
-                    SELECT p.currency,sum(p.amount) AS amount
+                    SELECT p.currency,sum(p.amount - coalesce(refunds.amount,0)) AS amount
                     FROM payment_customer_attributions pca
                     JOIN payments p ON p.id=pca.payment_id
+                    LEFT JOIN LATERAL (
+                        SELECT sum(amount) AS amount FROM payment_adjustments
+                        WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+                    ) AS refunds ON true
                     WHERE pca.visit_customer_id=vc.id AND pca.visit_id=vc.visit_id
                       AND pca.store_id=vc.store_id AND p.status='paid'
                     GROUP BY p.currency

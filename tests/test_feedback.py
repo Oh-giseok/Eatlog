@@ -215,6 +215,39 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotIn(receipt, str(public))
         self.assertEqual(outsider.get(f"/stores/{self.store}/reviews").status_code, 403)
         self.assertEqual(len(self.client(self.owner).get(f"/stores/{self.store}/reviews").json()), 1)
+        owner = self.client(self.owner)
+        reply_url = f"/stores/{self.store}/reviews/{review_id}/reply"
+        reply = {"request_key": str(uuid4()), "body": "Thank you for visiting"}
+        self.assertEqual(customer.post(reply_url, json=reply).status_code, 403)
+        self.assertEqual(owner.post(reply_url.replace(str(self.store), str(self.other_store)),
+                                    json=reply).status_code, 403)
+        created_reply = owner.post(reply_url, json=reply)
+        self.assertEqual(created_reply.status_code, 201, created_reply.text)
+        self.assertEqual(owner.post(reply_url, json=reply).json()["id"], created_reply.json()["id"])
+        self.assertEqual(owner.post(reply_url, json={**reply, "body": "Changed"}).status_code, 409)
+        self.assertEqual(owner.post(reply_url, json={**reply, "request_key": str(uuid4())}).status_code, 409)
+        public_reply = outsider.get(f"/customer/stores/{self.store}/reviews").json()[0]["store_reply"]
+        self.assertEqual(public_reply["body"], reply["body"])
+        self.assertNotIn("author_account_id", public_reply)
+        edit_reply = {"request_key": str(uuid4()), "body": "Updated reply"}
+        self.assertEqual(owner.put(reply_url, json=edit_reply).json()["body"], "Updated reply")
+        self.assertEqual(owner.put(reply_url, json=edit_reply).status_code, 200)
+        self.assertEqual(owner.put(reply_url, json={**edit_reply, "body": "Different"}).status_code, 409)
+        self.assertEqual(customer.get("/customer/me/reviews").json()[0]["store_reply"]["body"], "Updated reply")
+        delete_reply = {"request_key": str(uuid4())}
+        self.assertEqual(owner.request("DELETE", reply_url, json=delete_reply).status_code, 200)
+        self.assertEqual(owner.request("DELETE", reply_url, json=delete_reply).status_code, 200)
+        self.assertIsNone(outsider.get(f"/customer/stores/{self.store}/reviews").json()[0]["store_reply"])
+        restored = owner.post(reply_url, json={"request_key": str(uuid4()), "body": "Reply again"})
+        self.assertEqual(restored.status_code, 201, restored.text)
+        self.assertEqual(restored.json()["id"], created_reply.json()["id"])
+        self.assertEqual(outsider.get(f"/customer/stores/{self.store}/reviews").json()[0]["store_reply"]["body"],
+                         "Reply again")
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM review_reply_revisions WHERE reply_id=%s",
+                (created_reply.json()["id"],),
+            ).fetchone()[0], 4)
         edit_key = str(uuid4())
         edited = customer.put(f"/customer/me/reviews/{review_id}", json={
             **payload, "request_key": edit_key, "body": "Still great"})
@@ -229,6 +262,7 @@ class FeedbackTests(unittest.TestCase):
                                          params={"request_key": delete_key}).status_code, 200)
         self.assertEqual(customer.post(path, json={**payload, "request_key": str(uuid4())}).status_code, 409)
         self.assertEqual(outsider.get(f"/customer/stores/{self.store}/reviews").json(), [])
+        self.assertEqual(owner.post(reply_url, json={"request_key": str(uuid4()), "body": "Late reply"}).status_code, 409)
         self.assertEqual(outsider.get(f"/review-images/{photo}/thumb").status_code, 404)
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM review_revisions WHERE review_id=%s",

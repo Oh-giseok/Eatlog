@@ -3,6 +3,7 @@ import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, 
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
+import { CustomerReviewList } from './customer-review-list';
 
 type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
@@ -331,6 +332,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>영업시간</Typography>
         {weekdays.map((day, index) => { const periods = detail.weekly_hours.filter((item) => item.weekday === index); const opens = periods.filter((item) => item.kind === 'open'); const breaks = periods.filter((item) => item.kind === 'break'); return <Stack key={day} direction="row" gap={1} sx={{ py: .5, borderBottom: '1px solid #edf0ee' }}><Typography fontWeight={700} sx={{ width: 25 }}>{day}</Typography><Box><Typography variant="body2">{opens.length ? opens.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ') : '휴무'}</Typography>{breaks.length > 0 && <Typography variant="caption" color="text.secondary">브레이크 {breaks.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}</Box></Stack>; })}
         {detail.hours_exceptions.length > 0 && <><Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1.5 }}>날짜별 변경</Typography>{detail.hours_exceptions.map((item) => <Typography key={item.service_date} variant="body2">{item.service_date} · {item.is_closed ? '휴무' : item.periods.map((period) => hoursText(period.starts_at, period.ends_at, period.crosses_midnight)).join(', ')}</Typography>)}</>}
+        <CustomerReviewList storeId={detail.id} />
       </>}
       <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
       <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>

@@ -398,8 +398,14 @@ def get_visit_detail(
         linked_orders = []
         for order in orders:
             payments = conn.execute(
-                """SELECT id,amount,currency,method_code,status,paid_at FROM payments
-                   WHERE store_id=%s AND order_id=%s ORDER BY paid_at,id""",
+                """SELECT p.id,p.amount,p.currency,p.method_code,p.status,p.paid_at,
+                          coalesce(refunds.amount,0) AS refunded_amount,
+                          p.amount-coalesce(refunds.amount,0) AS refundable_amount
+                   FROM payments p LEFT JOIN LATERAL (
+                       SELECT sum(amount) AS amount FROM payment_adjustments
+                       WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+                   ) AS refunds ON true
+                   WHERE p.store_id=%s AND p.order_id=%s ORDER BY p.paid_at,p.id""",
                 (store_id, order["id"]),
             ).fetchall()
             linked_orders.append({**order, "payments": payments})

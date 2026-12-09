@@ -16,7 +16,10 @@ from .domains.booking.waitlist_reads import router as customer_waitlist_router
 from .domains.customer_crm.visit_reads import router as customer_visits_router
 from .domains.complaints import router as complaints_router
 from .domains.reviews import router as reviews_router
+from .domains.review_replies import router as review_replies_router
 from .domains.review_media import router as review_media_router
+from .domains.pos_refunds import router as pos_refunds_router
+from .domains.notifications import router as notifications_router
 from .domains.discovery.store_reads import router as customer_stores_router
 from .domains.discovery.kakao_places import router as customer_places_router
 from .domains.store_reservation_writes import router as store_reservation_writes_router
@@ -56,10 +59,13 @@ app.include_router(customer_booking_writes_router)
 app.include_router(customer_visits_router)
 app.include_router(complaints_router)
 app.include_router(reviews_router)
+app.include_router(review_replies_router)
 app.include_router(review_media_router)
 app.include_router(store_reservation_writes_router)
 app.include_router(store_waitlist_calls_router)
 app.include_router(store_visit_writes_router)
+app.include_router(pos_refunds_router)
+app.include_router(notifications_router)
 app.include_router(create_store_operations_router(
     lambda role, permissions, action: (
         action in {"reservations.read", "waitlist.read", "visits.read"}

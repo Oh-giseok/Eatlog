@@ -120,6 +120,113 @@ class SeatLifecycleFlowTests(unittest.TestCase):
         })
         self.assertEqual(denied.status_code, 409, denied.text)
 
+    def test_refund_retries_limit_and_store_net_report(self):
+        visit = self.client.post(f"/stores/{self.store}/visits/walk-in", json={
+            "source_key": "refund-visit", "table_id": str(self.table), "party_size": 1,
+        })
+        self.assertEqual(visit.status_code, 201, visit.text)
+        visit_id = visit.json()["visit_id"]
+        menu = self.add_menu("환불 테스트", "10000.00")
+        order = self.client.post(f"/stores/{self.store}/visits/{visit_id}/orders", json={
+            "source_key": "refund-order", "items": [{"menu_item_id": str(menu), "quantity": 1}],
+        })
+        self.assertEqual(order.status_code, 201, order.text)
+        order_id = order.json()["order_id"]
+        payment = self.client.post(
+            f"/stores/{self.store}/visits/{visit_id}/orders/{order_id}/payments",
+            json={"source_key": "refund-payment", "amount": "10000.00", "method_code": "card"},
+        )
+        self.assertEqual(payment.status_code, 201, payment.text)
+        payment_id = payment.json()["payment_id"]
+        url = f"/stores/{self.store}/visits/{visit_id}/orders/{order_id}/payments/{payment_id}/refunds"
+        first = {"source_key": "refund-part", "amount": "4000.00", "reason": "테스트 부분 환불"}
+        result = self.client.post(url, json=first)
+        self.assertEqual(result.status_code, 201, result.text)
+        self.assertEqual(self.client.post(url, json=first).json()["refund_id"], result.json()["refund_id"])
+        self.assertEqual(self.client.post(url, json={**first, "amount": "3000.00"}).status_code, 409)
+        self.assertEqual(self.client.post(url, json={**first, "source_key": "refund-excess",
+                                                      "amount": "6000.01"}).status_code, 409)
+        self.assertEqual(self.client.post(url.replace(str(self.store), str(self.other_store)),
+                                          json={**first, "source_key": "foreign"}).status_code, 403)
+        final = self.client.post(url, json={**first, "source_key": "refund-rest", "amount": "6000.00"})
+        self.assertEqual(final.status_code, 201, final.text)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS count FROM payment_adjustments WHERE payment_id=%s", (payment_id,),
+        ).fetchone()["count"], 2)
+        pos = self.client.get(f"/stores/{self.store}/visits/{visit_id}")
+        self.assertEqual(pos.status_code, 200, pos.text)
+        self.assertEqual(pos.json()["orders"][0]["payments"][0]["refundable_amount"], "0.00")
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM visits WHERE id=%s", (visit_id,),
+        ).fetchone()["status"], "completed")
+        start = (self.now - timedelta(days=1)).isoformat()
+        end = (self.now + timedelta(days=1)).isoformat()
+        summary = self.client.get(f"/stores/{self.store}/crm/summary", params={"start": start, "end": end})
+        self.assertEqual(summary.status_code, 200, summary.text)
+        amount = summary.json()["paid_totals_by_currency"][0]
+        self.assertEqual(str(amount["paid_amount"]), "10000.00")
+        self.assertEqual(str(amount["refund_amount"]), "10000.00")
+        self.assertEqual(str(amount["net_amount"]), "0.00")
+        daily = self.client.get(f"/stores/{self.store}/crm/daily-report?days=7")
+        self.assertEqual(daily.status_code, 200, daily.text)
+        self.assertEqual(daily.json()["net_totals_by_currency"][0]["net_amount"], "0.00")
+
+    def test_no_show_counts_and_in_app_notification_ownership(self):
+        reservation = uuid4()
+        self.conn.execute(
+            """INSERT INTO reservations
+               (id,store_id,booked_by_account_id,policy_id,party_size,scheduled_start,
+                scheduled_end,status)
+               VALUES (%s,%s,%s,%s,2,%s,%s,'no_show')""",
+            (reservation, self.store, self.customer, self.policy,
+             self.now, self.now + timedelta(minutes=30)),
+        )
+        event = uuid4()
+        self.conn.execute(
+            """INSERT INTO reservation_events
+               (id,reservation_id,actor_account_id,event_type,to_status,occurred_at)
+               VALUES (%s,%s,%s,'reservation_no_show','no_show',%s)""",
+            (event, reservation, self.owner, self.now),
+        )
+        report = self.client.get(f"/stores/{self.store}/crm/no-show-report?days=7")
+        self.assertEqual(report.status_code, 200, report.text)
+        self.assertEqual(report.json()["reservation_count"], 1)
+        self.assertEqual(report.json()["no_show_count"], 1)
+        self.assertEqual(report.json()["grace_expired_count"], 0)
+        self.assertEqual(self.client.get(f"/stores/{self.other_store}/crm/no-show-report").status_code, 403)
+        self.switch_account(self.customer)
+        inbox = self.client.get("/customer/me/notifications")
+        self.assertEqual(inbox.status_code, 200, inbox.text)
+        self.assertEqual(inbox.json()["unread_count"], 1)
+        self.assertEqual(inbox.json()["notifications"][0]["id"], str(event))
+        read = self.client.patch(f"/customer/me/notifications/{event}/read")
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(self.client.patch(f"/customer/me/notifications/{event}/read").status_code, 200)
+        self.assertEqual(self.client.get("/customer/me/notifications").json()["unread_count"], 0)
+        app_waitlist, anonymous_waitlist = uuid4(), uuid4()
+        for entry_id, requester, queue in ((app_waitlist, self.customer, 1),
+                                           (anonymous_waitlist, None, 2)):
+            self.conn.execute(
+                """INSERT INTO waitlist_entries
+                   (id,store_id,requested_by_account_id,policy_id,service_date,queue_number,
+                    party_size,status,is_active,registered_at,called_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,2,'called',true,%s,%s)""",
+                (entry_id, self.store, requester, self.policy, self.now.date(), queue,
+                 self.now, self.now),
+            )
+            self.conn.execute(
+                """INSERT INTO waitlist_events
+                   (id,waitlist_entry_id,actor_account_id,event_type,to_status,occurred_at)
+                   VALUES (%s,%s,%s,'waitlist_called','called',%s)""",
+                (uuid4(), entry_id, self.owner, self.now),
+            )
+        inbox = self.client.get("/customer/me/notifications").json()
+        self.assertEqual(inbox["unread_count"], 1)
+        self.assertTrue(any(item["source_id"] == str(app_waitlist)
+                            for item in inbox["notifications"]))
+        self.assertFalse(any(item["source_id"] == str(anonymous_waitlist)
+                             for item in inbox["notifications"]))
+
     def test_split_payments_separate_visit_total_from_confirmed_people(self):
         primary_customer = uuid4()
         self.conn.execute(
@@ -200,6 +307,27 @@ class SeatLifecycleFlowTests(unittest.TestCase):
         personal = self.client.get("/customer/me/visits")
         self.assertEqual(personal.status_code, 200, personal.text)
         self.assertEqual(personal.json()[0]["personal_payments"], [{"currency": "KRW", "amount": "8000.00"}])
+        self.switch_account(self.owner)
+        first_payment_id = self.conn.execute(
+            "SELECT id FROM payments WHERE store_id=%s AND source_key='split-one'",
+            (self.store,),
+        ).fetchone()["id"]
+        refunded = self.client.post(
+            f"{pay_url}/{first_payment_id}/refunds",
+            json={"source_key": "split-first-refund", "amount": "3000.00", "reason": "일부 환불"},
+        )
+        self.assertEqual(refunded.status_code, 201, refunded.text)
+        crm_after = self.client.get(f"/stores/{self.store}/crm/visits/{visit_id}")
+        self.assertEqual(crm_after.status_code, 200, crm_after.text)
+        remaining = {row["visit_customer_id"]: row["personal_payments"][0]["amount"]
+                     for row in crm_after.json()["customers"]}
+        self.assertEqual(remaining[str(primary_participant)], "5000.00")
+        self.assertEqual(remaining[str(companion_participant)], "7000.00")
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/customers/{primary_customer}").json()
+                         ["personal_payment_totals_by_currency"][0]["amount"], "5000.00")
+        self.switch_account(self.customer)
+        self.assertEqual(self.client.get("/customer/me/visits").json()[0]["personal_payments"],
+                         [{"currency": "KRW", "amount": "5000.00"}])
 
     def test_order_edit_and_cancel_keep_audit_and_stop_at_first_payment(self):
         store_customer = uuid4()
@@ -447,7 +575,9 @@ class SeatLifecycleFlowTests(unittest.TestCase):
         self.conn.execute(
             """INSERT INTO waitlist_entries(id,store_id,policy_id,service_date,queue_number,
                    party_size,status,registered_at) VALUES (%s,%s,%s,%s,1,2,'waiting',%s)""",
-            (uuid4(), self.store, self.policy, self.now.date(), self.now - timedelta(minutes=8)),
+            # The UTC store's open window starts one hour earlier and can cross midnight.
+            (uuid4(), self.store, self.policy, (self.now - timedelta(hours=1)).date(),
+             self.now - timedelta(minutes=8)),
         )
         self.switch_account(self.customer)
         payload = {"store_id": str(self.store), "party_size": 2, "origin_reservation_id": str(original)}
