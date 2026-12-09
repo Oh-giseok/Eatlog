@@ -1,6 +1,8 @@
 # 유즈케이스 추적표
 
-**2026-12-09 프론트 연결:** M06/M13/M14/M10·C06~C07. `apps/web/src/crm-pos-pages.tsx`에서 POS 결제별 환불 가능액·환불액을 표시하고 환불 사유·금액·멱등 `source_key`를 전송한 뒤 방문 상세를 재조회한다. `crm-report.tsx`·`crm-analysis-report.tsx`·`crm-dashboard.tsx`는 결제액·환불액·순매출을 구분하고, 분석 화면은 7/30일 예약·유예 만료·확정 노쇼·취소 건수를 노출한다(노쇼율 미표시, 기존 확정 버튼 유지). `work-pages.tsx` 알림함은 앱 내 알림 조회·읽음 API에 연결하며 브라우저 푸시는 범위에서 제외한다. 계약 구현은 현재 로컬 체크아웃이 아닌 `origin/kdk` 커밋 `0a102e4`에 있으므로 서버 기능 사용 전 백엔드 커밋 병합이 필요하다. `npm.cmd run build` 통과; API·브라우저 연동은 백엔드 병합 후 확인 필요. [V55](verification-scenarios.md).
+**2026-12-09 혜택 DB·API:** C09·C10·M07·M10의 매장별 회원 가입·조회·정정, POS 결제별 1% 적립·포인트 사용·가입 쿠폰, 부분·전액 환불 역처리를 `0024`와 API에 구현했다. 전화번호는 매장별 고유, 이름은 중복 허용이며 앱 계정 자동 연결·익명 가짜 회원은 없다. `store_customers`·`store_memberships`·`issued_coupons`·`payment_benefits`·`points_ledger`와 매장 CRM/POS·고객 혜택 화면의 연결은 [V56](verification-scenarios.md)와 [계약](../architecture/store-membership-demo-contract-2026-12-09.md)을 따른다. 프론트 화면·기존 중복 회원 병합·비활성 전환은 **미구현**이다.
+
+**2026-12-09 프론트 연결:** M06/M13/M14/M10·C06~C07. `apps/web/src/crm-pos-pages.tsx`에서 POS 결제별 환불 가능액·환불액을 표시하고 환불 사유·금액·멱등 `source_key`를 전송한 뒤 방문 상세를 재조회한다. `crm-report.tsx`·`crm-analysis-report.tsx`·`crm-dashboard.tsx`는 결제액·환불액·순매출을 구분하고, 분석 화면은 7/30일 예약·유예 만료·확정 노쇼·취소 건수를 노출한다(노쇼율 미표시, 기존 확정 버튼 유지). `work-pages.tsx` 알림함은 앱 내 알림 조회·읽음 API에 연결하며 브라우저 푸시는 범위에서 제외한다. 백엔드 계약은 현재 체크아웃에 포함되었고 화면 코드는 병합되었으나, API·브라우저 연동 검증은 별도 확인이 필요하다. [V55](verification-scenarios.md).
 
 **2026-12-08 시연 확장:** M06·M09·M13의 가상 POS 환불 API와 결제일/환불일 분리 집계, M14 예약 예정일 기준 노쇼 건수 API, A03·C06·C07의 로그인 회원 앱 내 알림 DB·API를 구현했다. 매장 B09·B14~B17 분석, 고객 알림함 화면은 기석 담당 후속 연결이며 현재 미구현이다. 멤버십·포인트·쿠폰은 2026-12-10 이후 정책 결정 대상. [계약](../architecture/demo-expansion-2026-12-08.md)·[V54](verification-scenarios.md).
 
