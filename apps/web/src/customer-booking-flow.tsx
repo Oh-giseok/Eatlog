@@ -3,19 +3,12 @@ import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, 
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
-import { CustomerReviewList } from './customer-review-list';
+import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
-type StoreDetail = Store & {
-  timezone: string;
-  menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null }[];
-  weekly_hours: { weekday: number; kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[];
-  hours_exceptions: { service_date: string; is_closed: boolean | null; periods: { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean }[] }[];
-};
-const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
-const hoursText = (start: string, end: string, overnight: boolean) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
+type StoreDetail = CustomerStoreDetailData;
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean; x: number; y: number; width: number; height: number; rotation: number; shape_code: string };
 type Plan = { canvas_width: number; canvas_height: number; tables: Table[] };
@@ -324,18 +317,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         </Stack>
       </Paper>
     </> : page === 'detail' && store ? <>
-      <Typography variant="h6" fontWeight={800}>{detail?.name ?? store.name}</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>{detail?.address ?? store.address}</Typography>
-      {detailLoading && <Typography variant="body2" color="text.secondary">매장 메뉴와 영업시간을 불러오는 중…</Typography>}
-      {detail && <>
-        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>메뉴</Typography>
-        {detail.menu.length ? detail.menu.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 1, mb: 1 }}><Stack direction="row" gap={1.5} alignItems="center">{item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 64, height: 64, borderRadius: 1, objectFit: 'cover' }} />}<Box sx={{ flex: 1 }}><Typography fontWeight={700}>{item.name}</Typography>{item.description && <Typography variant="caption" color="text.secondary">{item.description}</Typography>}</Box><Typography fontWeight={800}>{Number(item.price).toLocaleString('ko-KR')} {item.currency}</Typography></Stack></Paper>) : <Typography variant="body2" color="text.secondary">공개된 메뉴가 없습니다.</Typography>}
-        <Typography fontWeight={800} sx={{ mt: 2, mb: 1 }}>영업시간</Typography>
-        {weekdays.map((day, index) => { const periods = detail.weekly_hours.filter((item) => item.weekday === index); const opens = periods.filter((item) => item.kind === 'open'); const breaks = periods.filter((item) => item.kind === 'break'); return <Stack key={day} direction="row" gap={1} sx={{ py: .5, borderBottom: '1px solid #edf0ee' }}><Typography fontWeight={700} sx={{ width: 25 }}>{day}</Typography><Box><Typography variant="body2">{opens.length ? opens.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ') : '휴무'}</Typography>{breaks.length > 0 && <Typography variant="caption" color="text.secondary">브레이크 {breaks.map((item) => hoursText(item.starts_at, item.ends_at, item.crosses_midnight)).join(', ')}</Typography>}</Box></Stack>; })}
-        {detail.hours_exceptions.length > 0 && <><Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1.5 }}>날짜별 변경</Typography>{detail.hours_exceptions.map((item) => <Typography key={item.service_date} variant="body2">{item.service_date} · {item.is_closed ? '휴무' : item.periods.map((period) => hoursText(period.starts_at, period.ends_at, period.crosses_midnight)).join(', ')}</Typography>)}</>}
-        <CustomerReviewList storeId={detail.id} />
-      </>}
-      <Button variant="contained" onClick={() => go('reservation')}>좌석 예약하기</Button>
-      <Button sx={{ ml: 1 }} onClick={() => go('waiting')}>웨이팅 신청</Button>
+      <CustomerStoreDetail detail={detail?.id === store.id ? detail : null} loading={detailLoading} fallbackName={store.name} fallbackAddress={store.address} onReserve={() => go('reservation')} onWaiting={() => go('waiting')} />
     </> : <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 0.75, mb: 2 }}>
