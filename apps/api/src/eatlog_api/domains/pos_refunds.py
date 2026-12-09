@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from eatlog_api import auth
+from eatlog_api.domains import membership_benefits
 from eatlog_api.domains.store_visit_writes import operation
 
 
@@ -70,6 +71,11 @@ def refund_payment(store_id: UUID, visit_id: UUID, order_id: UUID, payment_id: U
                VALUES (%s,%s,%s,%s,'refund',%s,%s,%s,%s)""",
             (refund_id, store_id, payment_id, request.source_key, request.amount,
              reason, now, account["id"]),
+        )
+        membership_benefits.apply_refund_benefits(
+            conn, store_id=store_id, payment_id=payment_id, adjustment_id=refund_id,
+            payment_amount=payment["amount"], cumulative_refunded=refunded + request.amount,
+            now=now,
         )
         return {"refund_id": refund_id, "payment_id": payment_id,
                 "amount": request.amount, "currency": payment["currency"],

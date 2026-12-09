@@ -45,8 +45,13 @@ export function FloorElementTools({ onAdd, disabled }: { onAdd: (kind: ElementKi
           aria-label={`${name} 추가`} onClick={() => onAdd(kind)} onDragStart={(event) => {
             event.dataTransfer.setData(elementDragType, kind);
             event.dataTransfer.effectAllowed = 'copy';
-          }} startIcon={<svg aria-hidden width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={kind === 'thick' ? 2.6 : 1.6} strokeDasharray={kind === 'dashedCurve' ? '3 2' : undefined} strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>}
-          sx={{ px: .2, py: .75, minWidth: 0, height: { xs: 67, sm: 78 }, flexDirection: 'column', justifyContent: 'center', gap: .5, lineHeight: 1.2, wordBreak: 'keep-all', bgcolor: '#fff', '& .MuiButton-startIcon': { m: 0 } }}>{name}</Button>)}
+          }}
+          sx={{ px: .2, py: .75, minWidth: 0, height: { xs: 67, sm: 78 }, display: 'grid', placeItems: 'center', lineHeight: 1.2, wordBreak: 'keep-all', bgcolor: '#fff' }}>
+          <Box component="span" sx={{ display: 'grid', justifyItems: 'center', gap: .5, minWidth: 0 }}>
+            <svg aria-hidden width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={kind === 'thick' ? 2.6 : 1.6} strokeDasharray={kind === 'dashedCurve' ? '3 2' : undefined} strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>
+            <span>{name}</span>
+          </Box>
+        </Button>)}
       </Box>
   </Stack>;
 }

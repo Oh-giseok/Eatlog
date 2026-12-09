@@ -1,5 +1,7 @@
 # 물리 마이그레이션
 
+`0024_store_memberships.sql`은 매장별 전화번호 고유 멤버십, 최초 가입 쿠폰 1회, 결제별 혜택 귀속과 포인트 원장을 추가합니다. 기존 `store_customers`의 전화번호 없는 앱/익명 연계 행은 그대로 보존합니다. `pgcrypto` 확장을 사용하며 API는 기존 `EATLOG_PERSON_KEY_SECRET`으로 전화번호 조회값과 암호문을 만듭니다. 각자 API 환경에 안정적인 32자 이상 비밀값을 유지하고 `scripts/migrate_auth.py`로 적용합니다. 화면 연결은 후속 작업입니다. [시연 계약](../../docs/architecture/store-membership-demo-contract-2026-12-09.md)을 참고합니다.
+
 `0019_ai_conversations.sql`은 C13/M16의 작성 계정·모드·매장 범위에 고정된 30일 대화, 요청 키별 진행 상태와 순서 있는 메시지를 만든다. 대화 삭제·만료 정리 시 하위 기록이 함께 삭제된다. 배포 환경에서는 `scripts/purge_ai_sessions.py`를 매일 실행해 API 트래픽이 없는 동안에도 만료 원문을 물리 삭제한다. [AI 1~2단계 계약](../../docs/architecture/ai-conversations-stage-1-2-contract.md)을 참고한다.
 `0020_ai_execution_audit.sql`은 본문·도구 인자·조회 결과 없이 AI 실행/도구 상태·시간·토큰 수·오류 코드의 30일 기록을 만든다. 같은 정리 스크립트가 만료 실행 기록도 삭제한다. [AI 3~4단계 계약](../../docs/architecture/ai-read-tools-and-audit-stage-3-4.md)을 참고한다.
 
