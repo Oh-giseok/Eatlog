@@ -68,6 +68,8 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
   const admissions = day && data.waiting?.filter((row) => row.status === 'admitted' && row.service_date === day.local_date);
   const todayReport = data.report?.daily.at(-1);
   const sales = todayReport?.paid_totals_by_currency ?? [];
+  const refunds = todayReport?.refund_totals_by_currency ?? [];
+  const net = todayReport?.net_totals_by_currency ?? [];
   const tableCounts = data.tables && [
     data.tables.filter((table) => !table.is_blocked && !table.is_occupied).length,
     data.tables.filter((table) => table.is_blocked && !table.is_occupied).length,
@@ -81,7 +83,7 @@ export function CrmDashboard({ storeId, storeName, onOpenPos, onExport, onReserv
     { label: '오늘 예약', icon: 'calendar', value: amount(reservations?.length ?? null, '건', data.reservations?.length === 200), detail: reservations ? '오늘 예약 목록 기준' : failed },
     { label: '현재 웨이팅', icon: 'people', value: amount(queue?.length ?? null, '팀', data.waiting?.length === 200), detail: queue ? '대기·호출 중인 팀' : failed },
     { label: '오늘 방문', icon: 'shop', value: amount(todayReport?.visitor_count ?? null, '명'), detail: todayReport ? '실제 입장한 방문 인원' : failed },
-    { label: '오늘 매출', icon: 'sales', value: todayReport ? (sales.length ? sales.map((item) => reportAmount(item.paid_amount, item.currency)).join(' · ') : '₩0') : '—', detail: todayReport ? '가상 POS 결제일 기준 · 환불 미반영' : failed },
+    { label: '오늘 매출', icon: 'sales', value: todayReport ? `순매출 ${net.length ? net.map((item) => reportAmount(item.net_amount, item.currency)).join(' · ') : sales.length ? sales.map((item) => reportAmount(item.paid_amount, item.currency)).join(' · ') : '₩0'}` : '—', detail: todayReport ? `결제 ${sales.length ? sales.map((item) => reportAmount(item.paid_amount, item.currency)).join(' · ') : '₩0'} · 환불 ${refunds.length ? refunds.map((item) => reportAmount(item.refund_amount, item.currency)).join(' · ') : '₩0'}` : failed },
   ] as const;
   return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
     <CrmPageHeading title="대시보드" description={`${storeName} 운영과 고객관리를 한곳에서 확인하세요.`}>

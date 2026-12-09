@@ -18,7 +18,8 @@ type Note = { id: string; author_account_id: string; body: string; created_at: s
 type VisitCustomer = { visit_customer_id: string; store_customer_id: string; display_name: string; party_role: string; personal_payments?: { currency: string; amount: string }[] };
 type CrmVisit = { visit: Visit; customers: VisitCustomer[]; orders: { id: string; status: string; currency: string; net_amount: string; paid_amount: string }[]; payment_totals_by_currency: { currency: string; paid_amount: string; attributed_amount: string; unattributed_amount: string }[] };
 type PosVisit = { visit: { visit_id: string; store_id: string; status: string; table_id: string; verified_store_customer_id?: string | null }; orders: PosOrder[] };
-type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: { id: string; amount: string; currency: string; method_code: string; status: string; paid_at: string }[] };
+type PosPayment = { id: string; amount: string; refunded_amount: string; refundable_amount: string; currency: string; method_code: string; status: string; paid_at: string };
+type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: PosPayment[] };
 type MenuLine = { menu_item_id: string; quantity: string };
 type PosTable = {
   table_id: string; label: string; min_capacity: number; max_capacity: number;
@@ -119,6 +120,9 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [paymentAmounts, setPaymentAmounts] = React.useState<Record<string, string>>({});
   const [paymentMethods, setPaymentMethods] = React.useState<Record<string, string>>({});
   const [payerIds, setPayerIds] = React.useState<Record<string, string>>({});
+  const [refundTarget, setRefundTarget] = React.useState<{ orderId: string; payment: PosPayment } | null>(null);
+  const [refundAmount, setRefundAmount] = React.useState('');
+  const [refundReason, setRefundReason] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [orderToCancel, setOrderToCancel] = React.useState<PosOrder | null>(null);
@@ -127,6 +131,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [customersDenied, setCustomersDenied] = React.useState(false);
   const orderKeys = React.useRef(new Map<string, string>());
   const paymentKeys = React.useRef(new Map<string, string>());
+  const refundKeys = React.useRef(new Map<string, string>());
   const cancelKeys = React.useRef(new Map<string, string>());
 
   const loadVisits = React.useCallback(async (quiet = false) => {
@@ -263,6 +268,23 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     ]);
     if (pos.status === 'fulfilled') setPosVisit(pos.value);
     if (crm.status === 'fulfilled') setCrmVisit(crm.value);
+  };
+
+  const refundPayment = async () => {
+    if (!selectedVisitId || !refundTarget) return;
+    const amount = refundAmount.trim(); const reason = refundReason.trim();
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || Number(amount) > Number(refundTarget.payment.refundable_amount) || !reason) {
+      setError('환불 가능 금액 이내로 금액을 입력하고 사유를 작성해 주세요.'); return;
+    }
+    const fingerprint = JSON.stringify({ visit: selectedVisitId, order: refundTarget.orderId, payment: refundTarget.payment.id, amount, reason });
+    const source_key = refundKeys.current.get(fingerprint) || makeKey(); refundKeys.current.set(fingerprint, source_key);
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(refundTarget.orderId)}/payments/${pathId(refundTarget.payment.id)}/refunds`, { method: 'POST', body: JSON.stringify({ source_key, amount, reason }) });
+      refundKeys.current.delete(fingerprint); setRefundTarget(null); setRefundAmount(''); setRefundReason('');
+      await refreshPos(); setNotice('환불을 기록했습니다. 방문 결제 내역을 새로 조회했습니다.');
+    } catch (cause) { setError(errorText(cause, 'pos.manage')); }
+    finally { setBusy(false); }
   };
 
   const departVisit = async () => {
@@ -515,7 +537,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               <Typography variant="caption" color="text.secondary">{toLocalTime(order.ordered_at)} · 주문 ID {order.id}</Typography>
               {order.status === 'placed' && order.payments.length === 0 && <Button color="error" size="small" onClick={() => setOrderToCancel(order)}>주문 취소</Button>}
               <Divider sx={{ my: 1.25 }} /><Typography variant="subtitle2" fontWeight={700}>결제 내역</Typography>
-              {order.payments.length ? order.payments.map((payment) => <Stack key={payment.id} direction="row" justifyContent="space-between" sx={{ py: .6, borderBottom: '1px solid #edf0ef' }}><Typography variant="body2">{payment.method_code} · {payment.status}</Typography><Typography variant="body2" fontWeight={700}>{currency(payment.amount, payment.currency)}</Typography></Stack>) : <Typography variant="body2" color="text.secondary" sx={{ py: .75 }}>아직 결제 기록이 없습니다.</Typography>}
+              {order.payments.length ? order.payments.map((payment) => <Stack key={payment.id} direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', sm: 'center' }} gap={.75} sx={{ py: .75, borderBottom: '1px solid #edf0ef' }}><Box><Typography variant="body2">{payment.method_code} · {payment.status} · 결제 {currency(payment.amount, payment.currency)}</Typography><Typography variant="caption" color="text.secondary">환불 {currency(payment.refunded_amount ?? '0', payment.currency)} · 환불 가능 {currency(payment.refundable_amount ?? payment.amount, payment.currency)}</Typography></Box>{Number(payment.refundable_amount ?? 0) > 0 && payment.status === 'paid' && <Button size="small" color="error" variant="outlined" onClick={() => { setRefundTarget({ orderId: order.id, payment }); setRefundAmount(payment.refundable_amount); setRefundReason(''); }}>환불</Button>}</Stack>) : <Typography variant="body2" color="text.secondary" sx={{ py: .75 }}>아직 결제 기록이 없습니다.</Typography>}
               {order.status !== 'cancelled' && remaining > 0 && <><Divider sx={{ my: 1.25 }} /><Typography variant="subtitle2" fontWeight={700}>결제 금액 추가</Typography><Stack spacing={1} sx={{ mt: 1 }}>
                 <TextField fullWidth size="small" label={`결제 금액 · 최대 ${remaining.toFixed(2)}`} value={paymentAmounts[order.id] || ''} onChange={(event) => setPaymentAmounts((current) => ({ ...current, [order.id]: event.target.value }))} inputProps={{ inputMode: 'decimal' }} />
                 <TextField fullWidth select size="small" label="결제 수단" value={paymentMethods[order.id] || 'card'} onChange={(event) => setPaymentMethods((current) => ({ ...current, [order.id]: event.target.value }))}><MenuItem value="card">카드</MenuItem><MenuItem value="cash">현금</MenuItem><MenuItem value="transfer">이체</MenuItem></TextField>
@@ -526,6 +548,15 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
           }) : <PosEmpty icon="card" minHeight={160} title="이 방문에 등록된 주문이 없습니다." detail="주문 입력 후 결제를 기록할 수 있습니다." />}
         </CardContent></Card>
       </Box>
+      <Dialog open={Boolean(refundTarget)} onClose={() => { if (!busy) setRefundTarget(null); }} fullWidth maxWidth="xs">
+        <DialogTitle>결제 환불</DialogTitle>
+        <DialogContent><Stack spacing={1.5} sx={{ pt: 1 }}>
+          <Typography variant="body2" color="text.secondary">환불 가능 금액: {refundTarget && currency(refundTarget.payment.refundable_amount, refundTarget.payment.currency)}</Typography>
+          <TextField autoFocus fullWidth size="small" type="number" label="환불 금액" value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputProps={{ min: 0.01, max: refundTarget?.payment.refundable_amount, step: '0.01' }} />
+          <TextField fullWidth size="small" label="환불 사유" value={refundReason} onChange={(event) => setRefundReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline minRows={2} />
+        </Stack></DialogContent>
+        <DialogActions><Button disabled={busy} onClick={() => setRefundTarget(null)}>닫기</Button><Button color="error" variant="contained" disabled={busy || !refundAmount || !refundReason.trim()} onClick={() => void refundPayment()}>{busy ? '처리 중…' : '환불 기록'}</Button></DialogActions>
+      </Dialog>
     </> : <>
       <CrmMetricCards items={[
         { label: '전체 고객', value: customerMetric(customers.length), detail: customers.length === 100 ? '최근 조회 최대 100명' : '조회 가능한 매장 고객', icon: 'people' },
