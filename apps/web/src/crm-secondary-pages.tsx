@@ -39,24 +39,71 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
   const [detail, setDetail] = React.useState<ComplaintDetail | null>(null);
   const [error, setError] = React.useState(false);
   const [detailError, setDetailError] = React.useState(false);
+  const [reply, setReply] = React.useState('');
+  const [revision, setRevision] = React.useState(0);
+  const [action, setAction] = React.useState<'reply' | 'resolve' | null>(null);
+  const [feedback, setFeedback] = React.useState<{ severity: 'success' | 'error'; message: string } | null>(null);
+  const writeInFlight = React.useRef(false);
+  const replyKeys = React.useRef(new Map<string, string>());
   const base = `/stores/${encodeURIComponent(storeId)}/complaints`;
+  const detailPath = `${base}/${encodeURIComponent(selected)}`;
   React.useEffect(() => {
     const controller = new AbortController();
     setError(false);
-    void bookingRequest<Complaint[]>(base, { signal: controller.signal }).then(setRows).catch(() => {
+    void bookingRequest<Complaint[]>(base, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setRows(result);
+    }).catch(() => {
       if (!controller.signal.aborted) { setError(true); setRows(null); }
     });
     return () => controller.abort();
-  }, [base, refresh]);
+  }, [base, refresh, revision]);
   React.useEffect(() => {
     setDetail(null); setDetailError(false);
     if (!selected) return;
     const controller = new AbortController();
-    void bookingRequest<ComplaintDetail>(`${base}/${encodeURIComponent(selected)}`, { signal: controller.signal }).then(setDetail).catch(() => {
+    void bookingRequest<ComplaintDetail>(detailPath, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setDetail(result);
+    }).catch(() => {
       if (!controller.signal.aborted) setDetailError(true);
     });
     return () => controller.abort();
-  }, [base, selected, refresh]);
+  }, [detailPath, selected, refresh, revision]);
+
+  const selectComplaint = (id: string) => {
+    if (writeInFlight.current || id === selected) return;
+    setSelected(id);
+    setReply('');
+    setFeedback(null);
+  };
+
+  const updateComplaint = async (operation: 'reply' | 'resolve') => {
+    const body = reply.trim();
+    if (writeInFlight.current || !detail || detail.id !== selected ||
+      (operation === 'reply' ? !body || body.length > 4000 : detail.status !== 'open')) return;
+    writeInFlight.current = true;
+    setAction(operation);
+    setFeedback(null);
+    try {
+      if (operation === 'reply') {
+        const fingerprint = JSON.stringify([selected, body]);
+        const request_key = replyKeys.current.get(fingerprint) ?? crypto.randomUUID();
+        replyKeys.current.set(fingerprint, request_key);
+        await bookingRequest(`${detailPath}/messages`, { method: 'POST', body: JSON.stringify({ request_key, visibility: 'public', body }) });
+        replyKeys.current.delete(fingerprint);
+        setReply('');
+      } else {
+        await bookingRequest(`${detailPath}/resolve`, { method: 'POST' });
+      }
+      setDetail(null);
+      setRevision(value => value + 1);
+      setFeedback({ severity: 'success', message: operation === 'reply' ? '공개 답변을 등록했습니다.' : '접수를 처리 완료했습니다.' });
+    } catch {
+      setFeedback({ severity: 'error', message: operation === 'reply' ? '공개 답변을 등록하지 못했습니다. 다시 시도해 주세요.' : '처리 완료에 실패했습니다. 다시 시도해 주세요.' });
+    } finally {
+      writeInFlight.current = false;
+      setAction(null);
+    }
+  };
   const term = query.trim().toLocaleLowerCase();
   const visible = rows?.filter((row) => row.id.toLowerCase().includes(term) || row.subject.toLocaleLowerCase().includes(term)) ?? [];
   const count = (status: string) => {
@@ -71,7 +118,7 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
       { label: '처리 완료', value: count('resolved'), detail: '처리가 완료된 접수', icon: 'check' },
     ]} />
     <Stack direction="row" gap={1.25} flexWrap="wrap">
-      <TextField size="small" placeholder="제목·접수번호 검색" value={query} onChange={(event) => { setQuery(event.target.value); setSelected(''); }} inputProps={{ 'aria-label': '제목·접수번호 검색' }} InputProps={crmSearchAdornment} sx={{ flex: '0 1 340px' }} />
+      <TextField size="small" placeholder="제목·접수번호 검색" value={query} disabled={Boolean(action)} onChange={(event) => { setQuery(event.target.value); selectComplaint(''); }} inputProps={{ 'aria-label': '제목·접수번호 검색' }} InputProps={crmSearchAdornment} sx={{ flex: '0 1 340px' }} />
       <Button variant="outlined" disabled startIcon={<CrmGlyph name="calendar" />}>기간 선택</Button>
       <Button variant="outlined" disabled startIcon={<CrmGlyph name="filter" />}>필터</Button>
     </Stack>
@@ -90,7 +137,7 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>{new Date(row.created_at).toLocaleString('ko-KR')}</TableCell>
                 <TableCell>{row.submitted_by_account_id.slice(0, 8)}</TableCell>
                 <TableCell component="th" scope="row" sx={{ overflowWrap: 'anywhere' }}>
-                  <Button size="small" aria-pressed={row.id === selected} onClick={() => setSelected(row.id)} sx={{ textAlign: 'left', justifyContent: 'flex-start', p: 0 }}>{row.subject}</Button>
+                  <Button size="small" aria-pressed={row.id === selected} disabled={Boolean(action)} onClick={() => selectComplaint(row.id)} sx={{ textAlign: 'left', justifyContent: 'flex-start', p: 0 }}>{row.subject}</Button>
                   <Typography variant="caption" display="block" color="text.secondary">{row.id.slice(0, 8)}</Typography>
                 </TableCell>
                 <TableCell><Chip size="small" label={complaintLabels[row.status] ?? row.status} /></TableCell>
@@ -100,8 +147,9 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
       </CrmReviewCard>
       <Stack spacing={2}>
         <CrmReviewCard title="접수 상세">
+          {feedback && <Alert severity={feedback.severity} sx={{ mb: 1.5 }}>{feedback.message}</Alert>}
           {!selected ? <CrmReviewEmpty icon="note" title="목록에서 불편 접수를 선택하세요." detail="선택한 접수의 내용, 처리 상태, 메시지 이력을 확인할 수 있습니다." /> :
-            detailError ? <Alert severity="error">접수 상세를 불러오지 못했습니다.</Alert> : !detail ? <Typography>접수 상세를 불러오는 중입니다.</Typography> :
+            detailError ? <Alert severity="error">접수 상세를 불러오지 못했습니다.</Alert> : !detail || detail.id !== selected ? <Typography>접수 상세를 불러오는 중입니다.</Typography> :
               <Stack spacing={1.5} sx={{ overflowWrap: 'anywhere' }}>
                 <Typography fontWeight={800}>{detail.subject} · {complaintLabels[detail.status] ?? detail.status}</Typography>
                 <Typography sx={{ whiteSpace: 'pre-wrap' }}>{detail.body}</Typography>
@@ -109,6 +157,20 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
                   <Typography variant="caption" color="text.secondary">{message.visibility === 'public' ? '고객 공개' : message.visibility === 'internal' ? '매장 내부' : message.visibility}</Typography>
                   <Typography sx={{ whiteSpace: 'pre-wrap' }}>{message.body}</Typography>
                 </Box>)}
+                <Stack component="form" spacing={1} aria-label="고객 공개 답변 등록" onSubmit={event => {
+                  event.preventDefault();
+                  void updateComplaint('reply');
+                }}>
+                  <TextField fullWidth label="고객 공개 답변" multiline minRows={3} value={reply} disabled={Boolean(action)}
+                    inputProps={{ maxLength: 4000 }} onChange={event => setReply(event.target.value)} />
+                  <Stack direction="row" justifyContent="flex-end" flexWrap="wrap" gap={1}>
+                    <Button type="button" variant="outlined" disabled={Boolean(action) || detail.status !== 'open'}
+                      onClick={() => void updateComplaint('resolve')}>{action === 'resolve' ? '처리 중…' : '처리 완료'}</Button>
+                    <Button type="submit" variant="contained" disabled={Boolean(action) || !reply.trim()}>
+                      {action === 'reply' ? '등록 중…' : '답변 등록'}
+                    </Button>
+                  </Stack>
+                </Stack>
               </Stack>}
         </CrmReviewCard>
         <CrmReviewCard title="처리 가이드">
@@ -116,7 +178,6 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
             <li>접수 내용과 처리 상태를 확인하세요.</li>
             <li>고객에게 공개된 메시지와 매장 내부 기록을 확인하세요.</li>
           </Box>
-          <Typography variant="caption" color="text.secondary">이 화면의 답변 작성과 처리 완료 버튼은 아직 연결되지 않았습니다.</Typography>
         </CrmReviewCard>
       </Stack>
     </Box>
