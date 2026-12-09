@@ -54,7 +54,8 @@ function Icon({ name, size = 20, strokeWidth = name === 'my' ? 1.5 : 1.8 }: { na
     ticket: <><path d="M3 7a2 2 0 0 0 0 4v2a2 2 0 0 0 0 4v2h18v-2a2 2 0 0 1 0-4v-2a2 2 0 0 1 0-4V7H3Z" /><path d="M12 8v2m0 3v3" /></>,
     gift: <><rect x="3" y="10" width="18" height="11" rx="1" /><path d="M2 7h20v3H2zM12 7v14M12 7H8a2 2 0 1 1 2-2c0 1.3 2 2 2 2Zm0 0h4a2 2 0 1 0-2-2c0 1.3-2 2-2 2Z" /></>,
     menu: <><path d="M4 6h16M4 12h16M4 18h16" /></>,
-    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,  };
+    history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
+  };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">
       {icons[name]}
@@ -164,7 +165,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
                       <Box aria-hidden="true" sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="pin" size={19} /></Box>
                       <Box sx={{ flex: 1, minWidth: 0 }}>
                         <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
-                        <Typography variant="caption" color="text.secondary" noWrap>서울 {store.neighborhood} · {store.specialty}</Typography>
+                        <Typography variant="caption" color="text.secondary" noWrap>수원 {store.neighborhood} · {store.specialty}</Typography>
                       </Box>
                     </Box>)}
                   </Stack>
@@ -209,7 +210,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
                   {demoRestaurants.filter((store) => store.priceBand === index).slice(0, showAllPriceStores && priceRangeIndex === index ? undefined : 5).map((store) =>
                     <Box key={store.id} sx={{ minHeight: 62, display: 'flex', alignItems: 'center', gap: 1 }}>
                       <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="plate" size={19} /></Box>
-                      <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{store.category} · 서울 {store.neighborhood} · {store.specialty}</Typography></Box>
+                      <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{store.category} · 수원 {store.neighborhood} · {store.specialty}</Typography></Box>
                     </Box>)}
                 </Stack>
               </SwiperSlide>)}
@@ -231,36 +232,27 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
   );
 }
 
-// API(StoreSearchResult)는 현재 id·name·address만 준다. 나머지 필드는 백엔드 확장 전까지 선택값으로 두고, 없으면 해당 줄을 숨긴다.
-type NearbyStore = { id: string; name: string; address: string; neighborhood?: string; category?: string; rating?: string; reviewCount?: number; thumbnail?: string; previewEmoji?: string; previewTone?: string; isPreview?: boolean };
-const suwonNearbyPreview: NearbyStore[] = [
-  { id: 'preview-suwon-1', name: '행궁동 온기식탁', address: '수원시 팔달구 정조로', neighborhood: '행궁동', category: '한식', rating: '4.8', reviewCount: 175, previewEmoji: '🍲', previewTone: '#F1D8C5', isPreview: true },
-  { id: 'preview-suwon-2', name: '수원 화로정', address: '수원시 팔달구 행궁로', neighborhood: '팔달구', category: '고기구이', rating: '4.4', reviewCount: 188, previewEmoji: '🥩', previewTone: '#E9D8D1', isPreview: true },
-  { id: 'preview-suwon-3', name: '광교 마루키친', address: '수원시 영통구 광교중앙로', neighborhood: '광교', category: '이탈리아음식', rating: '5.0', reviewCount: 422, previewEmoji: '🍝', previewTone: '#E9E3C9', isPreview: true },
-  { id: 'preview-suwon-4', name: '인계동 면가', address: '수원시 팔달구 권광로', neighborhood: '인계동', category: '일식', rating: '4.5', reviewCount: 96, previewEmoji: '🍜', previewTone: '#D8E7DD', isPreview: true },
-  { id: 'preview-suwon-5', name: '영통 브런치룸', address: '수원시 영통구 봉영로', neighborhood: '영통', category: '브런치', rating: '4.6', reviewCount: 64, previewEmoji: '🥞', previewTone: '#EFE3CF', isPreview: true },
-];
+// GET /customer/discovery/stores 응답. 현재 API는 id·name·address만 준다.
+// 나머지는 백엔드에 확장을 요청한 필드이며, 오기 전까지는 값이 없으면 해당 줄을 숨긴다.
+type NearbyStore = { id: string; name: string; address: string; neighborhood?: string | null; category?: string | null; rating?: number | null; review_count?: number | null; thumbnail_url?: string | null };
 
 function NearbyStoreCard({ store, onOpen }: { store: NearbyStore; onOpen: (id: string) => void }) {
   const area = store.neighborhood || store.address;
   const subtitle = [area, store.category].filter(Boolean).join(' · ');
-  const body = <>
-    <Box sx={{ position: 'relative', width: '100%', aspectRatio: '1 / 1', borderRadius: '10px', overflow: 'hidden', bgcolor: store.previewTone || customerColors.secondaryBackground, display: 'grid', placeItems: 'center' }}>
-      {store.thumbnail ? <Box component="img" src={store.thumbnail} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>{store.previewEmoji || '🍽️'}</Typography>}
-      {store.isPreview && <Box sx={{ position: 'absolute', top: 0, left: 0, px: .9, py: .4, borderBottomRightRadius: 6, bgcolor: 'rgba(16,24,32,.72)', color: '#fff', fontSize: 11, fontWeight: 700, lineHeight: 1.3 }}>예시</Box>}
-    </Box>
-    <Typography variant="body2" fontWeight={800} noWrap sx={{ mt: 1 }}>{store.name}</Typography>
-    {subtitle && <Typography variant="caption" color="text.secondary" noWrap component="p" sx={{ mt: .25 }}>{subtitle}</Typography>}
-    {store.rating && <Stack direction="row" alignItems="center" gap={.4} sx={{ mt: .5 }}>
-      <Typography aria-hidden sx={{ color: '#F5B400', fontSize: 15, lineHeight: 1 }}>★</Typography>
-      <Typography variant="body2" fontWeight={800} sx={{ lineHeight: 1 }}><Box component="span" sx={visuallyHidden}>별점 </Box>{store.rating}</Typography>
-      {store.reviewCount !== undefined && <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1 }}>({store.reviewCount.toLocaleString('ko-KR')}<Box component="span" sx={visuallyHidden}>개 리뷰</Box>)</Typography>}
-    </Stack>}
-  </>;
-  return <Box component="article" sx={{ position: 'relative' }}>
-    {store.isPreview
-      ? <Box>{body}</Box>
-      : <ButtonBase onClick={() => onOpen(store.id)} aria-label={`${store.name} 매장 보기`} sx={{ display: 'block', width: '100%', textAlign: 'left', borderRadius: '10px' }}>{body}</ButtonBase>}
+  const hasRating = typeof store.rating === 'number';
+  return <Box component="article">
+    <ButtonBase onClick={() => onOpen(store.id)} aria-label={`${store.name} 매장 보기`} sx={{ display: 'block', width: '100%', textAlign: 'left', borderRadius: '10px' }}>
+      <Box sx={{ width: '100%', aspectRatio: '1 / 1', borderRadius: '10px', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, display: 'grid', placeItems: 'center' }}>
+        {store.thumbnail_url ? <Box component="img" src={store.thumbnail_url} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>🍽️</Typography>}
+      </Box>
+      <Typography variant="body2" fontWeight={800} noWrap sx={{ mt: 1 }}>{store.name}</Typography>
+      {subtitle && <Typography variant="caption" color="text.secondary" noWrap component="p" sx={{ mt: .25 }}>{subtitle}</Typography>}
+      {hasRating && <Stack direction="row" alignItems="center" gap={.4} sx={{ mt: .5 }}>
+        <Typography aria-hidden sx={{ color: '#F5B400', fontSize: 15, lineHeight: 1 }}>★</Typography>
+        <Typography variant="body2" fontWeight={800} sx={{ lineHeight: 1 }}><Box component="span" sx={visuallyHidden}>별점 </Box>{store.rating!.toFixed(1)}</Typography>
+        {typeof store.review_count === 'number' && <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1 }}>({store.review_count.toLocaleString('ko-KR')}<Box component="span" sx={visuallyHidden}>개 리뷰</Box>)</Typography>}
+      </Stack>}
+    </ButtonBase>
   </Box>;
 }
 
@@ -277,16 +269,15 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
     const params = new URLSearchParams();
     if ('region' in location) params.set('region', location.region);
     else { params.set('latitude', String(location.latitude)); params.set('longitude', String(location.longitude)); }
-    const preview = import.meta.env.DEV ? suwonNearbyPreview : [];
-    setStores(preview); setLoading(true); setError('');
+    setStores([]); setLoading(true); setError('');
     fetch(`/api/customer/discovery/stores?${params.toString()}`, { credentials: 'include', signal: controller.signal })
       .then(async (response) => {
         const body = await response.json().catch(() => null);
         if (!response.ok) throw new Error('주변 매장을 불러오지 못했어요.');
         return body as NearbyStore[];
       })
-      .then((items) => { if (!controller.signal.aborted) setStores(items.length ? items : preview); })
-      .catch((cause: unknown) => { if (!controller.signal.aborted) { setStores(preview); if (!preview.length) setError(cause instanceof Error ? cause.message : '주변 매장을 불러오지 못했어요.'); } })
+      .then((items) => { if (!controller.signal.aborted) setStores(items); })
+      .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '주변 매장을 불러오지 못했어요.'); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [locationKey]);
@@ -297,7 +288,7 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
     <Stack direction="row" alignItems="center" gap={.25} sx={{ position: 'relative', pr: 2, mb: .5 }}>
       <Typography id="nearby-restaurants-title" variant="subtitle1" fontWeight={800}>{label} 지금 갈 수 있는 맛집</Typography>
       <Box sx={{ position: 'relative', flexShrink: 0 }}>
-        <IconButton size="small" aria-label="위치별 매장 안내" aria-expanded={showLocationInfo} onClick={() => setShowLocationInfo((open) => !open)} sx={{ width: 26, height: 26, color: customerColors.secondaryText }}>
+        <IconButton size="small" aria-label="위치별 매장 안내" aria-expanded={showLocationInfo} onClick={() => setShowLocationInfo((open) => !open)} sx={{ width: 26, height: 26, pl: 0, color: customerColors.secondaryText }}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></svg>
         </IconButton>
         {showLocationInfo && <Box aria-hidden sx={{ position: 'absolute', zIndex: 6, left: '50%', bottom: 'calc(100% + 4px)', width: 8, height: 8, bgcolor: customerColors.navy, transform: 'translateX(-50%) rotate(45deg)' }} />}
@@ -306,6 +297,7 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
         <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.5 }}>상단 위치 버튼에서 지역이나 현재 위치를 선택하면 가까운 매장을 보여드려요.</Typography>
       </Paper>}
     </Stack>
+    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>선택한 위치에서 가까운 매장을 한눈에 둘러보세요.</Typography>
     {location && loading && stores.length === 0 ? <Box role="status" sx={{ minHeight: 150, display: 'grid', placeItems: 'center' }}><Stack direction="row" spacing={1} alignItems="center"><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">{label} 주변을 찾고 있어요.</Typography></Stack></Box>
       : error ? <Alert severity="error" sx={{ mr: 2, borderRadius: 2 }}>{error}</Alert>
         : location && stores.length === 0 ? <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .35 }}>이 위치에 공개된 매장이 아직 없어요.</Typography>
@@ -375,56 +367,66 @@ function LoginPage({ onAuthenticated }: { onAuthenticated: () => Promise<void> }
     const providerIcon = { position: 'absolute', left: { xs: 14, sm: 22 }, width: { xs: 23, sm: 32 }, height: { xs: 23, sm: 32 } } as const;
     const utilityStyle = { color: '#536477', fontSize: { xs: 14, sm: 18 }, py: 1, px: 1.5 } as const;
     return (
-      <Box component="main" sx={{ '--ticket-surround': '#f2f4f6', bgcolor: 'var(--ticket-surround)', minHeight: '100dvh',
-        display: 'flex', px: 2, py: 1.5 }}>
-        <Box component="section" aria-labelledby="eatlog-login-title" sx={{ width: '100%', maxWidth: 644, m: 'auto',
+      <Box component="main" sx={{
+        '--ticket-surround': '#f2f4f6', bgcolor: 'var(--ticket-surround)', minHeight: '100dvh',
+        display: 'flex', px: 2, py: 1.5
+      }}>
+        <Box component="section" aria-labelledby="eatlog-login-title" sx={{
+          width: '100%', maxWidth: 644, m: 'auto',
           bgcolor: '#fff', borderRadius: { xs: '24px', sm: '34px' }, overflow: 'hidden', textAlign: 'center', color: '#102841',
           zoom: 0.8,
           '@media (min-width: 600px) and (max-height: 800px)': { zoom: 0.74 },
           '@media (min-width: 600px) and (max-height: 720px)': { zoom: 0.68 },
           '@media (min-width: 600px) and (max-height: 680px)': { zoom: 0.62 },
           '@media (min-width: 600px) and (max-height: 620px)': { zoom: 0.6 },
-          '& .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-3px' } }}>
-        <Box sx={{ px: 2.5, pt: { xs: 2.75, sm: 5.25 }, pb: { xs: 4, sm: 7.5 } }}>
-          <Box component="img" src="/images/eatlog-logo.png" width={2159} height={728} alt="EatLog"
-            sx={{ display: 'block', width: { xs: 247, sm: 368 }, maxWidth: '100%', height: 'auto', mx: 'auto', mb: { xs: 2.5, sm: 5.5 } }} />
-          <Typography id="eatlog-login-title" component="h1" sx={{ fontSize: { xs: 28, sm: 44 }, lineHeight: 1.2, fontWeight: 850 }}>당신의 다음 맛집은?</Typography>
-          <Typography sx={{ mt: 1.25, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>맛집 찾기부터 예약까지, EatLog</Typography>
-        </Box>
+          '& .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-3px' }
+        }}>
+          <Box sx={{ px: 2.5, pt: { xs: 2.75, sm: 5.25 }, pb: { xs: 4, sm: 7.5 } }}>
+            <Box component="img" src="/images/eatlog-logo.png" width={2159} height={728} alt="EatLog"
+              sx={{ display: 'block', width: { xs: 247, sm: 368 }, maxWidth: '100%', height: 'auto', mx: 'auto', mb: { xs: 2.5, sm: 5.5 } }} />
+            <Typography id="eatlog-login-title" component="h1" sx={{ fontSize: { xs: 28, sm: 44 }, lineHeight: 1.2, fontWeight: 850 }}>당신의 다음 맛집은?</Typography>
+            <Typography sx={{ mt: 1.25, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>맛집 찾기부터 예약까지, EatLog</Typography>
+          </Box>
 
-        <Box aria-hidden="true" sx={{ '--ticket-notch': { xs: '28px', sm: '40px' }, position: 'relative', height: '1px',
-          '&::before, &::after': { content: '""', position: 'absolute', top: '50%', width: 'var(--ticket-notch)', height: 'var(--ticket-notch)',
-            bgcolor: 'var(--ticket-surround)', borderRadius: '50%' },
-          '&::before': { left: 0, transform: 'translate(-50%, -50%)' },
-          '&::after': { right: 0, transform: 'translate(50%, -50%)' } }}>
-          <Box sx={{ mx: { xs: '20px', sm: '28px' }, height: '1px', background: 'repeating-linear-gradient(to right, #c7beb1 0 9px, transparent 9px 16px)' }} />
-        </Box>
+          <Box aria-hidden="true" sx={{
+            '--ticket-notch': { xs: '28px', sm: '40px' }, position: 'relative', height: '1px',
+            '&::before, &::after': {
+              content: '""', position: 'absolute', top: '50%', width: 'var(--ticket-notch)', height: 'var(--ticket-notch)',
+              bgcolor: 'var(--ticket-surround)', borderRadius: '50%'
+            },
+            '&::before': { left: 0, transform: 'translate(-50%, -50%)' },
+            '&::after': { right: 0, transform: 'translate(50%, -50%)' }
+          }}>
+            <Box sx={{ mx: { xs: '20px', sm: '28px' }, height: '1px', background: 'repeating-linear-gradient(to right, #c7beb1 0 9px, transparent 9px 16px)' }} />
+          </Box>
 
-        <Box sx={{ px: { xs: 2.75, sm: 5.5 }, pt: { xs: 3.5, sm: 5.75 }, pb: { xs: 3.5, sm: 8 } }}>
-          <Typography component="h2" sx={{ fontSize: { xs: 24, sm: 34 }, fontWeight: 850, lineHeight: 1.25 }}>간편 로그인</Typography>
-          <Typography sx={{ mt: { xs: 1, sm: 1.5 }, mb: { xs: 2.5, sm: 4 }, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>자주 사용하는 계정으로 시작하세요.</Typography>
-          <Stack spacing={{ xs: 1.25, sm: 2.25 }}>
-            <Button fullWidth onClick={() => socialLogin('kakao')} sx={{ ...buttonStyle, bgcolor: '#fee500', color: '#211700', '&:hover': { bgcolor: '#f4dc00' } }}>
-              <Box component="img" src="/images/kakao-talk.svg" alt="" draggable={false} sx={providerIcon} />카카오로 시작하기
-            </Button>
-            <Button fullWidth onClick={() => socialLogin('naver')} sx={{ ...buttonStyle, bgcolor: '#03c75a', color: '#fff', '&:hover': { bgcolor: '#02b350' } }}>
-              <Box component="span" aria-hidden="true" sx={{ ...providerIcon, display: 'grid', placeItems: 'center', fontFamily: 'Arial, sans-serif', fontSize: { xs: 23, sm: 32 }, fontWeight: 900, lineHeight: 1 }}>N</Box>네이버로 시작하기
-            </Button>
-            <Button fullWidth onClick={() => socialLogin('google')} sx={{ ...buttonStyle, bgcolor: '#fff', color: '#202124', border: '1px solid #d6dde5', '&:hover': { bgcolor: '#f7f8f8' } }}>
-              <Box component="img" src="/images/google-g.svg" alt="" draggable={false} sx={providerIcon} />구글로 시작하기
-            </Button>
-          </Stack>
-          <Stack direction="row" alignItems="center" justifyContent="center"
-            sx={{ mt: { xs: 2, sm: 3.75 }, pt: { xs: 1.5, sm: 4.25 }, borderTop: '1px solid #dcd4c7',
-              '& > button': { flex: '0 1 45%' } }}>
-            {import.meta.env.DEV && <>
-              <Button onClick={openPhoneLogin} sx={utilityStyle}>기존 로컬 계정 이전</Button>
-              <Box aria-hidden="true" sx={{ width: '1px', height: 24, bgcolor: '#d0cbc4', flexShrink: 0 }} />
-            </>}
-            <Button onClick={() => setMessage('고객센터는 서비스 준비 중입니다.')} sx={utilityStyle}>고객센터</Button>
-          </Stack>
-          {message && <Alert severity="info" sx={{ mt: 1, textAlign: 'left' }}>{message}</Alert>}
-        </Box>
+          <Box sx={{ px: { xs: 2.75, sm: 5.5 }, pt: { xs: 3.5, sm: 5.75 }, pb: { xs: 3.5, sm: 8 } }}>
+            <Typography component="h2" sx={{ fontSize: { xs: 24, sm: 34 }, fontWeight: 850, lineHeight: 1.25 }}>간편 로그인</Typography>
+            <Typography sx={{ mt: { xs: 1, sm: 1.5 }, mb: { xs: 2.5, sm: 4 }, color: '#536477', fontSize: { xs: 15, sm: 20 } }}>자주 사용하는 계정으로 시작하세요.</Typography>
+            <Stack spacing={{ xs: 1.25, sm: 2.25 }}>
+              <Button fullWidth onClick={() => socialLogin('kakao')} sx={{ ...buttonStyle, bgcolor: '#fee500', color: '#211700', '&:hover': { bgcolor: '#f4dc00' } }}>
+                <Box component="img" src="/images/kakao-talk.svg" alt="" draggable={false} sx={providerIcon} />카카오로 시작하기
+              </Button>
+              <Button fullWidth onClick={() => socialLogin('naver')} sx={{ ...buttonStyle, bgcolor: '#03c75a', color: '#fff', '&:hover': { bgcolor: '#02b350' } }}>
+                <Box component="span" aria-hidden="true" sx={{ ...providerIcon, display: 'grid', placeItems: 'center', fontFamily: 'Arial, sans-serif', fontSize: { xs: 23, sm: 32 }, fontWeight: 900, lineHeight: 1 }}>N</Box>네이버로 시작하기
+              </Button>
+              <Button fullWidth onClick={() => socialLogin('google')} sx={{ ...buttonStyle, bgcolor: '#fff', color: '#202124', border: '1px solid #d6dde5', '&:hover': { bgcolor: '#f7f8f8' } }}>
+                <Box component="img" src="/images/google-g.svg" alt="" draggable={false} sx={providerIcon} />구글로 시작하기
+              </Button>
+            </Stack>
+            <Stack direction="row" alignItems="center" justifyContent="center"
+              sx={{
+                mt: { xs: 2, sm: 3.75 }, pt: { xs: 1.5, sm: 4.25 }, borderTop: '1px solid #dcd4c7',
+                '& > button': { flex: '0 1 45%' }
+              }}>
+              {import.meta.env.DEV && <>
+                <Button onClick={openPhoneLogin} sx={utilityStyle}>기존 로컬 계정 이전</Button>
+                <Box aria-hidden="true" sx={{ width: '1px', height: 24, bgcolor: '#d0cbc4', flexShrink: 0 }} />
+              </>}
+              <Button onClick={() => setMessage('고객센터는 서비스 준비 중입니다.')} sx={utilityStyle}>고객센터</Button>
+            </Stack>
+            {message && <Alert severity="info" sx={{ mt: 1, textAlign: 'left' }}>{message}</Alert>}
+          </Box>
         </Box>
       </Box>
     );
@@ -529,7 +531,7 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
 export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthenticated, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: CustomerPage; onPageChange: (page: CustomerPage) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; onAuthenticated: () => Promise<void>; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState<{ message: string; severity: 'info' | 'warning' | 'error' } | null>(null);
   const [searchQuery, setSearchQuery] = React.useState('');
-  const [location, setLocation] = React.useState<CustomerDiscoveryLocation | null>({ region: '서울' });
+  const [location, setLocation] = React.useState<CustomerDiscoveryLocation | null>({ region: '수원' });
   const [regionDialogOpen, setRegionDialogOpen] = React.useState(false);
   const [regionDraft, setRegionDraft] = React.useState('');
   const navigate = (next: CustomerPage) => { if (next === 'search') setSearchQuery(''); onPageChange(next); };
@@ -567,7 +569,7 @@ export function CustomerPages({ page, onPageChange, onAiStoreNavigate, onAuthent
         <DialogTitle>지역 선택</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>입력한 지역명이 주소에 포함된 공개 매장을 찾아요.</Typography>
-          <TextField autoFocus fullWidth label="시·군·구 또는 동" placeholder="예: 서울 강남구" value={regionDraft} onChange={(event) => setRegionDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') chooseRegion(); }} />
+          <TextField autoFocus fullWidth label="시·군·구 또는 동" placeholder="예: 수원 팔달구" value={regionDraft} onChange={(event) => setRegionDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') chooseRegion(); }} />
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setRegionDialogOpen(false)}>취소</Button>
