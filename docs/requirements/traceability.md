@@ -140,11 +140,14 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | M15 | 분석 결과 내보내기 | 매장 화면·대시보드 | analytics | report_metric_results, export_jobs, report_runs, media_assets, store_staff, audit_events | 미구현 |
 | M16 | 매장 AI 이용 | 매장 AI 진입·대화(1번 와이어프레임 대조표의 매장 AI 흐름) | ai, auth, store_crm, complaints | ai_sessions, ai_messages, ai_turns(0019), ai_execution_runs, ai_tool_events(0020), store_staff; ai_action_confirmations(논리 후보) | 부분 구현: 매장 고정 대화, 권한별 매장·예약·웨이팅·CRM 읽기 도구와 실행 메타데이터. 조회마다 매장 소속·역할을 재검사한다. 화면·실제 외부 모델 왕복은 미검증. [AI 3~4단계 계약](../architecture/ai-read-tools-and-audit-stage-3-4.md)·[V43](verification-scenarios.md)·[V44](verification-scenarios.md) |
 | M17 | 가상 POS 기록·입력 | 매장 B35 | store_visit_writes | visits, menu_items, sales_orders, sales_order_items, sales_order_events, payments, payment_customer_attributions | 부분 구현: 가상 POS 주문·수정·취소·결제를 방문 ID에 저장, 서버 가격·분할 결제 귀속·중복 키·첫 결제 후 변경 거부. 외부 POS 연동은 폐기; 환불·후속 화면 검증은 별도. [POS 계약](../architecture/crm-pos-handoff-contract-2026-12-04.md)·[V08](verification-scenarios.md) |
+
 | CX01 | 관심 매장·즐겨찾기 | 검토 후보 | 검토 대기 | x_favorites | 채택 미정 |
 | CX02 | 리뷰 | 고객 매장 상세 `customer-booking-flow.tsx`·`customer-review-list.tsx`, 매장 CRM `work-pages.tsx`·`crm-reviews.tsx` | reviews, review_replies | reviews, review_uploads, review_media, review_revisions, review_replies, review_reply_revisions, media_assets, store_staff | 백엔드 구현: 확인된 방문당 1개, 별점·글·영수증·현장 사진 필수, 삭제 후 재작성 거부, 본인 수정/삭제·매장 조회·공개 리뷰 조회. 매장 공개 답변 작성·수정·삭제 및 고객 매장 상세·CRM 리뷰 목록 연결. 브라우저 연속 시현 미검증. [V53](verification-scenarios.md) |
 | CX03 | 알레르기·제외 재료 설정 | 원본 검토 후보 | 구현 대상 제외 | x_dietary_items, x_user_dietary_preferences(원본 논리 ERD에만 존재) | **2026-12-07 폐기 확정:** 항목 사전과 개인 제외 재료 설정 모두 구현하지 않음 |
 
 원본에는 33개 기획 유즈케이스와 3개 검토 후보가 있습니다. 현재 CX03은 폐기, CX02는 채택·백엔드 구현, CX01은 검토 대기입니다. `미구현`에는 화면 틀·폴더 생성이 포함되지 않습니다. 기능 착수 시 화면 경로, API 경로, 물리 테이블, 테스트 링크를 행 단위로 추가합니다.
+
+2026-12-09 M06/M17 추가 주문 보정: 매장 B35에서 첫 주문 후 결제 전 추가 메뉴를 같은 `sales_orders.id`에 누적하는 `store_visit_writes` API를 구현했다. `sales_order_items`와 `sales_order_events`에 메뉴·가격 스냅샷 및 전후 변경 이력을 남기고 같은 요청 키의 중복 누적을 막는다. 기존 `payments`는 해당 주문 합계 한 번 결제를 지원한다. POS의 새 API 연결·누적 합계 표시는 **미구현**이며 [V57](verification-scenarios.md)은 API/DB만 검증했다.
 
 
 2026-12-03 고객 UI 시안: A01 로그인·가입 화면과 C01 고객 메인 화면을 apps/web/src/customer-pages.tsx에 구성한다. A01은 서버 인증 API가 일부 구현되어 있으나 프론트 화면·API 연동은 미완료이므로 기존 부분 구현 상태를 유지한다. C01은 예시 화면만 있으며 탐색 API와 실제 매장 데이터가 연결되지 않아 미구현으로 유지한다.
