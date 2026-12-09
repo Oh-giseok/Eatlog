@@ -5,16 +5,17 @@ import json
 from queue import Queue
 from threading import Thread
 from typing import Annotated, Literal
+from datetime import date
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
 from .agent import respond
 from . import audit
-from . import progress, write_preview
+from . import presentation, progress, write_preview, read_views, tools
 from .harness import CUSTOMER_PAGES, MERCHANT_PAGES, ScreenContext
 
 
@@ -38,8 +39,23 @@ class NewMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_key: UUID
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
-    answer_mode: Literal["auto", "realistic", "balanced", "creative"] = "auto"
+    answer_mode: Literal["auto", "realistic", "balanced", "data", "analysis", "strategy", "creative"] = "auto"
     screen_context: ScreenContext | None = None
+
+
+class ReadPageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["store_active_waitlist", "store_today_reservation_people", "store_field_customer_candidates", "store_customer_name_candidates",
+                  "store_current_visitor_people", "store_current_visits", "store_booking_status_list", "store_refunds",
+                  "store_menu_settings", "store_pos_menu", "store_layout_overview", "store_current_seats"]
+    offset: int = Field(ge=0, le=10000)
+    scope: Literal["all", "not_admitted", "cancelled", "no_show"] = "all"
+    name: str | None = None
+    query: str | None = None
+    booking_kind: Literal["reservation", "waitlist"] | None = None
+    status: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
 
 
 def not_found():
@@ -61,6 +77,22 @@ def check_store(conn, account_id: UUID, store_id: UUID):
         raise HTTPException(403, detail={"code": "STORE_ACCESS_DENIED"})
 
 
+def check_merchant_history_permissions(conn, account_id: UUID, store_id: UUID, session_id: UUID):
+    from ..store_visit_writes import authorize
+    from .tools import MERCHANT_SPECS
+    rows = conn.execute(
+        """SELECT response_json->'tools_used' AS tools_used FROM ai_turns
+           WHERE session_id=%s AND status='completed'
+             AND response_json->'tools_used' ?| %s::text[]""",
+        (session_id, list(MERCHANT_SPECS)),
+    ).fetchall()
+    needed = {permission for row in rows for name in (row["tools_used"] or [])
+              if name in MERCHANT_SPECS
+              for permission in MERCHANT_SPECS[name]["permissions"]}
+    for permission in sorted(needed):
+        authorize(conn, account_id, store_id, permission)
+
+
 def load_session(conn, session_id: UUID, account_id: UUID, *, lock=False, require_store=True):
     row = conn.execute(
         """SELECT id,account_id,mode,store_id,created_at,expires_at FROM ai_sessions
@@ -72,6 +104,7 @@ def load_session(conn, session_id: UUID, account_id: UUID, *, lock=False, requir
         raise not_found()
     if require_store and row["mode"] == "merchant":
         check_store(conn, account_id, row["store_id"])
+        check_merchant_history_permissions(conn, account_id, row["store_id"], session_id)
     return row
 
 
@@ -110,6 +143,8 @@ def list_sessions(account: Annotated[dict, Depends(auth.current_account)]):
         rows = conn.execute(
             """SELECT x.id,x.mode,x.store_id,x.created_at,x.expires_at
                FROM ai_sessions x WHERE x.account_id=%s AND x.expires_at>now()
+                 AND (x.mode='merchant' OR EXISTS (
+                   SELECT 1 FROM ai_messages m WHERE m.session_id=x.id AND m.role='user'))
                  AND (x.mode='customer' OR EXISTS (
                    SELECT 1 FROM store_staff ss JOIN stores s ON s.id=ss.store_id
                    WHERE ss.account_id=%s AND ss.store_id=x.store_id
@@ -117,7 +152,17 @@ def list_sessions(account: Annotated[dict, Depends(auth.current_account)]):
                ORDER BY x.created_at DESC,x.id LIMIT 100""",
             (account["id"], account["id"]),
         ).fetchall()
-        return [session_view(row) for row in rows]
+        visible = []
+        for row in rows:
+            if row["mode"] == "merchant":
+                try:
+                    check_merchant_history_permissions(conn, account["id"], row["store_id"], row["id"])
+                except HTTPException as exc:
+                    if exc.status_code != 403:
+                        raise
+                    continue
+            visible.append(session_view(row))
+        return visible
 
 
 @router.get("/{session_id}/messages")
@@ -126,9 +171,11 @@ def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.curren
         session = load_session(conn, session_id, account["id"])
         messages = conn.execute(
             """SELECT m.id,m.sequence,m.role,m.content,m.created_at,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'_display_tools' END AS _display_tools,
                       CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards,
                       CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'confirmations' END AS confirmations
+                      CASE WHEN m.role='assistant' THEN t.response_json->'confirmations' END AS confirmations,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'ui_actions' END AS ui_actions
                FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
                WHERE m.session_id=%s ORDER BY m.sequence""", (session_id,),
         ).fetchall()
@@ -140,7 +187,43 @@ def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.curren
                 if exc.status_code != 403:
                     raise
                 messages = [{**row, 'confirmations': []} for row in messages]
-        return {"session": session_view(session), "messages": messages}
+        return {"session": session_view(session), "messages": [presentation.visible(row) for row in messages]}
+
+
+@router.post("/{session_id}/read-page")
+def read_page(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+              response: Response, data: ReadPageRequest):
+    """Fetch another authorized READ page without a model call or a write action."""
+    with auth.connection() as conn, conn.transaction():
+        session = load_session(conn, session_id, account["id"])
+        if session["mode"] != "merchant":
+            raise HTTPException(403, detail={"code": "MERCHANT_SESSION_REQUIRED"})
+    arguments = {"offset": data.offset}
+    if data.kind == "store_today_reservation_people":
+        arguments["scope"] = data.scope
+    if data.kind in ("store_field_customer_candidates", "store_customer_name_candidates"):
+        if data.name is None:
+            raise HTTPException(422, detail={"code": "NAME_REQUIRED"})
+        arguments["name"] = data.name
+    if data.kind in ("store_menu_settings", "store_pos_menu"):
+        arguments["query"] = data.query
+    if data.kind == "store_booking_status_list":
+        if data.booking_kind is None:
+            raise HTTPException(422, detail={"code": "BOOKING_KIND_REQUIRED"})
+        arguments.update(kind=data.booking_kind, status=data.status,
+                         start_date=data.start_date, end_date=data.end_date)
+    if data.kind == "store_refunds":
+        arguments.update(start_date=data.start_date, end_date=data.end_date)
+    result = tools.execute(data.kind, arguments, account["id"], "merchant", session["store_id"])
+    view = read_views.project(data.kind, result)
+    if view is None:
+        raise HTTPException(502, detail={"code": "AI_READ_PAGE_UNAVAILABLE"})
+    if data.kind in ("store_field_customer_candidates", "store_customer_name_candidates"):
+        view["page_query"] = data.name
+    if data.kind in ("store_menu_settings", "store_pos_menu") and data.query:
+        view["page_query"] = data.query
+    response.headers["Cache-Control"] = "no-store"
+    return read_views.attach_customer_labels(view, account["id"], session["store_id"])
 
 
 @router.delete("/{session_id}", status_code=204)
@@ -185,7 +268,7 @@ def send_message(session_id: UUID, data: NewMessage,
                 if session['mode'] == 'merchant' and response.get('confirmations'):
                     from ..store_reservation_writes import authorize_manager
                     authorize_manager(conn, account['id'], session['store_id'])
-                return response
+                return presentation.visible(response)
             if old["status"] == "failed":
                 raise HTTPException(old["error_status"], detail={"code": old["error_code"]})
             raise HTTPException(409, detail={"code": "AI_TURN_IN_PROGRESS"})
@@ -198,10 +281,17 @@ def send_message(session_id: UUID, data: NewMessage,
         if conn.execute("SELECT 1 FROM ai_turns WHERE session_id=%s AND status='pending'",
                         (session_id,)).fetchone():
             raise HTTPException(409, detail={"code": "AI_TURN_IN_PROGRESS"})
-        history = list(reversed(conn.execute(
-            """SELECT role,content FROM ai_messages WHERE session_id=%s
-               ORDER BY sequence DESC LIMIT 10""", (session_id,),
+        history_rows = list(reversed(conn.execute(
+            """SELECT m.role,m.content,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards
+               FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
+               WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 10""", (session_id,),
         ).fetchall()))
+        history = [{"role": row["role"], "content": row["content"],
+                    **({"read_views": row["read_views"]} if row["read_views"] else {}),
+                    **({"store_cards": row["store_cards"]} if row["store_cards"] else {})}
+                   for row in history_rows]
         turn_id = uuid4()
         conn.execute(
             """INSERT INTO ai_turns(id,session_id,request_key,request_digest,status)
@@ -240,7 +330,7 @@ def send_message(session_id: UUID, data: NewMessage,
                       completed_at=now() WHERE id=%s AND status='pending'""",
                 (json.dumps(response, ensure_ascii=False, default=str), turn_id),
             )
-            return response
+            return presentation.visible(response)
     except HTTPException as exc:
         code = exc.detail.get("code", "AI_UNAVAILABLE") if isinstance(exc.detail, dict) else "AI_UNAVAILABLE"
         with auth.connection() as conn, conn.transaction():

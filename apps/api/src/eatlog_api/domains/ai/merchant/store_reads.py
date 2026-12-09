@@ -11,7 +11,10 @@ MAX_WEEKLY_HOURS = 70
 EXCEPTION_DAYS = 30
 
 
-def get_own_store_operations(account_id: UUID, store_id: UUID) -> dict:
+def get_own_store_operations(account_id: UUID, store_id: UUID, exception_days: int = EXCEPTION_DAYS,
+                             exception_offset: int = 0) -> dict:
+    if not 1 <= exception_days <= 90 or not 0 <= exception_offset <= 1000:
+        raise ValueError("Invalid exception range")
     # Both common endpoints independently check the active staff row and the
     # stores.settings.read permission. No model-supplied store/account IDs.
     account = {"id": account_id}
@@ -19,7 +22,7 @@ def get_own_store_operations(account_id: UUID, store_id: UUID) -> dict:
     hours = store_hours.get_hours(store_id, account)
     today = datetime.now(ZoneInfo(settings["timezone"])).date()
     exceptions = [item for item in hours["exceptions"]
-                  if today <= item["service_date"] <= today + timedelta(days=EXCEPTION_DAYS)]
+                  if today <= item["service_date"] <= today + timedelta(days=exception_days)]
     return {
         "status": "ok",
         "source": "authorized_store_settings",
@@ -38,8 +41,9 @@ def get_own_store_operations(account_id: UUID, store_id: UUID) -> dict:
             {"service_date": item["service_date"].isoformat(), "is_closed": item["is_closed"],
              "starts_at": item["starts_at"].isoformat() if item["starts_at"] else None,
              "ends_at": item["ends_at"].isoformat() if item["ends_at"] else None}
-            for item in exceptions[:MAX_HOURS_EXCEPTIONS]
+            for item in exceptions[exception_offset:exception_offset + MAX_HOURS_EXCEPTIONS]
         ],
-        "exceptions_window_days": EXCEPTION_DAYS,
-        "exceptions_more_results": len(exceptions) > MAX_HOURS_EXCEPTIONS,
+        "exceptions_window_days": exception_days,
+        "exceptions_offset": exception_offset,
+        "exceptions_more_results": len(exceptions) > exception_offset + MAX_HOURS_EXCEPTIONS,
     }

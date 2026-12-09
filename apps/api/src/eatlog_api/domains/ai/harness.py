@@ -21,6 +21,9 @@ class ToolType(str, Enum):
 class AnswerMode(str, Enum):
     """Reserved modes; no mode changes permissions or data access."""
     AUTO = 'auto'
+    DATA = 'data'
+    ANALYSIS = 'analysis'
+    STRATEGY = 'strategy'
     REALISTIC = 'realistic'
     BALANCED = 'balanced'
     CREATIVE = 'creative'
@@ -30,7 +33,7 @@ class UICommand(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: Literal['open_page','set_filter']
     page: Literal['home','search','store_detail','reservation','reservations','waitlist','history',
-                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales']
+                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews']
     filter_name: Literal['period','category','status'] | None = None
     store_id: UUID | None = None
     filter_value: Literal['today','yesterday','last_7','last_15','last_30','this_week','this_month',
@@ -53,7 +56,7 @@ class UICommand(BaseModel):
 
 
 CUSTOMER_PAGES = frozenset({'home','search','store_detail','reservation','reservations','waitlist','history'})
-MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales'})
+MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews'})
 
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
@@ -67,10 +70,13 @@ APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
 class ScreenContext(BaseModel):
     model_config = ConfigDict(extra='forbid')
     page: Literal['home','search','store_detail','reservation','reservations','waitlist','history',
-                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales']
+                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews']
     period_start: date | None = None
     period_end: date | None = None
     selected_store_id: UUID | None = None
+    selected_customer_ref: UUID | None = None
+    selected_booking_ref: UUID | None = None
+    selected_booking_kind: Literal['reservation','waitlist'] | None = None
     selected_menu_id: UUID | None = None
     reservation_start: AwareDatetime | None = None
     party_size: int | None = Field(default=None, gt=0, le=50)
@@ -107,7 +113,7 @@ def registry(mode):
         raise ValueError('Invalid role')
     specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
     result = {'ui_action': {'schema': UICommand,
-            'description': 'Suggest an allowed page or filter; never execute a write.',
+            'description': 'Only for an explicit request to open or move to an allowed screen. Suggest a navigation button; do not use for status, list, count, or other factual READ questions. Never execute a write.',
             'type': ToolType.UI_ACTION, 'roles': (mode,),
             'requires_confirmation': False, 'permissions': ('server_session',), 'handler': None}}
     result.update({name: {**spec, 'type': ToolType.READ, 'roles': (mode,),
@@ -116,9 +122,14 @@ def registry(mode):
     return result
 
 
-def definitions(mode):
+def definitions(mode, *, include_navigation=True):
+    # Keep legacy names dispatchable for existing callers, but give the model
+    # one clear tool per public search/detail/complaint intent.
+    legacy_customer_aliases = {'search_stores', 'store_detail', 'my_complaints'} if mode == 'customer' else set()
     return [{'type':'function','name':name,'description':spec['description'],
-             'parameters':spec['schema'].model_json_schema(),'strict':False} for name,spec in registry(mode).items()]
+             'parameters':spec['schema'].model_json_schema(),'strict':False}
+            for name,spec in registry(mode).items()
+            if name not in legacy_customer_aliases and (include_navigation or name != 'ui_action')]
 
 
 class Budget:

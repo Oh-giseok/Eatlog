@@ -22,6 +22,7 @@ class KakaoPlaceSearchTests(unittest.TestCase):
                 {"id": "12", "place_name": "동네 술집", "road_address_name": "서울 중구 1",
                  "address_name": "서울 중구 2", "category_group_code": "FD6",
                  "category_name": "음식점 > 술집 > 호프,요리주점",
+                 "phone": "031-000-0000", "x": "127.1", "y": "37.2",
                  "place_url": "https://place.map.kakao.com/12"},
                 {"id": "13", "place_name": "문구점", "address_name": "서울 중구 3",
                  "category_group_code": "", "category_name": "문구",
@@ -39,6 +40,8 @@ class KakaoPlaceSearchTests(unittest.TestCase):
             places, more = search_kakao_places("성수 술집", 2, 10)
         self.assertEqual([(place.id, place.name) for place in places], [("12", "동네 술집")])
         self.assertTrue(more)
+        self.assertEqual((places[0].phone, places[0].longitude, places[0].latitude),
+                         ("031-000-0000", 127.1, 37.2))
         self.assertEqual(client.get.call_args.kwargs["params"], {
             "query": "성수 술집", "category_group_code": "FD6", "page": 2, "size": 10,
         })

@@ -22,7 +22,7 @@ import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
 import { CustomerEmptyState } from './customer-empty-state';
 import { AiChat } from './ai-chat';
-import { aiSessionKey } from './ai-chat-client';
+import { aiSessionKey, deleteAiSession, listAiSessions } from './ai-chat-client';
 import { CrmAiHistory } from './crm-ai-history';
 import { AiNewConversationMenu } from './ai-chat-parts';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
@@ -33,6 +33,37 @@ export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' 
 function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; go: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
   const [newChatRequest, setNewChatRequest] = React.useState(0);
+  const [customerChatRequest, setCustomerChatRequest] = React.useState<{ id: string }>();
+  const [customerChatState, setCustomerChatState] = React.useState<{ accountId: string; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean } | null>(null);
+  const [deletingCustomerChat, setDeletingCustomerChat] = React.useState(false);
+  const [chatRecoveryError, setChatRecoveryError] = React.useState(false);
+  const activeCustomerAccount = React.useRef(user?.account.id);
+  activeCustomerAccount.current = user?.account.id;
+  React.useEffect(() => { setCustomerChatRequest(undefined); setCustomerChatState(null); setChatRecoveryError(false); }, [user?.account.id]);
+  const currentCustomerChat = customerChatState?.accountId === user?.account.id ? customerChatState : null;
+  const deleteCustomerChat = async (id: string) => {
+    if (!user || !currentCustomerChat || currentCustomerChat.id !== id || currentCustomerChat.busy || currentCustomerChat.loading || deletingCustomerChat) throw new Error('대화 상태가 변경되었습니다. 다시 확인해 주세요.');
+    setDeletingCustomerChat(true);
+    try {
+      await deleteAiSession(id);
+      if (activeCustomerAccount.current !== user.account.id) return;
+      sessionStorage.removeItem(aiSessionKey(user.account.id, 'customer', null));
+      setCustomerChatState(null);
+      setCustomerChatRequest(undefined);
+      setChatRecoveryError(false);
+      try {
+        const remaining = (await listAiSessions()).filter(item => item.mode === 'customer' && item.store_id === null);
+        if (activeCustomerAccount.current !== user.account.id) return;
+        if (remaining.length) setCustomerChatRequest({ id: remaining[0].id });
+        else setNewChatRequest(value => value + 1);
+      } catch {
+        if (activeCustomerAccount.current === user.account.id) {
+          setChatRecoveryError(true);
+          setNewChatRequest(value => value + 1);
+        }
+      }
+    } finally { setDeletingCustomerChat(false); }
+  };
   const [registering, setRegistering] = React.useState(false);
   const registrationAttempt = React.useRef<{ name: string; address: string; key: string } | null>(null);
   const submitRegistration = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -57,9 +88,10 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     <Stack component="header" direction="row" alignItems="center" sx={{ minHeight: 58, borderBottom: '1px solid #e7ecf1', px: 1.5, position: 'relative' }}>
       <IconButton aria-label="뒤로 가기" onClick={() => go('home')} sx={{ color: '#102841', zIndex: 1, width: 36, height: 36, p: 0 }}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m15 4-8 8 8 8" /></svg></IconButton>
       <Typography fontWeight={800} sx={{ position: 'absolute', left: 0, right: 0, textAlign: 'center', pointerEvents: 'none', color: '#102841' }}>EatLog AI</Typography>
-      <Box sx={{ ml: 'auto', zIndex: 2 }}><AiNewConversationMenu onConfirm={() => setNewChatRequest(value => value + 1)} /></Box>
+      <Box sx={{ ml: 'auto', zIndex: 2 }}><AiNewConversationMenu key={user?.account.id ?? 'anonymous'} accountId={user?.account.id} currentSessionId={currentCustomerChat?.id} currentSessionMessageCount={currentCustomerChat?.messageCount} currentSessionTitle={currentCustomerChat?.title} currentSessionBusy={Boolean(currentCustomerChat?.busy || currentCustomerChat?.loading || deletingCustomerChat)} onDeleteCurrent={deleteCustomerChat} onLoad={id => { setChatRecoveryError(false); setCustomerChatRequest({ id }); }} onConfirm={() => { setChatRecoveryError(false); setCustomerChatRequest(undefined); setNewChatRequest(value => value + 1); }} /></Box>
     </Stack>
-    {user ? <AiChat key={user.account.id} accountId={user.account.id} newChatRequest={newChatRequest} mode="customer" onStoreNavigate={onAiStoreNavigate} onLogin={() => go('login')} /> : <Box sx={{ p: 3 }}><Alert severity="info">로그인 후 AI 챗봇을 사용할 수 있습니다.</Alert><Button onClick={() => go('login')}>로그인</Button></Box>}
+    {chatRecoveryError && <Alert severity="warning">대화는 삭제됐지만 남은 기록을 불러오지 못했어요. 대화 기록에서 다시 선택해 주세요.</Alert>}
+    {user ? <AiChat key={user.account.id} accountId={user.account.id} newChatRequest={newChatRequest} sessionRequest={customerChatRequest} mode="customer" externalBusy={deletingCustomerChat} onSessionStateChange={setCustomerChatState} onStoreNavigate={onAiStoreNavigate} onCustomerNavigate={go} onLogin={() => go('login')} /> : <Box sx={{ p: 3 }}><Alert severity="info">로그인 후 AI 챗봇을 사용할 수 있습니다.</Alert><Button onClick={() => go('login')}>로그인</Button></Box>}
   </Box>;
   const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
   const subtitle: Partial<Record<WorkPage, string>> = { history: '방문이 확인된 매장과 이용 내역을 모아봤어요.', account: '계정과 EatLog 이용 정보를 관리하세요.' };
@@ -218,6 +250,16 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
       setInitialLayout(false); setSettingsStart('1A'); setActive(label);
     });
   };
+  const openAiPage = (page: 'dashboard' | 'crm_customers' | 'crm_reservations' | 'crm_waitlist' | 'crm_visits' | 'crm_sales' | 'crm_settings' | 'crm_complaints' | 'crm_reviews') => {
+    const target = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약·좌석',
+      crm_waitlist: '웨이팅', crm_visits: '고객 CRM', crm_sales: '분석 리포트',
+      crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰' }[page];
+    if (!crmNav.includes(target)) return;
+    setChatOpen(false);
+    openMenu(target);
+  };
+  const aiScreenPage = active === '고객 CRM' ? 'crm_customers' : active === '예약·좌석' ? 'crm_reservations'
+    : active === '웨이팅' ? 'crm_waitlist' : active === '분석 리포트' ? 'crm_sales' : 'dashboard';
   const openPos = (visitId: string | null) => { setPosFocusVisitId(visitId); setPosOpen(true); };
   const exportNotice = () => setToast('내보내기 파일을 준비했습니다.');
   return (
@@ -292,8 +334,8 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         </Dialog>
       </ThemeProvider>
       {chatOpen && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={0} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 460, lg: 500 }, maxWidth: 'calc(100vw - 24px)', height: { xs: 'min(620px, calc(100dvh - 168px))', sm: 'min(660px, calc(100dvh - 168px))', lg: 'min(700px, calc(100dvh - 168px))' }, display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: '12px', boxShadow: '0 10px 28px #10284121' }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff' }}><Typography fontWeight={800}>EatLog 매장 AI</Typography><Stack direction="row" alignItems="center" spacing={.5}><AiNewConversationMenu mode="merchant" onConfirm={() => { setChatRequest(undefined); setNewChatRequest(value => value + 1); }} /><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22, width: 36, height: 36, p: 0, '&:hover': { bgcolor: '#ffffff1c' } }}>×</IconButton></Stack></Stack>
-        <AiChat key={store.store_id} accountId={accountId} newChatRequest={newChatRequest} sessionRequest={currentChatRequest} mode="merchant" storeId={store.store_id} onLogin={onLogin} />
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff' }}><Typography fontWeight={800}>EatLog 매장 AI</Typography><Stack direction="row" alignItems="center" spacing={.5}><AiNewConversationMenu key={`${accountId}:${store.store_id}`} mode="merchant" accountId={accountId} storeId={store.store_id} onLoad={loadChatHistory} onConfirm={() => { setChatRequest(undefined); setNewChatRequest(value => value + 1); }} /><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22, width: 36, height: 36, p: 0, '&:hover': { bgcolor: '#ffffff1c' } }}>×</IconButton></Stack></Stack>
+        <AiChat key={store.store_id} accountId={accountId} newChatRequest={newChatRequest} sessionRequest={currentChatRequest} mode="merchant" storeId={store.store_id} onLogin={onLogin} onMerchantNavigate={openAiPage} screenPage={aiScreenPage} />
       </Paper>}
       <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: settingsColors.navy, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
         <Stack alignItems="center" spacing={0}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M6 7V4h12v3M6 11h12M7 16h3M14 16h3" /></svg><Typography component="span" fontSize={10} lineHeight={1} fontWeight={900}>POS</Typography></Stack>

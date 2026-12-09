@@ -2,25 +2,49 @@
 
 from uuid import UUID
 
+from eatlog_api import auth
 from ...booking import waitlist_reads as shared
 
 MAX_RESULTS = 20
 
 
-def _summary(row):
+def _summary(row, timing):
     return {"entry_id": str(row.id), "store_id": str(row.store_id),
             "status": row.status, "position": row.position, "is_called": row.is_called,
-            "waiting_team_count": row.waiting_team_count}
+            "teams_ahead": row.position - 1 if row.position is not None else None,
+            **timing}
 
 
-def my_waitlist(account_id: UUID):
+def _timings(account_id, rows, day=None):
+    if not rows:
+        return {}
+    with auth.connection() as conn:
+        items = conn.execute(
+            """SELECT id,service_date,registered_at,
+                      CASE WHEN is_active AND status IN ('waiting','called') AND registered_at <= now()
+                           THEN floor(extract(epoch FROM now()-registered_at)/60)::integer END AS wait_minutes
+               FROM waitlist_entries WHERE requested_by_account_id=%s AND id=ANY(%s)
+                 AND (%s::date IS NULL OR service_date=%s)""",
+            (account_id, [row.id for row in rows], day, day)).fetchall()
+    return {item['id']: {'service_date': item['service_date'].isoformat(),
+                         'registered_at': item['registered_at'].isoformat(),
+                         'wait_minutes': item['wait_minutes']} for item in items}
+
+
+def my_waitlist(account_id: UUID, day=None, status=None):
     rows = shared.list_own_waitlist(account_id)
+    if status:
+        rows = [row for row in rows if row.status == status]
+    timings = _timings(account_id, rows if day else rows[:MAX_RESULTS], day)
+    if day:
+        rows = [row for row in rows if row.id in timings]
     return {"status": "ok" if rows else "no_results", "source": "customer_waitlist",
-            "entries": [_summary(row) for row in rows[:MAX_RESULTS]],
+            "day": day.isoformat() if day else None, "status_filter": status,
+            "entries": [_summary(row, timings.get(row.id, {})) for row in rows[:MAX_RESULTS]],
             "more_results": len(rows) > MAX_RESULTS, "shown": min(len(rows), MAX_RESULTS)}
 
 
 def my_waitlist_entry(account_id: UUID, entry_id: UUID):
     row = shared.load_waitlist_status(account_id, entry_id)
-    return ({"status": "ok", "source": "customer_waitlist", "entry": _summary(row)}
+    return ({"status": "ok", "source": "customer_waitlist", "entry": _summary(row, _timings(account_id, [row]).get(row.id, {}))}
             if row is not None else {"status": "not_found", "source": "customer_waitlist"})

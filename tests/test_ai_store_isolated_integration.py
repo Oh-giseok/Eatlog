@@ -98,6 +98,29 @@ class IsolatedStoreReads(unittest.TestCase):
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
 
+    def test_unsettled_order_count_requires_pos_access_in_target_store(self):
+        result = harness.dispatch("store_unsettled_orders", {}, self.owner, "merchant", self.public)
+        self.assertEqual(result["unsettled_count"], 0)
+        for actor in (self.other, self.denied):
+            with self.assertRaises(HTTPException):
+                harness.dispatch("store_unsettled_orders", {}, actor, "merchant", self.public)
+
+    def test_price_filter_preserves_region_and_selected_store(self):
+        from eatlog_api.domains.ai.customer.store_reads import search_public_menus_by_price
+        lookup = {"max_price": 12500, "inclusive": True, "store_id": self.public}
+        self.assertEqual(search_public_menus_by_price(**lookup, region="다른 지역")["stores"], [])
+        self.assertEqual([row["id"] for row in search_public_menus_by_price(**lookup, region="Test address")["stores"]],
+                         [str(self.public)])
+
+    def test_menu_search_prefers_matches_beyond_default_preview(self):
+        from eatlog_api.domains.ai.customer.store_reads import get_public_store_detail
+        for index in range(13):
+            self.conn.execute("INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active) VALUES (%s,%s,%s,1000,'KRW',true)",
+                              (uuid4(), self.public, f"Synthetic {index}"))
+        result = get_public_store_detail(self.public, menu_query="Visible dish")
+        self.assertEqual(result["menu"][0]["name"], "Visible dish")
+        self.assertEqual(Decimal(result["cheapest_menu"][0]["price"]), Decimal("1000"))
+
     def test_shared_public_search_and_detail_visibility(self):
         self.assertEqual({x.id for x in discovery.search_stores('AI4 synthetic')}, {self.public,self.empty})
         self.assertEqual({x.id for x in discovery.discover_stores(StoreDiscoveryQuery(region='Test address'))}, {self.public,self.empty})
@@ -111,6 +134,47 @@ class IsolatedStoreReads(unittest.TestCase):
                          [(self.closed_day,True),(self.open_day,False)])
         self.assertEqual(discovery.load_store_detail(self.empty).menu, [])
         self.assertEqual(discovery.load_store_detail(self.empty).weekly_hours, [])
+
+    def test_customer_price_search_respects_exact_boundary_and_public_visibility(self):
+        from eatlog_api.domains.ai.customer.store_reads import search_public_menus_by_price
+        self.conn.execute("UPDATE menu_items SET current_price=10000 WHERE id=%s", (self.menu,))
+        query = 'AI4 synthetic ' + self.public.hex[:8]
+        inclusive = search_public_menus_by_price(10000, True, query)
+        self.assertEqual([row['id'] for row in inclusive['stores']], [str(self.public)])
+        self.assertEqual(inclusive['stores'][0]['menu'][0]['price'], '10000.00')
+        self.assertEqual(search_public_menus_by_price(10000, False, query)['stores'], [])
+        self.assertEqual(search_public_menus_by_price(9999, True, query)['stores'], [])
+
+    def test_stage05_membership_read_is_explicitly_linked_and_store_scoped(self):
+        customer_id, member_id, coupon_id = uuid4(), uuid4(), uuid4()
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'AI5 synthetic','active')",
+            (customer_id, self.public),
+        )
+        self.conn.execute(
+            """INSERT INTO store_memberships(id,store_id,store_customer_id,phone_lookup_hash,
+                 registered_by_account_id) VALUES (%s,%s,%s,%s,%s)""",
+            (member_id, self.public, customer_id, 'a' * 64, self.owner),
+        )
+        self.conn.execute(
+            """INSERT INTO issued_coupons(id,store_id,membership_id,kind,status,issued_at,expires_at)
+               VALUES (%s,%s,%s,'welcome_1000','available',now(),now()+interval '30 days')""",
+            (coupon_id, self.public, member_id),
+        )
+        result = harness.dispatch('store_selected_customer_membership',
+                                  {'record_id': str(customer_id)}, self.owner, 'merchant', self.public)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['points_balance'], 0)
+        self.assertEqual(result['available_coupon_count'], 1)
+        self.assertEqual(len(result['coupons']), 1)
+        self.assertNotIn('name', result)
+        self.assertNotIn('phone', result)
+        self.assertEqual(harness.dispatch('store_selected_customer_membership',
+                         {'record_id': str(uuid4())}, self.owner, 'merchant', self.public)['status'], 'not_found')
+        with self.assertRaises(HTTPException) as denied:
+            harness.dispatch('store_selected_customer_membership', {'record_id': str(customer_id)},
+                             self.other, 'merchant', self.public)
+        self.assertEqual(denied.exception.status_code, 403)
 
     def test_shared_http_public_details(self):
         with TestClient(app) as client:
@@ -232,6 +296,11 @@ class IsolatedStoreReads(unittest.TestCase):
         self.assertEqual(harness.dispatch('my_reservations',{},self.granted,'customer')['status'],'no_results')
         own=harness.dispatch('my_waitlist_entry',{'record_id':str(entry)},self.owner,'customer')['entry']
         self.assertEqual((own['status'],own['position'],own['is_called']),("waiting",1,False))
+        self.assertEqual(own['teams_ahead'], 0)
+        self.assertGreaterEqual(own['wait_minutes'], 0)
+        self.assertNotIn('waiting_team_count', own)
+        filtered = harness.dispatch('my_waitlist', {'day':own['service_date'], 'status':'waiting'}, self.owner, 'customer')
+        self.assertEqual([row['entry_id'] for row in filtered['entries']], [str(entry)])
         self.assertEqual(harness.dispatch('my_waitlist_entry',{'record_id':str(other_entry)},self.owner,'customer')['status'],'not_found')
         self.assertEqual(harness.dispatch('my_waitlist',{},self.granted,'customer')['status'],'no_results')
         with self.assertRaises(ValueError):
@@ -490,6 +559,9 @@ class IsolatedStoreReads(unittest.TestCase):
         self.assertEqual(len(own['visits']), 1)
         self.assertEqual(own['visits'][0]['visit_id'], str(visit))
         self.assertEqual(own['visits'][0]['personal_payments'], [{'currency': 'KRW', 'amount': '1000.00'}])
+        visit_day = datetime.fromisoformat(own['visits'][0]['visited_at']).astimezone(ZoneInfo('Asia/Seoul')).date()
+        self.assertEqual(harness.dispatch('my_visits', {'day':visit_day.isoformat()}, self.owner, 'customer')['visits'], own['visits'])
+        self.assertEqual(harness.dispatch('my_visits', {'day':(visit_day + timedelta(days=1)).isoformat()}, self.owner, 'customer')['visits'], [])
         self.assertNotIn('status', own['visits'][0])  # Shared C08 history does not return visit status.
         self.assertEqual(harness.dispatch('my_visit', {'record_id': str(visit)}, self.owner,
                                           'customer')['visit']['visit_id'], str(visit))
@@ -503,6 +575,18 @@ class IsolatedStoreReads(unittest.TestCase):
                              self.owner, 'customer')
         with self.assertRaises(ValueError):
             harness.dispatch('store_customers', {}, self.owner, 'customer')
+
+    def test_personal_inbox_filters_use_store_midnight_and_keep_account_total(self):
+        matches = uuid4()
+        # 15:00 UTC is midnight at the fixture's Seoul store.
+        for nid, actor, clock in [(matches, self.owner, '2026-12-08 15:00+00'),
+                                  (uuid4(), self.owner, '2026-12-08 14:59+00'),
+                                  (uuid4(), self.other, '2026-12-08 15:00+00')]:
+            self.conn.execute("""INSERT INTO notifications(id,account_id,store_id,source_type,source_id,event_type,created_at)
+                VALUES (%s,%s,%s,'waitlist',%s,'waitlist_called',%s)""", (nid,actor,self.public,uuid4(),clock))
+        reply = harness.dispatch('my_notifications', {'day':'2026-12-09','unread_only':True}, self.owner, 'customer')
+        self.assertEqual([item['id'] for item in reply['notifications']], [str(matches)])
+        self.assertEqual(reply['unread_count'], 2)
 
     def test_ai6_empty_reads_do_not_invent_visits_or_spend(self):
         self.assertEqual(harness.dispatch('my_visits', {}, self.owner, 'customer')['status'], 'no_results')

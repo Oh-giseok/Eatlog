@@ -11,6 +11,17 @@ from eatlog_api.domains.ai.router import ChatRequest
 
 class AnswerModeTests(unittest.TestCase):
 
+    def test_new_merchant_modes_in_both_request_contracts(self):
+        from eatlog_api.domains.ai.sessions import NewMessage
+        for mode in ('data', 'analysis', 'strategy', 'creative'):
+            with self.subTest(mode=mode):
+                self.assertEqual(ChatRequest(mode='merchant', store_id=uuid4(), message='질문', answer_mode=mode).answer_mode, mode)
+                self.assertEqual(NewMessage(request_key=uuid4(), message='질문', answer_mode=mode).answer_mode, mode)
+                with self.assertRaises(ValidationError):
+                    ChatRequest(mode='customer', message='질문', answer_mode=mode)
+        with self.assertRaises(ValidationError):
+            NewMessage(request_key=uuid4(), message='질문', answer_mode='unknown')
+
     def test_request_validation(self):
         self.assertEqual(ChatRequest(mode='customer',message='hi').answer_mode,'auto')
         with self.assertRaises(ValidationError): ChatRequest(mode='customer',message='hi',answer_mode='creative')

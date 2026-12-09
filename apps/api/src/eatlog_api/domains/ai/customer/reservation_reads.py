@@ -17,9 +17,22 @@ def _summary(row):
             "status": row.status}
 
 
-def my_reservations(account_id: UUID):
+def my_reservations(account_id: UUID, day=None, date_basis='scheduled', status=None):
     rows = shared.list_customer_reservations(account_id)
+    if day is not None:
+        from eatlog_api import auth
+        column = 'created_at' if date_basis == 'created' else 'scheduled_start'
+        with auth.connection() as conn:
+            matching = conn.execute(
+                f"""SELECT r.id FROM reservations r JOIN stores s ON s.id=r.store_id
+                    WHERE r.booked_by_account_id=%s AND (r.{column} AT TIME ZONE s.timezone)::date=%s""",
+                (account_id, day)).fetchall()
+        ids = {item['id'] for item in matching}
+        rows = [row for row in rows if row.id in ids]
+    if status:
+        rows = [row for row in rows if row.status == status]
     return {"status": "ok" if rows else "no_results", "source": "customer_reservations",
+            "day": day.isoformat() if day else None, "date_basis": date_basis, "status_filter": status,
             "reservations": [_summary(row) for row in rows[:MAX_RESULTS]],
             "more_results": len(rows) > MAX_RESULTS, "shown": min(len(rows), MAX_RESULTS)}
 

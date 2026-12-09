@@ -1,9 +1,9 @@
 """Allowlisted display projections of successful, authorized merchant READ calls."""
 
 FIELDS = {
-    "store_reservations": ("reservations", ("reservation_id", "status", "party_size", "scheduled_start", "scheduled_end", "table_label")),
+    "store_reservations": ("reservations", ("reservation_id", "customer_label", "status", "party_size", "scheduled_start", "scheduled_end", "table_label")),
     "store_reservation": ("reservation", ("reservation_id", "status", "party_size", "scheduled_start", "scheduled_end")),
-    "store_waitlist": ("entries", ("entry_id", "status", "party_size", "queue_number", "service_date", "registered_at", "called_at", "wait_minutes", "table_label")),
+    "store_waitlist": ("entries", ("entry_id", "customer_label", "status", "party_size", "queue_number", "service_date", "registered_at", "called_at", "wait_minutes", "table_label")),
     "store_waitlist_entry": ("entry", ("entry_id", "status", "party_size", "queue_number", "service_date", "registered_at", "called_at", "admitted_at")),
     "store_visits": ("visits", ("visit_id", "entry_channel", "party_size", "status", "arrived_at", "completed_at")),
     "store_visit": ("visit", ("visit_id", "entry_channel", "party_size", "status", "arrived_at", "completed_at")),
@@ -12,8 +12,113 @@ FIELDS = {
 }
 
 
+CUSTOMER_FIELDS = {
+    "search_public_menus_by_price": ("stores", "max_price", "inclusive", "currency", "shown", "more_results"),
+    "get_public_store_detail": ("store", "timezone", "menu", "menu_more_results", "weekly_hours", "weekly_hours_more_results",
+                                "hours_exceptions", "exceptions_window_days", "exceptions_more_results",
+                                "scheduled_open_now", "hours_as_of", "local_weekday"),
+    "my_reservations": ("reservations", "shown", "more_results", "day", "date_basis", "status_filter"),
+    "my_reservation": ("reservation",),
+    "my_waitlist": ("entries", "shown", "more_results", "day", "status_filter"),
+    "my_waitlist_entry": ("entry",),
+    "my_visits": ("visits", "shown", "more_results", "day"),
+    "my_visit": ("visit",),
+    "reservation_floor_plan": ("store_id", "scheduled_start", "party_size", "tables", "more_results",
+                               "availability_is_snapshot"),
+    "reservation_available_times": ("store_id", "service_date", "timezone", "party_size",
+                                    "duration_minutes", "slots", "availability_is_snapshot",
+                                    "requested_time", "requested_available_table_count"),
+    "public_booking_policy": ("store_id", "reservation_duration_minutes", "reservation_interval_minutes",
+                              "reservation_grace_minutes"),
+    # Server-only reference for a follow-up turn; omitted on delivery and history restore.
+    "public_waitlist_policy": ("party_size",),
+    "my_notifications": ("notifications", "unread_count", "shown", "source_may_be_truncated", "day", "unread_only"),
+    "my_reviews": ("reviews", "shown", "more_results", "day"),
+    "public_store_reviews": ("store_id", "reviews", "shown", "more_results", "source_may_be_truncated"),
+    "my_complaint_list": ("complaints", "shown", "more_results", "source_may_be_truncated", "day", "status_filter"),
+    "my_complaint_detail": ("complaint",),
+    "search_external_places": ("places", "more_results", "eatlog_booking_available", "error_code"),
+}
+
+
+def project_customer(name, result):
+    """Return only user-facing READ fields; server account scope is enforced upstream."""
+    fields = CUSTOMER_FIELDS.get(name)
+    if not fields or not isinstance(result, dict) or result.get("status") not in (
+            "ok", "no_results", "not_found", "unavailable"):
+        return None
+    return {"kind": name, "status": result["status"],
+            **{key: result[key] for key in fields if key in result}}
+
+
 def project(name, result):
-    if not isinstance(result, dict) or result.get("status") not in ("ok", "no_results"):
+    if not isinstance(result, dict):
+        return None
+    if name == 'store_unsettled_orders' and result.get('status') == 'ok':
+        return {'kind': name, **{k: result.get(k) for k in ('unsettled_count','start_date','end_date')}}
+    if name == "store_active_waitlist" and result.get("status") in ("ok", "no_results"):
+        return {"kind": name, **{key: result[key] for key in
+                ("status", "as_of", "timezone", "total_active", "waiting_teams", "called_teams", "offset", "more_results", "next_queue_candidate_ref",
+                 "call_execution_available", "entries") if key in result}}
+    if name == "store_today_reservation_people" and result.get("status") in ("ok", "no_results"):
+        return {"kind": name, **{key: result[key] for key in
+                ("status", "scope", "date", "timezone", "total", "offset", "more_results", "reservations") if key in result}}
+    if name == "store_current_visitor_people" and result.get("status") in ("ok", "no_results"):
+        return {"kind": name, **{key: result[key] for key in
+                ("status", "visit_count", "offset", "more_results", "visits", "basis") if key in result}}
+    if name == "get_own_store_operations" and result.get("status") == "ok":
+        return {"kind": name, **{key: result[key] for key in
+                ("store", "weekly_hours", "hours_exceptions", "exceptions_window_days", "exceptions_offset",
+                 "weekly_hours_more_results", "exceptions_more_results", "scheduled_open_now",
+                 "hours_as_of", "local_weekday") if key in result}}
+    if name in ("store_operations_report", "store_pos_report", "store_recorded_payments", "store_booking_comparison",
+                "store_repeat_visits", "store_daily_report", "store_current_waiting",
+                "store_current_visits") and result.get("status") == "ok":
+        allowed = {
+            "store_operations_report": ("period", "reservation_total", "reservation_by_status", "cancellation_percent", "no_show_percent", "waitlist_total", "waitlist_by_status", "visit_count", "guest_count", "hourly_arrivals", "admitted_sample", "average_wait_minutes", "call_sample", "average_call_to_admit_minutes", "basis"),
+            "store_booking_comparison": ("current_period", "previous_period", "current", "previous", "basis"),
+            "store_pos_report": ("period", "orders_by_status", "popular_menu", "basis"),
+            "store_recorded_payments": ("period", "current", "previous", "previous_start", "previous_end", "basis"),
+            "store_repeat_visits": ("period", "identified_customers", "returning_customers", "basis"),
+            "store_daily_report": ("days", "timezone", "period_start", "period_end", "visit_count", "visitor_count", "paid_totals_by_currency", "refund_totals_by_currency", "net_totals_by_currency", "daily", "basis"),
+            "store_current_waiting": ("date", "timezone", "waiting_teams", "called_teams", "estimated_minutes", "basis"),
+            "store_current_visits": ("visit_count", "guest_count", "offset", "visits", "more_results", "basis"),
+        }[name]
+        return {"kind": name, **{key: result[key] for key in allowed if key in result}}
+    if name in ("store_order_detail", "store_customer_name_candidates", "store_booking_name_candidates", "store_field_customer_candidates",
+                "store_booking_status_list", "store_reviews",
+                "store_complaints", "store_complaint", "store_refunds", "store_review_report") and result.get("status") in ("ok", "no_results"):
+        allowed = {
+            "store_order_detail": ("order",),
+            "store_customer_name_candidates": ("total", "offset", "ambiguous", "more_results", "candidates"),
+            "store_booking_name_candidates": ("kind", "ambiguous", "more_results", "candidates"),
+            "store_field_customer_candidates": ("total", "offset", "ambiguous", "more_results", "candidates", "basis"),
+            "store_booking_status_list": ("kind", "period", "status_filter", "total", "offset", "more_results", "records"),
+            "store_reviews": ("reviews", "more_results", "source_may_be_truncated"),
+            "store_complaints": ("complaints", "more_results", "source_may_be_truncated"),
+            "store_complaint": ("complaint",),
+            "store_refunds": ("period", "totals", "total", "offset", "refunds", "more_results", "basis"),
+            "store_review_report": ("period", "review_count", "replied_count", "unanswered_count", "average_rating", "reviews", "source_may_be_truncated", "basis"),
+        }[name]
+        return {"kind": name, "status": result["status"], **{key: result[key] for key in allowed if key in result}}
+    if name in ("store_menu_settings", "store_pos_menu") and result.get("status") in ("ok", "no_results"):
+        return {"kind": name, **{key: result[key] for key in
+                ("scope", "registered_count", "active_count", "inactive_count", "matched_count",
+                 "shown", "more_results", "menus") if key in result}}
+    if name == "store_current_policy" and result.get("status") in ("ok", "not_configured"):
+        return {"kind": name, "status": result["status"], "policy": result.get("policy")}
+    if name == "store_layout_overview" and result.get("status") == "ok":
+        return {"kind": name, **{key: result[key] for key in
+                ("registered_count", "active_count", "inactive_count", "max_capacity_without_parent_duplicates",
+                 "capacity_basis", "plan_status", "plan_version", "canvas_width", "canvas_height",
+                 "tables", "tables_more_results", "placements", "placements_more_results")}}
+    if name == "store_current_seats" and result.get("status") in ("ok", "not_configured", "ambiguous"):
+        return {"kind": name, "status": result["status"], **{key: result[key] for key in
+                ("as_of", "plan_version", "active_placed_count", "counts", "tables", "more_results")
+                if key in result}}
+    if name == "store_selected_customer_membership" and result.get("status") == "not_found":
+        return {"kind": name, "status": "not_found"}
+    if result.get("status") not in ("ok", "no_results"):
         return None
     if name == "store_today_operations" and result["status"] == "ok":
         fields = ("date", "timezone", "reservation_count", "not_admitted_reservations",
@@ -26,9 +131,38 @@ def project(name, result):
     if name == "store_sales_summary" and result["status"] == "ok":
         summary = result.get("summary", {})
         return {"kind": "store_visit_summary", "visit_count": summary.get("visit_count"),
-                "start": summary.get("period_start"), "end": summary.get("period_end")}
+                "start": summary.get("period_start"), "end": summary.get("period_end"),
+                "paid_totals_by_currency": [{"currency": row["currency"], "paid_amount": str(row["paid_amount"]),
+                                             "refund_amount": str(row.get("refund_amount", "0")),
+                                             "net_amount": str(row.get("net_amount", row["paid_amount"]))}
+                                           for row in summary.get("paid_totals_by_currency", [])]}
+    if name == "store_no_show_report" and result["status"] == "ok":
+        return {"kind": name, **{key: result[key] for key in
+                ("timezone", "days", "period_start", "period_end", "reservation_count", "no_show_count",
+                 "grace_expired_count", "cancelled_count", "daily", "basis") if key in result}}
+    if name == "store_selected_customer_membership" and result["status"] == "ok":
+        return {"kind": name, **{key: result[key] for key in
+                ("customer_ref", "member_status", "joined_at", "points_balance", "available_coupon_count",
+                 "points", "points_more_results", "coupons", "coupons_more_results",
+                 "benefits", "benefits_more_results", "basis") if key in result}}
+    if name in ("store_customer_visit_analysis", "store_customer_booking_analysis",
+                "store_customer_payment_menu_analysis") and result["status"] == "ok":
+        return {"kind": name, **{key: value for key, value in result.items() if key != "status"}}
     if name == "store_customer_overview" and result["status"] == "ok":
         return {"kind": name, "customer_count": result.get("customer_count")}
+    if name == "store_complaint_summary" and result["status"] == "ok":
+        return {"kind": name, "complaint_counts": result.get("complaint_counts", [])}
+    if name == "store_customer_attributed_payments" and result["status"] == "ok":
+        return {"kind": name, "customer_ref": result.get("customer_ref"),
+                "attribution_status": result.get("attribution_status"),
+                "personal_payment_totals_by_currency": result.get("personal_payment_totals_by_currency", [])}
+    if name == "store_customer" and result["status"] == "ok":
+        customer = result.get("customer", {})
+        return {"kind": name, "data": {key: customer[key] for key in
+                ("customer_ref", "status", "visit_count", "more_visits") if key in customer},
+                "visits": [{key: visit[key] for key in
+                            ("visit_id", "entry_channel", "status", "arrived_at", "completed_at") if key in visit}
+                           for visit in customer.get("visits", [])[:20]]}
     if name not in FIELDS:
         return None
     key, fields = FIELDS[name]
@@ -43,6 +177,16 @@ def project(name, result):
             "more_results": result.get("more_results", False),
             "source_may_be_truncated": result.get("source_may_be_truncated", False),
             "scope": result.get("scope")}
+
+
+def attach_customer_labels(view, account_id, store_id):
+    """UI-only scoped identity lookup; tool result sent to the model stays opaque."""
+    if view.get("kind") not in ("store_customer_name_candidates", "store_field_customer_candidates"):
+        return view
+    from .merchant.extra_reads import customer_card_labels
+    crm = view["kind"] == "store_customer_name_candidates"
+    ids = [row["customer_ref" if crm else "record_id"] for row in view.get("candidates", [])]
+    return {**view, "display_labels": customer_card_labels(account_id, store_id, "crm" if crm else "booking", ids)}
 
 
 def select_today_metrics(view, message):

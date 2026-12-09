@@ -27,7 +27,7 @@ class ChatRequest(BaseModel):
     store_id: UUID | None = None
     history: list[HistoryItem] = Field(default_factory=list, max_length=10)
     screen_context: ScreenContext | None = None
-    answer_mode: Literal['auto','realistic','balanced','creative'] = 'auto'
+    answer_mode: Literal['auto','realistic','balanced', 'data', 'analysis', 'strategy','creative'] = 'auto'
 
     @model_validator(mode="after")
     def check_scope(self):

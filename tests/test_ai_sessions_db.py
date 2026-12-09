@@ -59,6 +59,7 @@ class AISessionDBTests(unittest.TestCase):
         self.assertEqual(owner.post("/ai/sessions", json={**creation, "mode": "merchant",
                            "store_id": str(self.store)}).status_code, 409)
         self.assertEqual(other.get(f"/ai/sessions/{session_id}/messages").status_code, 404)
+        self.assertEqual(other.delete(f"/ai/sessions/{session_id}").status_code, 404)
         self.assertEqual(other.post(f"/ai/sessions/{session_id}/messages", json={
             "request_key": str(uuid4()), "message": "other"}).status_code, 404)
         self.assertEqual(owner.post(f"/ai/sessions/{session_id}/messages", json={
@@ -99,6 +100,60 @@ class AISessionDBTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM ai_messages WHERE session_id=%s",
                                           (session_id,)).fetchone()[0], 0)
 
+    def test_customer_followup_receives_server_saved_read_context(self):
+        owner = self.client(self.owner)
+        made = owner.post('/ai/sessions', json={'request_key': str(uuid4()), 'mode': 'customer'})
+        self.assertEqual(made.status_code, 201, made.text)
+        session_id = made.json()['id']
+        seen = []
+        def fake_respond(message, history, mode, account_id, store_id, context, answer_mode, *, trusted_history):
+            seen.append(trusted_history)
+            return {'answer': '확인했습니다.', 'tools_used': [], 'reservation_execution_available': False,
+                    'read_views': [{'kind': 'reservation_available_times', 'status': 'no_results',
+                                    'store_id': str(self.store), 'service_date': '2026-12-10',
+                                    'party_size': 2, 'slots': []}] if len(seen) == 1 else []}
+        with patch('eatlog_api.domains.ai.sessions.respond', side_effect=fake_respond):
+            for message in ('내일 2명 예약 가능?', '그 시간 안 되면 다른 시간'):
+                response = owner.post(f'/ai/sessions/{session_id}/messages', json={
+                    'request_key': str(uuid4()), 'message': message, 'answer_mode': 'auto'})
+                self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(seen[1][-1]['read_views'][0]['party_size'], 2)
+        self.assertEqual(seen[1][-1]['read_views'][0]['status'], 'no_results')
+        self.assertEqual(owner.delete(f'/ai/sessions/{session_id}').status_code, 204)
+
+    def test_customer_history_count_excludes_empty_sessions_and_tracks_deletes(self):
+        owner, other = self.client(self.owner), self.client(self.other)
+        empty = owner.post('/ai/sessions', json={'request_key': str(uuid4()), 'mode': 'customer'})
+        self.assertEqual(empty.status_code, 201, empty.text)
+        empty_id = empty.json()['id']
+        self.assertEqual(owner.get('/ai/sessions').json(), [])
+        ids = []
+        with patch('eatlog_api.domains.ai.sessions.respond', return_value={
+            'answer': '확인했습니다.', 'tools_used': [], 'reservation_execution_available': False,
+        }):
+            for index in range(2):
+                created = owner.post('/ai/sessions', json={'request_key': str(uuid4()), 'mode': 'customer'})
+                self.assertEqual(created.status_code, 201, created.text)
+                session_id = created.json()['id']
+                ids.append(session_id)
+                sent = owner.post(f'/ai/sessions/{session_id}/messages', json={
+                    'request_key': str(uuid4()), 'message': f'질문 {index + 1}'})
+                self.assertEqual(sent.status_code, 201, sent.text)
+                self.assertEqual(len(owner.get('/ai/sessions').json()), index + 1)
+        listed = owner.get('/ai/sessions').json()
+        self.assertEqual({row['id'] for row in listed}, set(ids))
+        self.assertEqual(len(listed), 2)
+        self.assertEqual(other.delete(f'/ai/sessions/{ids[0]}').status_code, 404)
+        self.assertEqual(owner.delete(f'/ai/sessions/{ids[0]}').status_code, 204)
+        self.assertEqual([row['id'] for row in owner.get('/ai/sessions').json()], [ids[1]])
+        self.assertEqual(owner.delete(f'/ai/sessions/{ids[1]}').status_code, 204)
+        self.assertEqual(owner.get('/ai/sessions').json(), [])
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM ai_sessions WHERE id=%s', (empty_id,)).fetchone()[0], 1)
+            for session_id in ids:
+                self.assertEqual(conn.execute('SELECT count(*) FROM ai_sessions WHERE id=%s', (session_id,)).fetchone()[0], 0)
+        self.assertEqual(owner.delete(f'/ai/sessions/{empty_id}').status_code, 204)
+
     def test_merchant_scope_and_expiry(self):
         owner = self.client(self.owner)
         path = "/ai/sessions"
@@ -127,6 +182,29 @@ class AISessionDBTests(unittest.TestCase):
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM ai_sessions WHERE id=%s",
                                           (session_id,)).fetchone()[0], 0)
+
+    def test_merchant_history_rechecks_read_permission_after_role_change(self):
+        owner = self.client(self.owner)
+        session_id = owner.post("/ai/sessions", json={
+            "request_key": str(uuid4()), "mode": "merchant",
+            "store_id": str(self.store)}).json()["id"]
+        result = {"answer": "접수 현황", "tools_used": ["store_complaints"],
+                  "read_views": [{"kind": "store_complaints", "complaints": []}],
+                  "reservation_execution_available": False, "ui_actions": [],
+                  "confirmations": [], "mode_settings": None}
+        with patch("eatlog_api.domains.ai.sessions.respond", return_value=result):
+            response = owner.post(f"/ai/sessions/{session_id}/messages", json={
+                "request_key": str(uuid4()), "message": "불편 접수 현황"})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(owner.get(f"/ai/sessions/{session_id}/messages").status_code, 200)
+        relogged = self.client(self.owner)
+        restored = relogged.get(f"/ai/sessions/{session_id}/messages")
+        self.assertEqual(restored.json()["messages"][-1]["read_views"][0]["kind"], "store_complaints")
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("UPDATE store_staff SET role_code='staff', permissions='{}' WHERE store_id=%s AND account_id=%s",
+                         (self.store, self.owner))
+        self.assertEqual(owner.get(f"/ai/sessions/{session_id}/messages").status_code, 403)
+        self.assertNotIn(session_id, [item["id"] for item in owner.get("/ai/sessions").json()])
 
     def test_only_server_verified_history_reaches_model(self):
         payloads = []

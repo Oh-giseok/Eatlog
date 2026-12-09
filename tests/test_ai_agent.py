@@ -3,15 +3,17 @@
 import json
 import os
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi.testclient import TestClient
 
 from eatlog_api import auth
 from eatlog_api.main import app
-from eatlog_api.domains.ai import agent, tools
+from eatlog_api.domains.ai import agent, harness, tools
 
 
 class AIChatTests(unittest.TestCase):
@@ -27,6 +29,113 @@ class AIChatTests(unittest.TestCase):
         self.audit_patch.stop()
         app.dependency_overrides.clear()
         self.client.close()
+
+    def test_model_sees_canonical_customer_tools_while_legacy_dispatch_stays_available(self):
+        names = {item['name'] for item in harness.definitions('customer')}
+        self.assertIn('search_public_stores', names)
+        self.assertIn('get_public_store_detail', names)
+        self.assertIn('my_complaint_list', names)
+        self.assertNotIn('search_stores', names)
+        self.assertNotIn('store_detail', names)
+        self.assertNotIn('my_complaints', names)
+        self.assertIn('search_stores', harness.registry('customer'))
+        self.assertNotIn('ui_action', {item['name'] for item in harness.definitions('merchant', include_navigation=False)})
+        self.assertFalse(agent.navigation_requested('현재 웨이팅 목록 조회'))
+        self.assertTrue(agent.navigation_requested('웨이팅 관리 화면 열어줘'))
+
+    def test_model_answer_facts_use_actual_nearest_slot_and_keep_card_source(self):
+        result = {'status': 'ok', 'service_date': '2026-12-09', 'party_size': 2,
+                  'timezone': 'Asia/Seoul', 'requested_time': '15:00',
+                  'requested_available_table_count': 0,
+                  'slots': [{'scheduled_start': '2026-12-09T15:06:00+09:00', 'available_table_count': 1},
+                            {'scheduled_start': '2026-12-09T16:00:00+09:00', 'available_table_count': 2}]}
+        facts = agent.model_read_facts('reservation_available_times', result)
+        self.assertEqual(facts['closest_available_slots'][0]['scheduled_start'], '2026-12-09T15:06:00+09:00')
+        self.assertEqual(facts['requested_available_table_count'], 0)
+        self.assertEqual(len(result['slots']), 2)
+
+    def test_merchant_reservation_time_reaches_model_without_private_label(self):
+        store = uuid4()
+        payloads = []
+        def handler(request):
+            payload = json.loads(request.content)
+            payloads.append(payload)
+            if len(payloads) == 1:
+                return httpx.Response(200, json={'status': 'completed', 'output': [{
+                    'type': 'function_call', 'call_id': 'reservation-times',
+                    'name': 'store_today_reservation_people', 'arguments': '{"scope":"not_admitted"}'}]})
+            return httpx.Response(200, json={'status': 'completed', 'output': [{
+                'type': 'message', 'content': [{'type': 'output_text', 'text': '예약 시각은 오후 7시 6분입니다.'}]}]})
+        source = {'status': 'ok', 'scope': 'not_admitted', 'date': '2026-12-09', 'timezone': 'Asia/Seoul',
+                  'total': 1, 'reservations': [{'reservation_id': str(uuid4()), 'customer_label': '비공개 고객',
+                                               'party_size': 2, 'status': 'confirmed',
+                                               'scheduled_start': '2026-12-09T19:06:00+09:00'}]}
+        conn = MagicMock(); conn.execute.return_value.fetchone.return_value = {'timezone': 'Asia/Seoul'}
+        manager = MagicMock(); manager.__enter__.return_value = conn
+        real_client = httpx.Client
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+             patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
+             patch.object(agent.auth, 'connection', return_value=manager), \
+             patch.object(agent.harness, 'dispatch', return_value=source):
+            response = agent.respond('아직 입장하지 않은 예약 고객의 예약 시각 알려줘', [], 'merchant', self.account_id, store)
+        model_output = json.loads(payloads[1]['input'][-1]['output'])
+        self.assertEqual(model_output['answer_facts']['visible_reservation_times'][0]['scheduled_start'],
+                         '2026-12-09T19:06:00+09:00')
+        self.assertNotIn('customer_label', model_output['reservations'][0])
+        self.assertEqual(response['read_views'][0]['reservations'][0]['scheduled_start'],
+                         '2026-12-09T19:06:00+09:00')
+
+    def test_missing_live_eta_does_not_distract_from_waiting_count(self):
+        payloads = []
+        def handler(request):
+            payloads.append(json.loads(request.content))
+            output = ([{'type': 'function_call', 'call_id': 'waiting-count',
+                        'name': 'store_current_waiting', 'arguments': '{}'}] if len(payloads) == 1 else
+                      [{'type': 'message', 'content': [{'type': 'output_text', 'text': '현재 대기 1팀입니다.'}]}])
+            return httpx.Response(200, json={'status': 'completed', 'output': output})
+        conn = MagicMock(); conn.execute.return_value.fetchone.return_value = {'timezone': 'Asia/Seoul'}
+        manager = MagicMock(); manager.__enter__.return_value = conn
+        real_client = httpx.Client
+        source = {'status': 'ok', 'date': '2026-12-09', 'waiting_teams': 1,
+                  'called_teams': 0, 'estimated_minutes': None, 'basis': 'no_reliable_live_eta'}
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+             patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
+             patch.object(agent.auth, 'connection', return_value=manager), \
+             patch.object(agent.harness, 'dispatch', return_value=source):
+            response = agent.respond('웨이팅 조회', [], 'merchant', self.account_id, uuid4())
+        model_output = json.loads(payloads[1]['input'][-1]['output'])
+        self.assertEqual(model_output['waiting_teams'], 1)
+        self.assertNotIn('estimated_minutes', model_output)
+        self.assertEqual(response['read_views'][0]['estimated_minutes'], None)
+        self.assertNotIn('ui_action', {item['name'] for item in payloads[0]['tools']})
+
+    def test_customer_wrong_relative_tool_date_is_rejected_before_db_read(self):
+        store = uuid4()
+        payloads = []
+        def handler(request):
+            payload = json.loads(request.content)
+            payloads.append(payload)
+            if len(payloads) == 1:
+                return httpx.Response(200, json={'status': 'completed', 'output': [{
+                    'type': 'function_call', 'call_id': 'wrong-date', 'name': 'reservation_available_times',
+                    'arguments': json.dumps({'store_id': str(store), 'service_date': '2025-01-02', 'party_size': 2})}]})
+            return httpx.Response(200, json={'status': 'completed', 'output': [{
+                'type': 'message', 'content': [{'type': 'output_text', 'text': '날짜를 다시 확인하겠습니다.'}]}]})
+        conn = MagicMock(); conn.execute.return_value.fetchone.return_value = {'timezone': 'Asia/Seoul'}
+        manager = MagicMock(); manager.__enter__.return_value = conn
+        real_client = httpx.Client
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+             patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
+             patch.object(agent.auth, 'connection', return_value=manager), \
+             patch.object(agent.harness, 'dispatch') as dispatched:
+            result = agent.respond('내일 오후 7시 2명 예약 가능?', [], 'customer', self.account_id,
+                trusted_history=[{'role': 'assistant', 'content': '매장을 확인했습니다.', 'read_views': [
+                    {'kind': 'get_public_store_detail', 'store': {'id': str(store)}}]}])
+        dispatched.assert_not_called()
+        expected = (datetime.now(ZoneInfo('Asia/Seoul')).date() + timedelta(days=1)).isoformat()
+        self.assertIn(datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat(), payloads[0]['instructions'])
+        self.assertIn(expected, payloads[1]['input'][-1]['output'])
+        self.assertEqual(result['store_cards'], [])
 
     def test_missing_configuration(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "", "EATLOG_OPENAI_MODEL": ""}):

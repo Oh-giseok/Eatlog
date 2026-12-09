@@ -8,7 +8,8 @@ SECRET = re.compile(r'(?i)(?:bearer\s+\S+|sk-[A-Za-z0-9_-]{12,}|(?:api[_ -]?key|
 UUID_PATTERN = re.compile(r'(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
 PRIVATE_KEYS = {'email','phone','contact_phone','phone_cipher','phone_lookup_hash','contact_snapshot',
                 'contact_name_snapshot','account_id','current_account_id','booked_by_account_id',
-                'requested_by_account_id','author_account_id','body','note','token','password','api_key'}
+                'requested_by_account_id','author_account_id','body','note','token','password','api_key',
+                'customer_label','customer_labels','display_labels'}
 
 
 class ModelBoundary:

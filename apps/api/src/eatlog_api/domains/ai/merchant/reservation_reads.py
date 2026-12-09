@@ -1,6 +1,7 @@
 """Store reservation list using the shared reservations.manage service."""
 
 from uuid import UUID
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from ... import store_reservation_writes as shared
@@ -18,6 +19,7 @@ def store_reservations(account_id: UUID, store_id: UUID):
             "source_may_be_truncated": len(rows) == 200,
             "reservations": [
                 {"reservation_id": str(row["reservation_id"]), "status": row["status"],
+                 "customer_label": row["account_name"] or row["contact_name_snapshot"] or "익명 고객",
                  "party_size": row["party_size"],
                  "scheduled_start": row["scheduled_start"].isoformat(),
                  "scheduled_end": row["scheduled_end"].isoformat(),
@@ -38,3 +40,41 @@ def store_reservation(account_id: UUID, store_id: UUID, record_id: UUID) -> dict
                             "party_size": row["party_size"],
                             "scheduled_start": row["scheduled_start"].isoformat(),
                             "scheduled_end": row["scheduled_end"].isoformat()}}
+
+
+def today_reservation_people(account_id: UUID, store_id: UUID, scope: str, offset: int = 0):
+    """Store-local today list; full count and bounded named UI records."""
+    if scope not in ("all", "not_admitted", "cancelled", "no_show"):
+        raise HTTPException(422, detail={"code": "INVALID_RESERVATION_SCOPE"})
+    if not 0 <= offset <= 10000:
+        raise HTTPException(422, detail={"code": "INVALID_OFFSET"})
+    with shared.transaction(store_id, account_id) as (conn, now):
+        store = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()
+        today = now.astimezone(ZoneInfo(store["timezone"])).date()
+        from .report_reads import _window
+        _, start, end = _window(conn, store_id, today, today)
+        status = {"all": None, "not_admitted": "confirmed", "cancelled": "cancelled", "no_show": "no_show"}[scope]
+        count = conn.execute("""SELECT count(*) AS count FROM reservations r
+            WHERE r.store_id=%s AND r.scheduled_start >= %s AND r.scheduled_start < %s
+              AND (%s::varchar IS NULL OR r.status=%s)
+              AND (%s <> 'not_admitted' OR NOT EXISTS
+                (SELECT 1 FROM visits v WHERE v.store_id=r.store_id AND v.reservation_id=r.id))""",
+            (store_id, start, end, status, status, scope)).fetchone()["count"]
+        rows = conn.execute("""SELECT r.id,r.status,r.party_size,r.scheduled_start,
+                coalesce(a.display_name,r.contact_name_snapshot) AS customer_label
+            FROM reservations r LEFT JOIN accounts a ON a.id=r.booked_by_account_id
+            WHERE r.store_id=%s AND r.scheduled_start >= %s AND r.scheduled_start < %s
+              AND (%s::varchar IS NULL OR r.status=%s)
+              AND (%s <> 'not_admitted' OR NOT EXISTS
+                (SELECT 1 FROM visits v WHERE v.store_id=r.store_id AND v.reservation_id=r.id))
+            ORDER BY r.scheduled_start,r.id LIMIT 21 OFFSET %s""",
+            (store_id, start, end, status, status, scope, offset)).fetchall()
+    return {"status": "ok" if count else "no_results", "scope": scope,
+            "date": today.isoformat(), "timezone": store["timezone"],
+            "total": int(count), "offset": offset,
+            "more_results": count > offset + 20,
+            "reservations": [{"reservation_id": str(row["id"]), "status": row["status"],
+                              "customer_label": row["customer_label"] or "익명 고객",
+                              "party_size": row["party_size"],
+                              "scheduled_start": row["scheduled_start"].isoformat()}
+                             for row in rows[:20]]}

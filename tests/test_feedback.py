@@ -4,6 +4,7 @@ import os
 import io
 import sys
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -292,15 +293,15 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(row, (3, 0, 0))
 
     def test_review_database_requires_owner_and_evidence(self):
-        with self.assertRaises(errors.CheckViolation):
-            with psycopg.connect(self.dsn) as conn:
+        with closing(psycopg.connect(self.dsn)) as conn, self.assertRaises(errors.CheckViolation):
+            with conn.transaction():
                 conn.execute(
                     """INSERT INTO reviews(id,account_id,store_id,visit_id,request_key,rating,body)
                        VALUES (%s,%s,%s,%s,%s,4,'Test')""",
                     (uuid4(), self.outsider, self.store, self.visit, uuid4()),
                 )
-        with self.assertRaises(errors.CheckViolation):
-            with psycopg.connect(self.dsn) as conn:
+        with closing(psycopg.connect(self.dsn)) as conn, self.assertRaises(errors.CheckViolation):
+            with conn.transaction():
                 conn.execute(
                     """INSERT INTO reviews(id,account_id,store_id,visit_id,request_key,rating,body)
                        VALUES (%s,%s,%s,%s,%s,4,'Test')""",

@@ -1,8 +1,16 @@
 # 유즈케이스 추적표
 
+**C04/C07 고객용 AI 웨이팅 조회** — 인원이 정해진 질문은 고객 화면과 같은 `waitlist-eligibility` 판정을 사용한다. 로그인 계정의 기존 대기 기록과 테이블 수용 조건을 반영하고 접수 가능 여부와 AI 등록 지원 여부를 분리한다. `tests/test_ai_stage05_reads.py`에서 고객에게 반환되는 값과 공유 서비스 호출을 확인한다.
+
 **2026-12-09 C04/C07 웨이팅 버튼 API:** 1번 고객 매장 상세→웨이팅 신청 화면에 `GET /customer/stores/{id}`의 예약·웨이팅 정책 사용 여부와 `GET /customer/stores/{id}/waitlist-eligibility?party_size=`를 연결할 계약을 구현했다. `discovery`·`booking`이 `stores`·`operating_policies`·영업시간/예외·발행 배치도·테이블·차단/배정·활성 웨이팅을 읽고, 실제 신청은 기존 트랜잭션에서 다시 검사한다. 인원에 맞는 테이블 자체가 없으면 신청 불가다. [계약](../architecture/customer-waitlist-eligibility-2026-12-09.md)·[V60](verification-scenarios.md). 기석형님 고객 상세·웨이팅 화면에 자격 조회 API를 연결했다. 인원 변경·15초 간격 재조회·조회 실패·POST 실패 시 갱신을 처리한다. 웹 빌드는 통과했고 실제 브라우저 클릭 시연은 미검증이다.
 
 **2026-12-09 C01/C04 가상 매장 노출 사양:** [시드 공개 사양](../architecture/seed-store-publication-spec-2026-12-09.md)에 고객 메인·검색·상세, `discovery`·`store_publication_readiness`, `stores`·분류·메뉴·영업시간·운영 정책·테이블·배치도, [V58](verification-scenarios.md)을 연결했다. 현행 수원 10곳은 검색·상세용 시드이며 예약·웨이팅과 점주 CRM은 꺼져 있다. 시드 확장 구현과 브라우저 시연은 **미구현**이다.
+
+**2026-12-09 AI READ 답변 품질 — C01·C02·C05·C07·M04·M05:** 고객·매장 질문→`POST /ai/sessions/{session_id}/messages`→`agent.py`/`harness.py` Tool 선택→기존 예약 슬롯·매장 예약·웨이팅·공개 메뉴 READ 서비스→개인정보 최소화 모델 입력→기존 카드 흐름을 재검수했다. `ai_sessions`·`ai_messages`·`ai_turns`, `stores`·`menu_items`·`reservations`·`waitlist_entries`의 기존 구조와 권한을 유지한다. 모델에 노출되는 중복 고객 Tool 이름을 줄이고, 명시적인 화면 이동 요청에만 `ui_action`을 제공하며, 원본 예약 시각·인원과 실제 대체 슬롯 중 답변에 필요한 사실을 모델 입력 앞에 배치했다. 카드의 원본 결과와 UI는 그대로 둔다. 서버 소유 매장·날짜·인원·시각 문맥을 후속 질문에서 이어 쓰되 다른 매장 문맥과 섞지 않는다. `tests/test_ai_agent.py`·`test_ai_stage05_reads.py` 및 격리 DB 자동화로 데이터 전달·권한·날짜를 검증했다. 실제 모델은 통제된 격리 시나리오와 실제 격리 DB의 빈 결과에 한정해 검증했으며, 브라우저 화면과 모든 질문 유형은 별도 확인이 필요하다.
+
+**2026-12-09 고객 AI 대화 삭제·복원 보정 — C13:** 고객 AI 더보기 메뉴의 현재 대화 삭제→서버 `DELETE /ai/sessions/{session_id}`→`ai_sessions` 및 종속 `ai_messages`·`ai_turns` 삭제→`GET /ai/sessions` 재조회→가장 최근 대화 자동 복원 또는 빈 화면 흐름을 `apps/web/src/work-pages.tsx`, `ai-chat.tsx`, `ai-chat-parts.tsx`와 `apps/api/src/eatlog_api/domains/ai/sessions.py`에 연결했다. 새 대화 화면은 첫 사용자 메시지까지 세션을 만들지 않으며, 기존 빈 고객 세션은 DB에 보존하되 대화 목록에서는 제외한다. 격리 DB에서 빈 세션·연속 삭제·계정 소유권·DB 삭제 상태를 `tests/test_ai_sessions_db.py`로 검증했다. 브라우저 클릭·새로고침·로그아웃 후 화면 복원은 별도 확인이 필요하다.
+
+**2026-12-09 고객 AI 조회 보정 — C01·C02·C04·C05·C07·C13:** 고객 AI 화면의 매장 탐색→메뉴·영업시간·정책→예약 가능 시간·후속 질문 흐름을 `apps/api/src/eatlog_api/domains/ai/agent.py`, `customer/store_reads.py`, `customer/extra_reads.py`, `sessions.py`, `read_views.py`와 `apps/web/src/ai-chat-parts.tsx`에 연결했다. 공개 `stores`·`menu_items.current_price`·`operating_hours`·`operating_exceptions`·`operating_policies`, 서버 소유 `ai_sessions`/`ai_turns`를 사용한다. 등록 매장 우선 검색, 10,000원 이하·미만 경계, 매장 현지 날짜·요일·인원·시각 검증, 빈 슬롯 결과 뒤 후속 질문 참조, 정책별 카드와 공개 정보 표시를 `tests/test_ai_agent.py`, `test_ai_stage05_reads.py`, `test_ai_store_isolated_integration.py`, `test_ai_sessions_db.py`에서 검증했다. 실제 브라우저 카드 표시와 모든 문장형 질문의 모델 동작은 별도 확인이 필요하다.
 
 **2026-12-09 혜택 DB·API:** C09·C10·M07·M10의 매장별 회원 가입·조회·정정, POS 결제별 1% 적립·포인트 사용·가입 쿠폰, 부분·전액 환불 역처리를 `0024`와 API에 구현했다. 전화번호는 매장별 고유, 이름은 중복 허용이며 앱 계정 자동 연결·익명 가짜 회원은 없다. `store_customers`·`store_memberships`·`issued_coupons`·`payment_benefits`·`points_ledger`와 매장 CRM/POS·고객 혜택 화면의 연결은 [V56](verification-scenarios.md)와 [계약](../architecture/store-membership-demo-contract-2026-12-09.md)을 따른다. 프론트 화면·기존 중복 회원 병합·비활성 전환은 **미구현**이다.
 
@@ -160,6 +168,10 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 
 ## 2026-12-08 AI chatbot frontend (C13, M16)
 
+**2026-12-09 C13·M16 STAGE 04-3:** 매장 M01~M14 READ Tool→권한→서비스→DB→카드→허용 화면의 전수 대조, 현장 고객 이름 검색 카드·전체 건수, 고객/매장 카드 공통 UI, 서버 저장 대화 복원 및 권한 재검사는 [STAGE 04-3 계약](../architecture/ai-merchant-read-stage043.md)에 기록한다. 격리 DB 자동화와 TypeScript·Vite 빌드는 통과했으나 실제 브라우저 클릭/모바일은 검증 대기다. 멤버십·혜택 및 호출 WRITE는 미구현이다.
+
+**2026-12-09 C13·M16 STAGE 04-4:** 다중 조회 카드의 5건 단위 표시, M05 웨이팅 3줄 카드, M04/M05 이름 검색과 서버 추가 조회, C13 매장 검색의 조회 범위, `read-page` 세션·매장 권한 재검증은 [STAGE 04-4 계약](../architecture/ai-merchant-read-stage044.md)에 연결한다. 운영 데이터 쓰기와 호출 승인은 미구현이며 브라우저 클릭/모바일 검증은 대기다.
+
 | Use case / screen | Flow | API modules | Entities | Verification |
 | --- | --- | --- | --- | --- |
 | C13 / customer home to dedicated chat | Authenticated customer -> server session -> READ answer -> restored messages | `domains/ai/sessions.py`, `agent.py`, `harness.py`, `tools.py`, `apps/web/src/ai-chat*` | `ai_sessions`, `ai_turns`, `ai_messages`, customer READ entities | V44; live browser pending |
@@ -168,6 +180,40 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 Structured merchant READ cards and nine WRITE preview cards are implemented; WRITE execution and approval persistence remain disabled. Customer-specific booking/waitlist structured cards still require separate verification. Tailwind setup: 미구현 (npm DNS unavailable); existing MUI rendering retained.
 
 [2026-12-08 AI 화면별 검수](../architecture/ai-frontend-screen-audit-2026-12-08.md): 고객·매장 각 35페이지의 화면 ID별 구현·보류·미검증 상태.
+
+## 2026-12-09 M16 매장 AI READ 확장
+
+M16 질문에서 M04~M13의 예약·웨이팅·실제 방문·가상 POS·CRM·리뷰·불편 접수 READ를 매장 세션, 작업별 권한, 집계 서비스, 응답 카드와 CRM 내부 화면 이동까지 연결했다. 화면/흐름, 도구·API 모듈, 물리 엔터티, 임시 계산 기준과 격리 DB 검증은 [매장 AI READ 계약](../architecture/ai-merchant-read-stage04.md)에 연결한다. 순매출·실시간 예상 대기시간·혜택과 WRITE 승인은 데이터/정책 부족으로 `미구현`이다. 실제 매장·고객 브라우저 연속 시현은 검증 대기다.
+
+## 2026-12-09 M16 매장 AI READ 공통 서비스 연결
+
+M16의 결제·환불·기간 순액(M08/M13), 노쇼(M04), 공개 리뷰 답변(M11), 명시 귀속 고객 분석(M07)을 매장 AI 질문→Tool→공통 서비스/제한된 READ 서비스→DB→카드에 연결했다. API 모듈·물리 엔터티·권한·검증 시나리오는 [STAGE 04-1 계약](../architecture/ai-merchant-read-stage041.md)에 정리했다. 고객 상세 행 자동 선택, 정산 확정 순매출, 실시간 대기시간, 혜택과 AI WRITE는 `미구현` 또는 정책/데이터 미확정이다.
 # AI 챗봇 2026-12-08 UX 변경
 
 고객·매장 화면 ID, 실제 API·데이터 엔터티, 검증·미검증 결과는 [AI 챗봇 UX 검수](../architecture/ai-chat-ux-review-2026-12-08.md)에 연결한다. 고객 공개 매장 검색은 `search_public_stores`, 세션은 `ai_sessions`와 `ai_messages`, 진행 이벤트는 세션 스트림 API가 담당한다. 예약 직접 진행은 기존 고객 예약 화면으로 연결하고 AI WRITE 하네스는 비활성으로 유지한다.
+
+## 2026-12-09 M16 매장 AI 고객 조회·진행 UI 보완
+
+M16에서 M04 예약 고객, M05 현장 웨이팅 고객, M06 현재 체류 고객, M07 CRM 이름 후보를 각각의 권한과 기록 범위로 분리했다. 질문→Tool→기존 매장 거래/신규 READ 함수→`reservations`·`waitlist_entries`·`visits`·`store_customers`→권한 확인 카드→M04/M05/M06 화면 이동의 계약과 격리 DB 검증은 [STAGE 04-2 계약](../architecture/ai-merchant-read-stage042.md)에 연결한다. 호출 실행과 이름만으로 고객 기록 합산은 `미구현`이다. 고객이 입력한 이름의 대화 원문·모델 전달 최소화는 기존 30일 보관 정책을 바꾸지 않고 결정 목록의 미결정 사항으로 유지한다.
+# 2026-12-09 STAGE 05 AI READ 연결 보충
+
+최신 main의 고객 AI 대화 화면과 매장 이력 페이지·플로팅 대화 흐름을 유지한다. 다음 표는 전체 유즈케이스 완료 판정이 아니라 AI READ 경로의 현재 연결 범위다. 1번 고객 CM03~CM18·매장 B07/B43~B45 흐름과 [와이어프레임 대조](wireframe-reconciliation.md)를 기준으로 하며, 화면 시안의 혜택이나 예약 가능 수치를 실제 데이터로 간주하지 않는다.
+
+| ID·흐름 | AI 화면→도구→공통 API/서비스 | 엔터티 | 검증·남은 범위 |
+| --- | --- | --- | --- |
+| C05·C13 예약 탐색 | 고객 AI 카드 `reservation_available_times` → `booking.reservation_slots.list_reservation_slots` | `stores`, `operating_hours`, `operating_exceptions`, `seating_resources`, `seat_allocations` | 가용 시간은 조회 시점 스냅샷. 예약 WRITE는 비활성. `tests/test_ai_stage05_reads.py` |
+| C05·C07·C13 공개 운영 기준 | 고객 AI 카드 `public_booking_policy` → `booking.reservation_reads.load_booking_policy` | `stores`, `operating_policies` | 공개 매장의 현행 예약 이용/간격·유예와 호출 유예만 조회. 예약 비활성·설정 모호 시 조회 불가. `tests/test_ai_stage05_reads.py` |
+| C12·C13 본인 문의 | 고객 AI 카드 `my_complaint_list/detail` → `complaints.list_my_complaints/get_my_complaint` | `complaints`, `complaint_messages` | 본인 계정 조건과 공개 답변만 사용. 내부 메모 제외. `tests/test_ai_stage05_reads.py` |
+| A03·C13 본인 알림 | 고객 AI 카드 `my_notifications` → `notifications.list_notifications` | `notifications`, `accounts` | 읽지 않은 전체 건수와 최근 50건. 읽음 WRITE 없음. `tests/test_ai_stage05_reads.py` |
+| CX02·C13 리뷰 | 고객 AI 카드 `my_reviews/public_store_reviews` → `reviews.my_reviews/public_reviews` | `reviews`, `review_replies` | 본인·게시 리뷰 분리. 본문은 카드 표시만 하고 모델 도구 결과에서 제외. `tests/test_ai_stage05_reads.py` |
+| C01·C13 외부 장소 | 고객 AI 카드 `search_external_places` → `discovery.kakao_places.search_kakao_places` | 외부 API 결과(저장 없음) | Kakao FD6 결과를 EATLOG 예약/웨이팅 대상과 분리. 외부 API 가용성은 환경 의존. `tests/test_ai_stage05_reads.py` |
+| C01·C02·C13 지역·카테고리 탐색 | 고객 AI 매장 카드 `discover_public_stores` → `discovery.store_reads.discover_stores` | `stores`, `food_categories`, `store_food_categories`, `menu_items` | 공통 지역/좌표·정확한 카테고리 조회, AI 첫 5건 한정. 메뉴 가격·실시간 영업 가능 필터는 미연결. `tests/test_ai_stage05_reads.py` |
+| M07·M16 선택 고객 멤버십 | CRM 고객 선택→매장 플로팅 AI 카드 `store_selected_customer_membership` → `store_memberships.public_member`, `membership_benefits.points_balance` 및 0024 원장 READ | `store_customers`, `store_memberships`, `points_ledger`, `issued_coupons`, `payment_benefits` | 매장 `crm.customers.read`와 선택 고객의 명시적 ID 연결을 재검증. 회원 목록·앱 본인 소유 연결은 미구현. `tests/test_ai_stage05_reads.py`, `tests/test_ai_store_isolated_integration.py` |
+| C13 고객 대화 관리 | 고객 메뉴에서 삭제·새 대화·기록 선택, 기록 목록 스크롤 | 기존 대화 세션 및 메시지 | 대화 삭제 후 복원, 계정 분리, 세션 목록 회귀 |
+| M16 매장 답변 모드 | 플로팅 챗봇 모드 선택 → 다음 메시지의 `answer_mode` → AI 세션 API 및 기존 READ 도구 | 기존 매장 업무 데이터·대화 세션. 선택값은 화면 메모리에만 유지 | `tests/test_ai_answer_modes.py` 고객 수동 모드 거부, 허용값, 모델 지침 및 Temperature |
+| C02·C13 매장 통합 목록 | 고객 챗봇 → 공개 매장 검색 및 예약 정책 조회 → 기존 GET /customer/places/search 페이지 → 상세 및 예약 진입 | stores·operating_policies, 카카오 장소는 현재 화면 메모리에만 조회 | tests/test_ai_stage05_reads.py. 등록 매장 카드 상한 5건, 카카오 다음 페이지 조회, 실제 가능한 슬롯은 별도 확인 |
+| C02·C13 / M16 READ 검증 | 고객 검색의 메뉴 가격·지역 조건, 예약 신청일·예정일 필터, 대체 슬롯 정렬. 매장 플로팅의 고객 기록 선택과 기간별 미결제 주문 조회 | 공개 메뉴, 예약, 매장 시간대, 가상 POS 주문 | 격리 DB에서 날짜·소유권·매장 권한 검증. 공개 메뉴의 인기·대표 순위와 등록 검색의 다음 페이지 계약은 없음. |
+| C02·C04·C13 챗봇 검색 상세 | 통합 가로 목록 → 등록 매장 기존 상세 / 지도 장소 앱 내부 읽기 전용 상세 → 검색 결과 복귀 | 기존 장소 검색 응답의 선택적 전화·좌표와 출처. 카카오 장소는 화면 메모리에서만 사용 | tests/ai-store-results.test.mjs, tests/customer/test_kakao_place_search.py. 카카오 예약·웨이팅 비활성. |
+| C07·C08·C13 본인 기록 | 고객 AI 웨이팅 순번·앞선 팀·등록 후 경과 분, 방문일에 귀속된 결제, 날짜별 리뷰·문의·알림 | 기존 계정 소유 조회와 매장 현지 날짜 사용. 알림 전체 미확인 수와 조회 목록 범위 별도 | 격리 DB에서 타 계정 차단, 방문 귀속 금액, 날짜 경계와 서비스 접수 가능 여부 확인. |
+| C04·C13 / M16 웨이팅 가능 여부 및 조회 카드 | 고객·매장 챗봇 → 기존 READ → 답변과 표시 카드 선택. 세션 복원에도 같은 선택 적용 | 영업 정책·좌석 배치·대화 턴. 웨이팅은 DB 시각에서 기존 접수 서비스의 인원별 판정을 재사용 | tests/test_ai_read_presentation.py. 접수 가능·불가·확인 불가·조회 실패와 실행 지원 여부 구분, 복합 조회 카드 및 이전 대화 호환 확인 |
+| C04·C13 / M16 이용 조건과 영업시간 | 고객 주간 영업시간·메뉴 상세, 웨이팅 접수 판정과 호출 후 도착 기한. 매장 직원은 기존 운영 정책 카드 사용 | 영업시간·공개 메뉴·영업 정책·좌석 배치. 고객 Tool은 접수 판정을 전달하고 호출 안내에만 기한을 포함. 대화 복원 시 이전 고객용 정책 카드도 제외 | tests/test_ai_stage05_reads.py, tests/test_ai_read_presentation.py, tests/ai-store-results.test.mjs. 요일 강조, 휴게 구간, 메뉴 설명, 고객·매장별 공개 범위 검증 |

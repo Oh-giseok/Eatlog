@@ -1,6 +1,6 @@
 """Read-only AI tools backed by scoped customer and CRM services."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -12,16 +12,22 @@ from eatlog_api.domains.booking.reservation_reads import list_customer_reservati
 from eatlog_api.domains.booking.waitlist_reads import list_own_waitlist
 from eatlog_api.domains.customer_crm.visit_reads import load_visit_history
 from eatlog_api.domains.discovery.store_reads import load_store_detail, search_stores
+from eatlog_api.domains.discovery.store_discovery import StoreDiscoveryQuery
 from eatlog_api.domains.store_crm import get_store_summary
 from eatlog_api.domains.store_visit_writes import authorize
 from .customer import store_reads as customer_store_reads
 from .customer import reservation_reads as customer_reservation_reads
 from .customer import waitlist_reads as customer_waitlist_reads
 from .customer import visit_reads as customer_visit_reads
+from .customer import extra_reads as customer_extra_reads
 from .merchant import store_reads as merchant_store_reads
 from .merchant import reservation_reads as merchant_reservations, waitlist_reads as merchant_waitlist
 from .merchant import crm_reads as merchant_crm
 from .merchant import comparison_reads as merchant_comparison
+from .merchant import catalog_reads as merchant_catalog, seat_reads as merchant_seats
+from .merchant import report_reads as merchant_reports, extra_reads as merchant_extra
+from .merchant import customer_analysis as merchant_customer_analysis
+from .merchant import membership_reads as merchant_membership
 
 store_reads = customer_store_reads
 customer_reservations = customer_reservation_reads
@@ -65,9 +71,44 @@ class StoreSearch(BaseModel):
     query: str = Field(min_length=1, max_length=80, pattern=r"\S")
 
 
+class MenuPriceSearch(BaseModel):
+    store_id: UUID | None = None
+    region: str | None = Field(default=None, min_length=1, max_length=80)
+    category: str | None = Field(default=None, min_length=1, max_length=80, description="Public food category within the requested region")
+    model_config = ConfigDict(extra='forbid')
+    max_price: int = Field(gt=0, le=10_000_000)
+    inclusive: bool = True
+    query: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class OwnDayFilter(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    day: date | None = None
+
+
+class OwnStatusFilters(OwnDayFilter):
+    status: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+class NotificationFilters(OwnDayFilter):
+    unread_only: bool = False
+
+
 class StoreDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
     store_id: UUID
+
+
+class WaitlistEligibility(StoreDetail):
+    party_size: int | None = Field(default=None, ge=1, le=100)
+    after_call: bool = Field(default=False, description="Only for a question about arriving after a call or guidance for a called customer.")
+
+
+class OwnReservationFilters(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    day: date | None = None
+    date_basis: Literal['scheduled', 'created'] = 'scheduled'
+    status: str | None = Field(default=None, max_length=50)
 
 
 class OwnStoreOperations(BaseModel):
@@ -86,9 +127,76 @@ class ReservationAvailability(BaseModel):
     party_size: int = Field(ge=1, le=50)
 
 
+class ReservationDateAvailability(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    store_id: UUID
+    service_date: date
+    party_size: int = Field(ge=1, le=50)
+
+
 class ComparisonArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     period_days: Literal[7, 15, 30] = 7
+
+
+class MenuQueryArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, min_length=1, max_length=80)
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class PageArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class ReportArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    period_days: Literal[7, 15, 30] = 7
+    start_date: date | None = None
+    end_date: date | None = None
+
+
+class UnsettledOrderScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start_date: date | None = None
+    end_date: date | None = None
+
+
+class PagedReportArguments(ReportArguments):
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class CustomerNameArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=80)
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class FieldCustomerNameArguments(CustomerNameArguments):
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class BookingNameArguments(CustomerNameArguments):
+    kind: Literal["reservation", "waitlist"]
+
+
+class ReservationPeopleArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["all", "not_admitted", "cancelled", "no_show"] = "all"
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class BookingListArguments(ReportArguments):
+    kind: Literal["reservation", "waitlist"]
+    status: str | None = Field(default=None, min_length=1, max_length=40, pattern=r"^[a-z_]+$")
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class HoursArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    exception_days: int = Field(default=30, ge=1, le=90)
+    exception_offset: int = Field(default=0, ge=0, le=1000)
 
 
 def my_complaints(account_id):
@@ -103,8 +211,13 @@ def my_complaints(account_id):
 
 def store_sales_summary(account_id, store_id, period):
     end = datetime.now(timezone.utc)
-    start = (end.replace(hour=0, minute=0, second=0, microsecond=0)
-             if period == "today" else end - timedelta(days=7 if period == "last_7" else 30))
+    if period == "today":
+        from zoneinfo import ZoneInfo
+        with auth.connection() as conn:
+            zone = ZoneInfo(conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()["timezone"])
+        start = end.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    else:
+        start = end - timedelta(days=7 if period == "last_7" else 30)
     return {"status": "ok", "summary": get_store_summary(store_id, {"id": account_id}, start, end)}
 
 
@@ -133,30 +246,77 @@ SPECS = {
         "permissions": ("authenticated_customer_chat",),
         "handler": store_reads.search_public_stores,
     },
+    "search_public_menus_by_price": {"schema": MenuPriceSearch,
+        "description": "Search active public KRW menus. max_price is won; inclusive=true for 이하, false for 미만. Put a dish or store name in query. Use category only with region for a verified food category; omit both for unrestricted location. Returns matching menus and up to five stores.",
+        "permissions": ("authenticated_customer_chat",), "handler": customer_store_reads.search_public_menus_by_price},
+    "discover_public_stores": {"schema": StoreDiscoveryQuery,
+        "description": "Find real active published EatLog stores using the shared C01 discovery service by a region or coordinates, optionally exact food category. Returns at most five stores and may be truncated; no live open or booking claim.",
+        "permissions": ("authenticated_customer_chat",), "handler": customer_store_reads.discover_public_stores},
     "get_public_store_detail": {
         "schema": StoreDetail,
-        "description": "Read a real active published store's public name, address, introduction, active menu names, descriptions, prices, weekly hours and upcoming date exceptions. Menu is limited to ten; exceptions to fourteen in the next thirty days. Missing or unpublished stores return not_found. Do not infer current open status.",
+        "description": "Read a real active published store's public name, address, introduction, active menu names, descriptions, prices, weekly hours and upcoming date exceptions. Menu is limited to ten; exceptions to fourteen in the next thirty days. Missing or unpublished stores return not_found. Use scheduled_open_now for the current schedule; null means unknown. Separate breaks, dated exceptions and live intake.",
         "permissions": ("authenticated_customer_chat",),
         "handler": store_reads.get_public_store_detail,
     },
-    "my_reservations": {"schema": OwnStoreOperations, "description": "Read up to twenty of the authenticated customer's own reservations with actual times, party size and status; results may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.my_reservations},
+    "my_reservations": {"schema": OwnReservationFilters, "description": "Read up to twenty of the authenticated customer's own reservations with actual times, party size and status; results may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.my_reservations},
     "my_reservation": {"schema": RecordId, "description": "Read one reservation only if owned by the authenticated customer; record_id is a reservation UUID. An unknown or another customer's ID yields not_found.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.my_reservation},
-    "my_waitlist": {"schema": OwnStoreOperations, "description": "Read up to twenty of the authenticated customer's own waitlist entries, with live queue position and call state; results may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist},
+    "my_waitlist": {"schema": OwnStatusFilters, "description": "Read the authenticated customer's own waitlist entries, optionally filtered by local service day and status. Includes personal queue position, elapsed waiting minutes and call state.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist},
     "my_waitlist_entry": {"schema": RecordId, "description": "Read one waitlist entry only if owned by the authenticated customer; record_id is an entry UUID. Another customer's ID yields not_found.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist_entry},
     "reservation_floor_plan": {"schema": ReservationAvailability, "description": "Check current public table availability for a store and timezone-aware reservation start and party size. Snapshot only; not a confirmed reservation. Returns at most thirty tables and may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.reservation_floor_plan},
-    "my_visits": {"schema": OwnStoreOperations, "description": "Read up to twenty confirmed visits linked to the authenticated customer's confirmation-time account. Personal payments include only explicitly attributed paid payments, grouped by currency. An empty attribution is unknown spend, not zero. This shared history has no visit status field.", "permissions": ("authenticated_customer_chat",), "handler": customer_visits.my_visits},
+    "my_visits": {"schema": OwnDayFilter, "description": "Read up to twenty confirmed visits linked to the authenticated customer's confirmation-time account. Personal payments include only explicitly attributed paid payments, grouped by currency. An empty attribution is unknown spend, not zero. This shared history has no visit status field.", "permissions": ("authenticated_customer_chat",), "handler": customer_visits.my_visits},
     "my_visit": {"schema": RecordId, "description": "Read one visit only from the authenticated customer's confirmed visit history. Another person's or unknown visit ID returns not_found. Personal payment totals are explicitly attributed only.", "permissions": ("authenticated_customer_chat",), "handler": customer_visits.my_visit},
+    "reservation_available_times": {"schema": ReservationDateAvailability, "description": "Read actual future reservation starts and available table counts for a public EatLog store, local service date and party size through the shared reservation-slot service. Availability is a snapshot, not a booking; unavailable settings return unavailable.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.available_times},
+    "public_booking_policy": {"schema": StoreDetail, "description": "Read customer reservation conditions for a published store: duration, slot interval and reservation grace. Unconfigured or ambiguous policy is unavailable.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.public_booking_policy},
+    "public_waitlist_policy": {"schema": WaitlistEligibility, "description": "Check current customer waitlist intake for the known party size. Set after_call only for a requested call deadline. Do not infer a reason, wait estimate or completed registration.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.customer_waitlist_terms},
+    "my_notifications": {"schema": NotificationFilters, "description": "Read the authenticated account's own recent app notifications and full unread count. Notification read state is not changed.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.own_notifications},
+    "my_reviews": {"schema": OwnDayFilter, "description": "Read the authenticated account's own reviews with rating and published reply. Review body is for the user's card only; no write is available.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.own_reviews},
+    "public_store_reviews": {"schema": StoreDetail, "description": "Read only published public reviews and published store replies for a visible EatLog store. Results are bounded; do not expose private reviews.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.public_store_reviews},
+    "my_complaint_list": {"schema": OwnStatusFilters, "description": "Read the authenticated account's own complaint subjects and status. Results may be truncated; no other customer's complaint is exposed.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.own_complaints},
+    "my_complaint_detail": {"schema": RecordId, "description": "Read one complaint owned by the authenticated account with its public replies. Internal store notes are excluded; unknown and other-account records return not_found.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.own_complaint},
+    "search_external_places": {"schema": StoreSearch, "description": "Request a live restaurant list in the customer result card. The browser retrieves place details and shows the verified count. Summarize the search conditions.", "permissions": ("authenticated_customer_chat",), "handler": customer_extra_reads.external_places},
 }
 
 MERCHANT_SPECS = {
-    "store_today_operations": {"schema": OwnStoreOperations, "description": "Get accurate full-store counts for today's Korean calendar date: scheduled reservations, confirmed not-yet-admitted reservations, currently waiting and called teams, actual visit records and guests. Requires reservations.manage and visits.read. Does not include canceled/no-show reservations as admitted visits.", "permissions": ("reservations.manage", "visits.read"), "handler": merchant_comparison.store_today_operations},
+    "store_booking_comparison": {"schema": ReportArguments, "description": "Compare full-store reservation records, waitlist records and actual visit counts in equal-length store-local calendar periods. Default 7/15/30 days are completed days excluding today, matching the existing visit comparison; explicit custom dates are inclusive. Requires reservations.manage, visits.read and reports.read.", "permissions": ("reservations.manage", "visits.read", "reports.read"), "handler": merchant_reports.operations_comparison},
+    "store_booking_status_list": {"schema": BookingListArguments, "description": "List up to 20 selected-store reservations or waitlist entries in a store-local period, optionally filtered by stored status. This bounded list is not an aggregate. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_reports.booking_status_list},
+    "store_booking_name_candidates": {"schema": BookingNameArguments, "description": "Search reservation or waitlist contact name on server and return only opaque record candidates. Do not select a homonym; confirm in CRM. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_extra.booking_name_candidates},
+    "store_field_customer_candidates": {"schema": FieldCustomerNameArguments, "description": "Search both reservation and waitlist name snapshots, including CRM-unregistered walk-ins, in the selected store. Returns separate record candidates, never a combined customer identity. Use for name-only follow-up or when CRM has no match. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_extra.field_customer_candidates},
+    "store_today_reservation_people": {"schema": ReservationPeopleArguments, "description": "Read today's store-local reservation list with full count and actual scheduled_start, party size and status, including confirmed not-admitted, cancelled or no-show scope. Use for a question about which or when a reservation is scheduled; store_today_operations has counts but no individual times. Names are authorized UI-only. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_reservations.today_reservation_people},
+    "store_operations_report": {"schema": ReportArguments, "description": "Full-store reservation and waitlist status counts, provisional cancellation/no-show rates, actual visits and hourly arrivals, and admitted waitlist timing. Use 7/15/30 store-local days or explicit inclusive start_date/end_date (up to 91 days). No bounded list denominator. Requires reservations.manage, visits.read and reports.read.", "permissions": ("reservations.manage", "visits.read", "reports.read"), "handler": merchant_reports.operations_report},
+    "store_unsettled_orders": {"schema": UnsettledOrderScope, "description": "Count not fully settled virtual POS orders. Preserve the preceding order inquiry's order date range. Omit both dates only for all outstanding orders. Partial payments may exist.", "permissions": ("pos.manage",), "handler": merchant_reports.unsettled_orders},
+    "store_pos_report": {"schema": ReportArguments, "description": "Read recorded POS order status counts and top menu quantities for a store-local period. Excludes cancelled orders/items; quantity is not sales revenue. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_reports.pos_report},
+    "store_recorded_payments": {"schema": ReportArguments, "description": "Compare shared CRM recorded paid, refund and net amounts by currency for equal store-local periods. Payments use payment date; refunds use refund date. These are virtual POS records, not settled accounts. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_reports.recorded_payments},
+    "store_refunds": {"schema": PagedReportArguments, "description": "Read full-store refund event counts and amounts by currency plus at most 20 events in a store-local period. Full/partial describes cumulative payment refund state after an event. No reason or customer identity. Requires reports.read and pos.manage.", "permissions": ("reports.read", "pos.manage"), "handler": merchant_reports.refund_records},
+    "store_no_show_report": {"schema": ReportArguments, "description": "Read scheduled-date reservation, grace-expired, confirmed no-show and cancelled counts. Default 7/30 day range reuses shared CRM service; 15 days or explicit dates follow its store-local current-status basis. Counts only; no agreed no-show rate. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_reports.no_show_report},
+    "store_review_report": {"schema": ReportArguments, "description": "Read full-store published review rating and published-reply counts plus bounded review cards. Public reply body is shown only in application card, not model input. Requires reviews.read.", "permissions": ("reviews.read",), "handler": merchant_extra.review_report},
+    "store_current_waiting": {"schema": OwnStoreOperations, "description": "Read currently active waiting and called team counts across service dates in the selected store. No reliable live estimated minutes; never invent one. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_reports.current_waiting},
+    "store_active_waitlist": {"schema": PageArguments, "description": "Read active waiting and called customer cards, full active count, and a queue-order candidate. Names stay in authorized UI only. Calling is unavailable in AI READ mode. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.active_waitlist},
+    "store_current_visitor_people": {"schema": PageArguments, "description": "Read currently arrived, not completed visits and only linked CRM or source-booking name labels in authorized UI. A booking label is not proof of personal attribution. Requires visits.read, crm.customers.read and reservations.manage.", "permissions": ("visits.read", "crm.customers.read", "reservations.manage"), "handler": merchant_reports.current_visitor_people},
+    "store_current_visits": {"schema": PageArguments, "description": "Read current arrived and not-yet-completed visits and guest counts in selected store, in authorized 20-record pages. No customer identity. Requires visits.read.", "permissions": ("visits.read",), "handler": merchant_reports.current_visits},
+    "store_repeat_visits": {"schema": ReportArguments, "description": "Count distinct identified store customers with one or at least two actual attributed visits in a period. Anonymous visits excluded. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_reports.repeat_visits},
+    "store_daily_report": {"schema": ComparisonArguments, "description": "Shared daily report of visits, recorded paid, refund and net amounts by currency for 7/15/30 store-local days. Virtual POS records, not settled accounts. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_extra.daily_report},
+    "store_order_detail": {"schema": RecordId, "description": "Read one selected-store POS order and items by verified order UUID, without customer attribution or provider identifiers. Requires pos.manage.", "permissions": ("pos.manage",), "handler": merchant_extra.order_detail},
+    "store_customer_name_candidates": {"schema": CustomerNameArguments, "description": "Server-side exact or bounded partial whitespace-normalized CRM name candidates. Return opaque references only. Partial or homonym matches never prove identity; user must select one. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_extra.customer_name_candidates},
+    "store_customer_visit_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's actual attributed visits: lifetime count, first/last, valid interval sample, local weekday/hour pattern and recent visits. Reverify customer and crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_customer_analysis.visit_analysis},
+    "store_customer_booking_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's reservations and waitlist records only when store_customer_id is explicitly linked. Separate cancelled, grace-expired, confirmed no-show and admitted status. Requires crm.customers.read and reservations.manage.", "permissions": ("crm.customers.read", "reservations.manage"), "handler": merchant_customer_analysis.booking_analysis},
+    "store_customer_payment_menu_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's attributed paid payments, per-payment refunds, remaining amounts and only personally attributed order items. No table-level inference or refund menu allocation. Requires crm.customers.read and pos.manage.", "permissions": ("crm.customers.read", "pos.manage"), "handler": merchant_customer_analysis.payment_menu_analysis},
+    "store_selected_customer_membership": {"schema": RecordId, "description": "Read membership status, join date, authoritative points balance, recent points ledger, issued coupons and payment benefits only for an explicitly selected CRM customer in this store. No phone or account inference. Requires crm.customers.read. The customer must first be selected from authorized CRM candidates.", "permissions": ("crm.customers.read",), "handler": merchant_membership.selected_customer_membership},
+    "store_reviews": {"schema": OwnStoreOperations, "description": "Read bounded selected-store review ratings and statuses via shared review service; no author or review body sent to model. Requires reviews.read.", "permissions": ("reviews.read",), "handler": merchant_extra.store_reviews},
+    "store_complaints": {"schema": OwnStoreOperations, "description": "Read bounded selected-store complaint references, subject and status via shared complaint service. Requires complaints.read.", "permissions": ("complaints.read",), "handler": merchant_extra.store_complaints},
+    "store_complaint": {"schema": RecordId, "description": "Read selected-store complaint subject and status by verified UUID, without account, contact or private message body. Requires complaints.read.", "permissions": ("complaints.read",), "handler": merchant_extra.store_complaint},
+    "store_menu_settings": {"schema": MenuQueryArguments, "description": "Read the selected store's complete registered menu counts and a page of active and inactive menu names, descriptions, actual prices and currencies. Requires stores.settings.read. Use this for inactive items, total registered count, menu configuration and menu composition or pricing advice. Optional query filters by menu name; offset pages 50 results. No costs, profits, market prices or sales are available.", "permissions": ("stores.settings.read",), "handler": merchant_catalog.store_menu_settings},
+    "store_pos_menu": {"schema": MenuQueryArguments, "description": "Read only currently active sale menu items and actual prices in the selected store. Requires pos.manage; never infer the existence or count of inactive items. Optional query filters by menu name; offset pages 50 results. Use for a selling-price question when settings access is unavailable.", "permissions": ("pos.manage",), "handler": merchant_catalog.store_pos_menu},
+    "store_current_policy": {"schema": OwnStoreOperations, "description": "Read only the currently effective selected-store reservation and waitlist policy, its version and actual configured durations. Requires stores.settings.read. A missing current policy is not_configured; do not present defaults or pending future policies as current.", "permissions": ("stores.settings.read",), "handler": merchant_catalog.store_current_policy},
+    "store_layout_overview": {"schema": PageArguments, "description": "Read actual registered active and inactive tables, capacities and the currently effective published floor plan and placements for the selected store. Requires stores.settings.read. Historical drafts and pending versions are never presented as current. Offset pages 50 items; counts cover all registered tables.", "permissions": ("stores.settings.read",), "handler": merchant_catalog.store_layout_overview},
+    "store_current_seats": {"schema": PageArguments, "description": "Read the selected store's currently effective placed active tables and classify actual occupancy, reservation holds, called waitlist holds, restrictions, free and unknown states using current allocations and blocks. Requires seating.manage. Free is not proof of future reservation availability. Offset pages 50; counts cover all active placed tables.", "permissions": ("seating.manage",), "handler": merchant_seats.store_current_seats},
+    "store_today_operations": {"schema": OwnStoreOperations, "description": "Get full-store counts for today's store-local date: scheduled reservations, confirmed not-yet-admitted reservations, currently waiting and called teams, actual visits and guests. Counts only: use store_today_reservation_people if the question needs individual reservation times or party sizes. Requires reservations.manage and visits.read; canceled/no-show reservations are not visits.", "permissions": ("reservations.manage", "visits.read"), "handler": merchant_comparison.store_today_operations},
     "store_visit_comparison": {"schema": ComparisonArguments, "description": "Compare actual arrived visit counts and guest counts for the last 7, 15 or 30 complete Korea calendar days against the immediately preceding equal period. Requires reports.read. Zero counts are real; percentage is unavailable if the previous guest count is zero. No sales inference.", "permissions": ("reports.read",), "handler": merchant_comparison.store_visit_comparison},
     "store_sales_summary": {"schema": PeriodArguments, "description": "Read shared store visit and paid totals by currency for the selected period; team payments are not personal spend. Requires reports.read.", "permissions": ("reports.read",), "handler": store_sales_summary},
     "store_customer_overview": {"schema": OwnStoreOperations, "description": "Count CRM customers in the authorized selected store.", "permissions": ("crm.customers.read",), "handler": store_customer_overview},
     "store_complaint_summary": {"schema": OwnStoreOperations, "description": "Read only complaint status counts in the authorized selected store.", "permissions": ("complaints.read",), "handler": store_complaint_summary},
     "get_own_store_operations": {
-        "schema": OwnStoreOperations,
-        "description": "Read the authenticated staff member's selected store settings and scheduled hours. Requires active membership and stores.settings.read permission. Never accept a model-supplied store ID. Does not verify current open status.",
+        "schema": HoursArguments,
+        "description": "Read the authenticated staff member's selected store settings and scheduled hours. Exceptions may cover 1-90 future days, paged with exception_offset. Requires active membership and stores.settings.read permission. Never accept a model-supplied store ID. Does not verify current open status.",
         "permissions": ("stores.settings.read",),
         "handler": merchant_store_reads.get_own_store_operations,
     },
@@ -173,13 +333,16 @@ MERCHANT_SPECS = {
 
 
 CUSTOMER_DETAIL_SPECS = {name: SPECS[name] for name in (
-    "search_public_stores", "get_public_store_detail", "my_reservation",
+    "search_public_stores", "search_public_menus_by_price", "discover_public_stores", "get_public_store_detail", "my_reservation",
     "my_waitlist_entry", "reservation_floor_plan", "my_visit",
+    "reservation_available_times", "public_booking_policy", "public_waitlist_policy", "my_notifications", "my_reviews", "public_store_reviews",
+    "my_complaint_list", "my_complaint_detail", "search_external_places",
 )}
 MERCHANT_DETAIL_SPECS = {name: MERCHANT_SPECS[name] for name in (
     "get_own_store_operations", "store_reservations", "store_waitlist",
     "store_reservation", "store_waitlist_entry", "store_visits", "store_visit",
     "store_customers", "store_customer", "store_customer_attributed_payments",
+    "store_customer_visit_analysis", "store_customer_booking_analysis", "store_customer_payment_menu_analysis", "store_selected_customer_membership",
 )}
 
 
@@ -188,11 +351,44 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         if account_id is None or store_id is None or name not in MERCHANT_SPECS:
             raise ValueError("Unknown or disallowed tool")
         args = MERCHANT_SPECS[name]["schema"].model_validate(arguments)
+        if name == "store_unsettled_orders":
+            return merchant_reports.unsettled_orders(account_id, store_id, args.start_date, args.end_date)
+        if name == "get_own_store_operations":
+            return merchant_store_reads.get_own_store_operations(account_id, store_id, args.exception_days, args.exception_offset)
+        if name == "store_refunds":
+            return merchant_reports.refund_records(account_id, store_id, args.period_days, args.start_date, args.end_date, args.offset)
+        if name in ("store_operations_report", "store_pos_report", "store_recorded_payments", "store_no_show_report", "store_review_report", "store_repeat_visits", "store_booking_comparison"):
+            return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.period_days, args.start_date, args.end_date)
+        if name == "store_booking_status_list":
+            return merchant_reports.booking_status_list(account_id, store_id, args.kind, args.status, args.period_days, args.start_date, args.end_date, args.offset)
+        if name == "store_booking_name_candidates":
+            return merchant_extra.booking_name_candidates(account_id, store_id, args.kind, args.name)
+        if name == "store_field_customer_candidates":
+            return merchant_extra.field_customer_candidates(account_id, store_id, args.name, args.offset)
+        if name == "store_today_reservation_people":
+            return merchant_reservations.today_reservation_people(account_id, store_id, args.scope, args.offset)
+        if name == "store_active_waitlist":
+            return merchant_waitlist.active_waitlist(account_id, store_id, args.offset)
+        if name == "store_current_visitor_people":
+            return merchant_reports.current_visitor_people(account_id, store_id, args.offset)
+        if name == "store_current_visits":
+            return merchant_reports.current_visits(account_id, store_id, args.offset)
+        if name == "store_daily_report":
+            return merchant_extra.daily_report(account_id, store_id, args.period_days)
+        if name == "store_customer_name_candidates":
+            return merchant_extra.customer_name_candidates(account_id, store_id, args.name, args.offset)
+        if name in ("store_order_detail", "store_complaint"):
+            return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.record_id)
+        if name in ("store_menu_settings", "store_pos_menu"):
+            return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.query, args.offset)
+        if name in ("store_layout_overview", "store_current_seats"):
+            return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.offset)
         if name == "store_sales_summary":
             return store_sales_summary(account_id, store_id, args.period)
         if name == "store_visit_comparison":
             return merchant_comparison.store_visit_comparison(account_id, store_id, args.period_days)
-        if name in ("store_reservation", "store_waitlist_entry", "store_visit", "store_customer", "store_customer_attributed_payments"):
+        if name in ("store_reservation", "store_waitlist_entry", "store_visit", "store_customer", "store_customer_attributed_payments",
+                    "store_customer_visit_analysis", "store_customer_booking_analysis", "store_customer_payment_menu_analysis", "store_selected_customer_membership"):
             return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.record_id)
         return MERCHANT_SPECS[name]["handler"](account_id, store_id)
     if mode != "customer" or store_id is not None or name not in SPECS or account_id is None:
@@ -204,12 +400,33 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         return store_reads.get_public_store_detail(args.store_id)
     if name == "search_public_stores":
         return SPECS[name]["handler"](args.query.strip())
+    if name == "search_public_menus_by_price":
+        return SPECS[name]["handler"](args.max_price, args.inclusive, args.query,
+                                     **args.model_dump(include={'store_id', 'region', 'category'}, exclude_none=True))
+    if name == "discover_public_stores":
+        return SPECS[name]["handler"](args)
     if name == "get_public_store_detail":
         return SPECS[name]["handler"](args.store_id)
-    if name in ("my_reservations", "my_waitlist", "my_visits", "my_complaints"):
+    if name == "my_reservations":
+        return customer_reservations.my_reservations(account_id, **args.model_dump(exclude_defaults=True))
+    if name == "my_waitlist":
+        return customer_waitlist.my_waitlist(account_id, **args.model_dump(exclude_defaults=True))
+    if name == "my_complaints":
         return SPECS[name]["handler"](account_id)
     if name in ("my_reservation", "my_waitlist_entry", "my_visit"):
         return SPECS[name]["handler"](account_id, args.record_id)
     if name == "reservation_floor_plan":
         return SPECS[name]["handler"](args.store_id, args.scheduled_start, args.party_size)
+    if name == "reservation_available_times":
+        return SPECS[name]["handler"](args.store_id, args.service_date, args.party_size)
+    if name in ("my_visits", "my_notifications", "my_reviews", "my_complaint_list"):
+        return SPECS[name]["handler"](account_id, **args.model_dump(exclude_defaults=True))
+    if name == "my_complaint_detail":
+        return SPECS[name]["handler"](account_id, args.record_id)
+    if name == "public_waitlist_policy":
+        return SPECS[name]["handler"](account_id, args.store_id, args.party_size, args.after_call)
+    if name in ("public_store_reviews", "public_booking_policy"):
+        return SPECS[name]["handler"](args.store_id)
+    if name == "search_external_places":
+        return SPECS[name]["handler"](args.query.strip())
     raise ValueError("Unknown or disallowed tool")

@@ -26,6 +26,9 @@ class PlaceSearchItem(BaseModel):
     address: str
     category: str | None = None
     place_url: str | None = None
+    phone: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class PlaceSearchResponse(BaseModel):
@@ -60,6 +63,9 @@ def search_kakao_places(keyword: str, page: int, size: int) -> tuple[list[PlaceS
             address=str(place.get("road_address_name") or place["address_name"]),
             category=str(place.get("category_name") or ""),
             place_url=str(place["place_url"]),
+            phone=place.get("phone") or None,
+            latitude=place.get("y") or None,
+            longitude=place.get("x") or None,
         ) for place in documents if place.get("category_group_code") == "FD6"]
         return items, not is_end
     except httpx.HTTPStatusError as exc:

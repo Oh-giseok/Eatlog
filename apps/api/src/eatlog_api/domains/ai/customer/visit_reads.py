@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from ...customer_crm import visit_reads as shared
+from .extra_reads import on_local_day
 
 MAX_RESULTS = 20
 
@@ -15,11 +16,15 @@ def _project(row):
                                   for total in row.personal_payments]}
 
 
-def my_visits(account_id: UUID):
+def my_visits(account_id: UUID, day=None):
     rows = shared.load_visit_history(account_id)
+    if day:
+        rows = [entry['row'] for entry in on_local_day(
+            [{'store_id': row.store_id, 'visited_at': row.visited_at, 'row': row} for row in rows],
+            day, 'visited_at')]
     return {"status": "ok" if rows else "no_results", "source": "confirmed_personal_visits",
             "visits": [_project(row) for row in rows[:MAX_RESULTS]],
-            "shown": min(len(rows), MAX_RESULTS), "more_results": len(rows) > MAX_RESULTS}
+            "day": day, "shown": min(len(rows), MAX_RESULTS), "more_results": len(rows) > MAX_RESULTS}
 
 
 def my_visit(account_id: UUID, record_id: UUID):
