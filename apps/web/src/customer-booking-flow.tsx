@@ -23,9 +23,38 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     ...init, credentials: 'include', headers: { 'Content-Type': 'application/json', ...init?.headers },
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body?.error?.code || body?.detail?.code || body?.detail || `HTTP ${response.status}`);
+  if (!response.ok) {
+    // 백엔드가 코드 없이 문장만 보내면 공통 처리기가 REQUEST_FAILED로 감싸므로 원문 message를 쓴다.
+    const code = body?.error?.code === 'REQUEST_FAILED' ? body?.error?.message : body?.error?.code;
+    throw new Error(code || body?.detail?.code || body?.detail || `HTTP ${response.status}`);
+  }
   return body as T;
 }
+
+// 예약·웨이팅 오류를 고객용 문구로 바꾼다. 백엔드에 코드가 생기면 같은 표에 코드도 추가한다.
+const bookingErrorMessages: Record<string, string> = {
+  AUTH_REQUIRED: '로그인 후 이용할 수 있어요.',
+  INVALID_REQUEST: '입력한 날짜와 인원을 다시 확인해 주세요.',
+  'Waitlist unavailable': '지금은 웨이팅을 받지 않는 매장이에요.',
+  'Waitlist entry is not eligible': '지금은 웨이팅을 신청할 수 없어요. 영업시간이 아니거나 바로 앉을 수 있는 자리가 있어요.',
+  'Active waitlist entry already exists': '이 매장에 이미 웨이팅 중이에요. 내역에서 확인해 주세요.',
+  'Waitlist entry cannot be cancelled': '이미 입장했거나 종료된 웨이팅이라 취소할 수 없어요.',
+  'Reservations unavailable': '지금은 예약을 받지 않는 매장이에요.',
+  'Reservation time unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
+  'Reservation interval unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
+  'Reservation time has passed': '이미 지난 시간이에요. 다른 시간을 골라 주세요.',
+  'Table unavailable': '방금 다른 손님이 선택한 자리예요. 다른 자리를 골라 주세요.',
+  'Reservation allocation unavailable': '방금 다른 손님이 선택한 자리예요. 다른 자리를 골라 주세요.',
+  'Published floor plan changed': '매장 좌석 배치가 바뀌었어요. 다시 선택해 주세요.',
+  'Reservation policy changed': '매장 예약 조건이 바뀌었어요. 다시 시도해 주세요.',
+  'Reservation cannot be cancelled': '이미 진행된 예약이라 취소할 수 없어요.',
+};
+const bookingErrorText = (cause: unknown, fallback: string) => {
+  const key = (cause instanceof Error ? cause.message : String(cause)).trim();
+  if (bookingErrorMessages[key]) return bookingErrorMessages[key];
+  if (/policy|floor plan|Store not found/i.test(key)) return '매장의 예약·웨이팅 설정이 아직 준비되지 않았어요.';
+  return fallback;
+};
 
 export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
@@ -195,7 +224,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     try {
       const plan = await call<Plan>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-floor-plan?scheduled_start=${encodeURIComponent(new Date(start).toISOString())}&party_size=${party}`);
       setPlan(plan); setTableId(''); go('reservation-form');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '예약 가능한 좌석을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
   const submit = async () => {
@@ -206,7 +235,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         store_id: store.id, table_id: tableId, scheduled_start: new Date(start).toISOString(), party_size: party,
       }) });
       setConfirmed(result); go('reservation-done');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '예약하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
   const joinWaiting = async () => {
@@ -215,7 +244,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     try {
       setWait(await call<WaitlistStatus>('/customer/me/waitlist', { method: 'POST', body: JSON.stringify({ store_id: store.id, party_size: party }) }));
       go('waiting-done');
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(bookingErrorText(e, '웨이팅을 신청하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
   const cancelReservation = async () => {

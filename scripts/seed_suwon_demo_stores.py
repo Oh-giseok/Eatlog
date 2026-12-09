@@ -2,6 +2,7 @@
 
 Usage (repository root, dev database only):
   EATLOG_AUTH_DEV_MODE=1 DATABASE_URL=... python scripts/seed_suwon_demo_stores.py [--dry-run]
+      [--owner-account ACCOUNT_UUID] [--enable-waitlist]
 
 - Every store, menu, table and address is fictional (docs/team/suwon-demo-stores-2026-12-09.md).
   Coordinates are rough neighbourhood centres, not real buildings.
@@ -11,6 +12,11 @@ Usage (repository root, dev database only):
 - The policy keeps reservations and waitlists OFF: reservation policy values are an open
   team decision (AGENTS.md rule 7), so this script does not choose slot/no-show minutes.
 - --dry-run applies everything in one transaction, prints the checks, then rolls back.
+- --owner-account links an existing local account as active 'owner' of all ten stores
+  (store_staff), so the CRM can open them for demos. The account is never created here.
+- --enable-waitlist turns the waitlist ON for the seeded policy with a 10-minute call grace.
+  DEMO ONLY: this is not a decided reservation policy (docs/team/suwon-demo-stores-2026-12-09.md).
+  Waitlist entries are still accepted only while open and when every fitting table is occupied.
 """
 
 import os
@@ -125,6 +131,32 @@ def seed_store(conn, index: int, store: tuple) -> None:
     )
 
 
+def link_owner(conn, account_id: UUID) -> int:
+    if not conn.execute("SELECT 1 FROM accounts WHERE id=%s AND status='active'", (account_id,)).fetchone():
+        raise SystemExit("--owner-account must be an existing active account")
+    linked = 0
+    for index in range(len(STORES)):
+        store_id = sid("store", index)
+        cur = conn.execute(
+            """INSERT INTO store_staff(id,store_id,account_id,role_code,status)
+               VALUES (%s,%s,%s,'owner','active') ON CONFLICT (store_id,account_id) DO NOTHING""",
+            (sid(store_id, "owner", account_id), store_id, account_id),
+        )
+        linked += cur.rowcount
+    return linked
+
+
+def enable_waitlist(conn) -> int:
+    ids = [sid(sid("store", index), "policy", 1) for index in range(len(STORES))]
+    cur = conn.execute(
+        """UPDATE operating_policies SET waitlist_enabled=true,
+                  waitlist_call_grace_minutes=COALESCE(waitlist_call_grace_minutes,10)
+           WHERE id=ANY(%s) AND NOT waitlist_enabled""",
+        (ids,),
+    )
+    return cur.rowcount
+
+
 def report(conn) -> None:
     ids = [sid("store", index) for index in range(len(STORES))]
     found = conn.execute(
@@ -151,7 +183,17 @@ def report(conn) -> None:
 
 
 def main() -> None:
-    dry_run = "--dry-run" in sys.argv[1:]
+    args = sys.argv[1:]
+    dry_run = "--dry-run" in args
+    owner = None
+    if "--owner-account" in args:
+        position = args.index("--owner-account") + 1
+        if position >= len(args):
+            raise SystemExit("--owner-account needs an account UUID")
+        try:
+            owner = UUID(args[position])
+        except ValueError:
+            raise SystemExit("--owner-account needs an account UUID") from None
     if os.environ.get("EATLOG_AUTH_DEV_MODE") != "1":
         raise SystemExit("EATLOG_AUTH_DEV_MODE=1 is required for synthetic demo data")
     dsn = os.environ.get("DATABASE_URL")
@@ -160,6 +202,10 @@ def main() -> None:
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         for index, store in enumerate(STORES):
             seed_store(conn, index, store)
+        if owner:
+            print(f"owner links added: {link_owner(conn, owner)} (existing links unchanged)")
+        if "--enable-waitlist" in args:
+            print(f"waitlist enabled on policies: {enable_waitlist(conn)} (already on unchanged)")
         report(conn)
         if dry_run:
             conn.rollback()

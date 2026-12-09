@@ -70,6 +70,7 @@ export async function settingsRequest<T>(path: string, init: RequestInit = {}): 
       POLICY_REQUEST_KEY_CONFLICT: '발행 요청 내용이 달라졌습니다. 다시 검토해 주세요.',
       STORE_ACCESS_DENIED: '이 매장 정책을 변경할 권한이 없습니다.',
       STORE_PUBLICATION_NOT_READY: '매장 공개에 필요한 설정이 부족합니다. 준비 상태를 확인해 주세요.',
+      TABLE_HAS_ACTIVE_ALLOCATION: '이 테이블에 진행 중인 방문이나 미래 예약이 있어 인원·사용 상태를 바꿀 수 없습니다. POS에서 방문을 종료하고 예약을 처리한 뒤 다시 저장해 주세요.',
       FLOOR_PLAN_HAS_ACTIVE_ALLOCATION: '진행 중인 방문 또는 미래 예약에 기존 테이블이 배정돼 있습니다. POS에서 방문을 종료하고 예약을 처리한 뒤 배치도를 발행해 주세요. 초안은 보존됩니다.',
     };
     throw new StoreSettingsRequestError(code, messages[code] || `요청 실패: ${code}`);
