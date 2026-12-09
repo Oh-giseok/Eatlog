@@ -39,7 +39,12 @@ def detail(conn, review_id: UUID, *, include_receipt: bool = False) -> dict:
         """SELECT asset_id,kind,position FROM review_media WHERE review_id=%s
            ORDER BY kind,position""", (review_id,),
     ).fetchall()
-    return {**row, "media": [m for m in media if include_receipt or m["kind"] != "receipt"]}
+    reply = conn.execute(
+        """SELECT id,body,created_at,updated_at FROM review_replies
+           WHERE review_id=%s AND status='published'""", (review_id,),
+    ).fetchone()
+    return {**row, "media": [m for m in media if include_receipt or m["kind"] != "receipt"],
+            "store_reply": reply}
 
 
 def validate_assets(conn, account_id: UUID, store_id: UUID, visit_id: UUID,
@@ -198,7 +203,7 @@ def public_reviews(store_id: UUID):
         ids = conn.execute("SELECT id FROM reviews WHERE store_id=%s AND status='published' ORDER BY created_at DESC LIMIT 100",
                            (store_id,)).fetchall()
         return [{key: value for key, value in detail(conn, row["id"]).items()
-                 if key in {"id", "store_id", "rating", "body", "created_at", "updated_at", "media"}}
+                 if key in {"id", "store_id", "rating", "body", "created_at", "updated_at", "media", "store_reply"}}
                 for row in ids]
 
 

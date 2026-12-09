@@ -80,12 +80,31 @@ def get_store_summary(
                GROUP BY p.currency ORDER BY p.currency""",
             (store_id, start, end),
         ).fetchall()
+        refunds = conn.execute(
+            """SELECT p.currency,sum(a.amount) AS refund_amount
+               FROM payment_adjustments a JOIN payments p
+                 ON (p.id,p.store_id)=(a.payment_id,a.store_id)
+               JOIN sales_orders o ON (o.id,o.store_id)=(p.order_id,p.store_id)
+               WHERE a.store_id=%s AND o.visit_id IS NOT NULL AND a.kind='refund'
+                 AND a.occurred_at >= %s AND a.occurred_at < %s
+               GROUP BY p.currency""",
+            (store_id, start, end),
+        ).fetchall()
+        by_currency = {row["currency"]: dict(row) for row in payments}
+        for row in refunds:
+            by_currency.setdefault(row["currency"], {
+                "currency": row["currency"], "paid_amount": Decimal(0),
+                "attributed_amount": Decimal(0), "unattributed_amount": Decimal(0),
+            })["refund_amount"] = row["refund_amount"]
+        for row in by_currency.values():
+            row.setdefault("refund_amount", Decimal(0))
+            row["net_amount"] = row["paid_amount"] - row["refund_amount"]
         return {
             "store_id": store_id, "period_start": start, "period_end": end,
             "visit_count": visits["visit_count"],
             "completed_visit_count": visits["completed_visit_count"],
             "visit_count_by_channel": channels,
-            "paid_totals_by_currency": payments,
+            "paid_totals_by_currency": [by_currency[key] for key in sorted(by_currency)],
         }
 
 
@@ -99,7 +118,7 @@ def get_daily_report(
 
     Visits are counted on arrival, payments on payment time. A reservation or
     waitlist entry alone never contributes to a visit. Payment amounts are
-    grouped by currency and are recorded gross of any future refund policy.
+    grouped by currency. Refunds are booked on the adjustment date.
     """
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reports.read")
@@ -130,14 +149,28 @@ def get_daily_report(
                GROUP BY local_date,p.currency ORDER BY local_date,p.currency""",
             (timezone_name, store_id, period_start, period_end),
         ).fetchall()
+        refunds = conn.execute(
+            """SELECT (a.occurred_at AT TIME ZONE %s)::date AS local_date,
+                      p.currency,sum(a.amount) AS refund_amount
+               FROM payment_adjustments a JOIN payments p
+                 ON (p.id,p.store_id)=(a.payment_id,a.store_id)
+               JOIN sales_orders o ON (o.id,o.store_id)=(p.order_id,p.store_id)
+               WHERE a.store_id=%s AND o.visit_id IS NOT NULL AND a.kind='refund'
+                 AND a.occurred_at >= %s AND a.occurred_at < %s
+               GROUP BY local_date,p.currency ORDER BY local_date,p.currency""",
+            (timezone_name, store_id, period_start, period_end),
+        ).fetchall()
         by_date = {
             first_day + timedelta(days=offset): {
                 "date": (first_day + timedelta(days=offset)).isoformat(),
                 "visit_count": 0, "visitor_count": 0, "paid_totals_by_currency": [],
+                "refund_totals_by_currency": [], "net_totals_by_currency": [],
             }
             for offset in range(days)
         }
         totals: dict[str, Decimal] = {}
+        refund_totals: dict[str, Decimal] = {}
+        daily_money: dict[object, dict[str, dict[str, Decimal]]] = {}
         for row in visits:
             bucket = by_date[row["local_date"]]
             bucket["visit_count"] = row["visit_count"]
@@ -148,6 +181,23 @@ def get_daily_report(
                 {"currency": row["currency"], "paid_amount": str(amount)},
             )
             totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + amount
+            daily_money.setdefault(row["local_date"], {}).setdefault(
+                row["currency"], {"paid": Decimal(0), "refund": Decimal(0)},
+            )["paid"] += amount
+        for row in refunds:
+            amount = row["refund_amount"]
+            by_date[row["local_date"]]["refund_totals_by_currency"].append(
+                {"currency": row["currency"], "refund_amount": str(amount)},
+            )
+            refund_totals[row["currency"]] = refund_totals.get(row["currency"], Decimal(0)) + amount
+            daily_money.setdefault(row["local_date"], {}).setdefault(
+                row["currency"], {"paid": Decimal(0), "refund": Decimal(0)},
+            )["refund"] += amount
+        for local_date, money in daily_money.items():
+            by_date[local_date]["net_totals_by_currency"] = [
+                {"currency": currency, "net_amount": str(values["paid"] - values["refund"])}
+                for currency, values in sorted(money.items())
+            ]
         return {
             "store_id": store_id, "timezone": timezone_name, "days": days,
             "period_start": period_start, "period_end": period_end,
@@ -157,8 +207,62 @@ def get_daily_report(
                 {"currency": currency, "paid_amount": str(amount)}
                 for currency, amount in sorted(totals.items())
             ],
+            "refund_totals_by_currency": [
+                {"currency": currency, "refund_amount": str(amount)}
+                for currency, amount in sorted(refund_totals.items())
+            ],
+            "net_totals_by_currency": [
+                {"currency": currency, "net_amount": str(totals.get(currency, Decimal(0)) - refund_totals.get(currency, Decimal(0)))}
+                for currency in sorted(totals.keys() | refund_totals.keys())
+            ],
             "daily": list(by_date.values()),
         }
+
+
+@router.get("/no-show-report")
+def get_no_show_report(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    days: Annotated[int, Query(ge=1, le=31)] = 7,
+) -> dict:
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "reports.read")
+        timezone_name = conn.execute(
+            "SELECT timezone FROM stores WHERE id=%s", (store_id,),
+        ).fetchone()["timezone"]
+        timezone = ZoneInfo(timezone_name)
+        today = datetime.now(timezone).date()
+        first_day = today - timedelta(days=days - 1)
+        start = datetime.combine(first_day, time.min, timezone)
+        end = datetime.combine(today + timedelta(days=1), time.min, timezone)
+        rows = conn.execute(
+            """SELECT (scheduled_start AT TIME ZONE %s)::date AS local_date,
+                      status,count(*) AS count
+               FROM reservations
+               WHERE store_id=%s AND scheduled_start >= %s AND scheduled_start < %s
+               GROUP BY local_date,status ORDER BY local_date,status""",
+            (timezone_name, store_id, start, end),
+        ).fetchall()
+        daily = [
+            {"date": (first_day + timedelta(days=offset)).isoformat(),
+             "reservation_count": 0, "no_show_count": 0,
+             "grace_expired_count": 0, "cancelled_count": 0}
+            for offset in range(days)
+        ]
+        for row in rows:
+            bucket = daily[(row["local_date"] - first_day).days]
+            bucket["reservation_count"] += row["count"]
+            key = {"no_show": "no_show_count", "grace_expired": "grace_expired_count",
+                   "cancelled": "cancelled_count"}.get(row["status"])
+            if key:
+                bucket[key] += row["count"]
+        return {"store_id": store_id, "timezone": timezone_name, "days": days,
+                "period_start": start, "period_end": end,
+                "reservation_count": sum(row["reservation_count"] for row in daily),
+                "no_show_count": sum(row["no_show_count"] for row in daily),
+                "grace_expired_count": sum(row["grace_expired_count"] for row in daily),
+                "cancelled_count": sum(row["cancelled_count"] for row in daily),
+                "daily": daily}
 
 
 @router.get("/visits")
@@ -202,9 +306,14 @@ def get_visit(
             (visit_id, store_id),
         ).fetchall()
         personal = conn.execute(
-            """SELECT pca.visit_customer_id,p.currency,sum(p.amount) AS amount
+            """SELECT pca.visit_customer_id,p.currency,
+                      sum(p.amount - coalesce(refunds.amount,0)) AS amount
                FROM payment_customer_attributions pca
                JOIN payments p ON (p.id,p.order_id,p.store_id)=(pca.payment_id,pca.order_id,pca.store_id)
+               LEFT JOIN LATERAL (
+                   SELECT sum(amount) AS amount FROM payment_adjustments
+                   WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+               ) AS refunds ON true
                WHERE pca.visit_id=%s AND pca.store_id=%s AND p.status='paid'
                GROUP BY pca.visit_customer_id,p.currency""",
             (visit_id, store_id),
@@ -220,15 +329,22 @@ def get_visit(
         ]
         orders = conn.execute(
             """SELECT o.id,o.status,o.currency,o.net_amount,o.ordered_at,
-                      coalesce(sum(p.amount) FILTER (WHERE p.status='paid'),0) AS paid_amount
+                      coalesce(sum(p.amount) FILTER (WHERE p.status='paid'),0) AS paid_amount,
+                      coalesce(sum(refunds.amount) FILTER (WHERE p.status='paid'),0) AS refunded_amount
                FROM sales_orders o LEFT JOIN payments p
                  ON (p.order_id,p.store_id)=(o.id,o.store_id)
+               LEFT JOIN LATERAL (
+                   SELECT sum(amount) AS amount FROM payment_adjustments
+                   WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+               ) AS refunds ON true
                WHERE o.visit_id=%s AND o.store_id=%s
                GROUP BY o.id ORDER BY o.ordered_at,o.id""",
             (visit_id, store_id),
         ).fetchall()
         payment_totals = conn.execute(
             """SELECT p.currency,sum(p.amount) AS paid_amount,
+                      sum(coalesce(refunds.amount,0)) AS refunded_amount,
+                      sum(p.amount - coalesce(refunds.amount,0)) AS net_amount,
                       coalesce(sum(p.amount) FILTER (WHERE pca.payment_id IS NOT NULL),0)
                         AS attributed_amount,
                       coalesce(sum(p.amount) FILTER (WHERE pca.payment_id IS NULL),0)
@@ -236,6 +352,10 @@ def get_visit(
                FROM payments p JOIN sales_orders o
                  ON (o.id,o.store_id)=(p.order_id,p.store_id)
                LEFT JOIN payment_customer_attributions pca ON pca.payment_id=p.id
+               LEFT JOIN LATERAL (
+                   SELECT sum(amount) AS amount FROM payment_adjustments
+                   WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+               ) AS refunds ON true
                WHERE o.visit_id=%s AND o.store_id=%s AND p.status='paid'
                GROUP BY p.currency ORDER BY p.currency""",
             (visit_id, store_id),
@@ -282,10 +402,14 @@ def get_customer(
             (customer_id, store_id),
         ).fetchall()
         personal_payments = conn.execute(
-            """SELECT p.currency,sum(p.amount) AS amount
+            """SELECT p.currency,sum(p.amount - coalesce(refunds.amount,0)) AS amount
                FROM visit_customers vc JOIN payment_customer_attributions pca
                  ON (pca.visit_customer_id,pca.visit_id,pca.store_id)=(vc.id,vc.visit_id,vc.store_id)
                JOIN payments p ON p.id=pca.payment_id
+               LEFT JOIN LATERAL (
+                   SELECT sum(amount) AS amount FROM payment_adjustments
+                   WHERE payment_id=p.id AND store_id=p.store_id AND kind='refund'
+               ) AS refunds ON true
                WHERE vc.store_customer_id=%s AND vc.store_id=%s AND p.status='paid'
                GROUP BY p.currency ORDER BY p.currency""",
             (customer_id, store_id),
