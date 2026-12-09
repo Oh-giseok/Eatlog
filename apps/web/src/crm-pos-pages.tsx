@@ -72,6 +72,7 @@ function describeError(status: number, code: string) {
     PAYMENT_CUSTOMER_NOT_ON_VISIT: '선택한 고객이 이 방문의 참여자가 아닙니다.',
     PAYMENT_SOURCE_KEY_CONFLICT: '결제 재시도 정보가 달라졌습니다. 최신 내역을 새로고침해 주세요.',
     ORDER_SOURCE_KEY_CONFLICT: '주문 재시도 정보가 달라졌습니다. 최신 내역을 새로고침해 주세요.',
+    ORDER_CHANGE_SOURCE_KEY_CONFLICT: '추가 주문 재시도 정보가 달라졌습니다. 최신 내역을 새로고침해 주세요.',
     MENU_ITEM_UNAVAILABLE: '해당 매장의 판매 중인 메뉴 ID인지 확인해 주세요.',
     STORE_NOT_OPEN_FOR_SEATING: '설정된 영업시간 밖입니다. 매장 설정의 영업시간을 확인해 주세요.',
     TABLE_UNAVAILABLE: '선택한 테이블은 현재 이용할 수 없습니다. 테이블 상태를 다시 확인해 주세요.',
@@ -117,6 +118,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const walkInKey = React.useRef(makeKey());
   const [noteDraft, setNoteDraft] = React.useState('');
   const [lines, setLines] = React.useState<MenuLine[]>([]);
+  const [additionalOrderId, setAdditionalOrderId] = React.useState('');
   const [paymentAmounts, setPaymentAmounts] = React.useState<Record<string, string>>({});
   const [paymentMethods, setPaymentMethods] = React.useState<Record<string, string>>({});
   const [payerIds, setPayerIds] = React.useState<Record<string, string>>({});
@@ -129,7 +131,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [customersDenied, setCustomersDenied] = React.useState(false);
-  const orderKeys = React.useRef(new Map<string, string>());
+  const orderKeys = React.useRef(new Map<string, { sourceKey: string; targetOrderId: string | null }>());
   const paymentKeys = React.useRef(new Map<string, string>());
   const refundKeys = React.useRef(new Map<string, string>());
   const cancelKeys = React.useRef(new Map<string, string>());
@@ -245,16 +247,26 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
 
   React.useEffect(() => { if (active === '고객 CRM' && selectedCustomerId) void loadNotes(selectedCustomerId); }, [active, selectedCustomerId, loadNotes]);
 
+  const openOrders = posVisit?.visit?.visit_id === selectedVisitId
+    ? posVisit.orders.filter((order) => order.status === 'placed' && order.payments.length === 0)
+    : [];
+  const additionalOrder = openOrders.find((order) => order.id === additionalOrderId)
+    || (openOrders.length === 1 ? openOrders[0] : null);
+
   const createOrder = async () => {
     if (!selectedVisitId) return;
     const valid = lines.map((line) => ({ menu_item_id: line.menu_item_id.trim(), quantity: Number(line.quantity) })).filter((line) => line.menu_item_id && Number.isInteger(line.quantity) && line.quantity > 0);
     if (!valid.length) { setError('판매 중인 메뉴와 수량을 선택해 주세요.'); return; }
+    if (openOrders.length > 1 && !additionalOrder) { setError('추가할 기존 주문을 선택해 주세요.'); return; }
     const fingerprint = JSON.stringify({ visit: selectedVisitId, items: valid });
-    const source_key = orderKeys.current.get(fingerprint) || makeKey(); orderKeys.current.set(fingerprint, source_key);
+    const pending = orderKeys.current.get(fingerprint) || { sourceKey: makeKey(), targetOrderId: additionalOrder?.id || null };
+    orderKeys.current.set(fingerprint, pending);
+    const orderPath = `/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders`;
+    const path = pending.targetOrderId ? `${orderPath}/${pathId(pending.targetOrderId)}/items` : orderPath;
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await api<{ order_id: string; net_amount: string; currency: string }>(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders`, { method: 'POST', body: JSON.stringify({ source_key, items: valid }) });
-      setNotice(`주문을 저장했습니다. 서버 계산 금액 ${currency(result.net_amount, result.currency)}`);
+      const result = await api<{ order_id: string; net_amount: string; currency: string }>(path, { method: 'POST', body: JSON.stringify({ source_key: pending.sourceKey, items: valid }) });
+      setNotice(`${pending.targetOrderId ? '기존 주문에 메뉴를 추가했습니다.' : '주문을 저장했습니다.'} 누적 주문 금액 ${currency(result.net_amount, result.currency)}`);
       orderKeys.current.delete(fingerprint); setLines([]); await refreshPos();
     } catch (cause) { setError(errorText(cause, 'pos.manage')); }
     finally { setBusy(false); }
@@ -520,12 +532,17 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             if (!item) return null;
             return <Paper key={line.menu_item_id} variant="outlined" sx={{ p: 1 }}><Stack direction="row" spacing={1} alignItems="center"><Box sx={{ flex: 1, minWidth: 0 }}><Typography fontWeight={700} variant="body2">{item.name}</Typography><Typography variant="caption" color="text.secondary">{currency(item.current_price, item.currency)} / 개</Typography></Box><TextField size="small" type="number" label="수량" inputProps={{ min: 1, step: 1 }} value={line.quantity} onChange={(event) => setLines((current) => current.map((row) => row.menu_item_id === line.menu_item_id ? { ...row, quantity: event.target.value } : row))} sx={{ width: 94 }} /><Button color="inherit" onClick={() => setLines((current) => current.filter((row) => row.menu_item_id !== line.menu_item_id))}>삭제</Button></Stack></Paper>;
           })}</Stack>}
+          {openOrders.length > 1 && <TextField fullWidth select size="small" label="메뉴를 추가할 기존 주문" value={additionalOrder?.id || ''} onChange={(event) => setAdditionalOrderId(event.target.value)} sx={{ mt: 1.5 }}>
+            <MenuItem value="" disabled>주문을 선택해 주세요</MenuItem>
+            {openOrders.map((order) => <MenuItem key={order.id} value={order.id}>{toLocalTime(order.ordered_at)} · {currency(order.net_amount, order.currency)} · {order.id.slice(0, 8)}</MenuItem>)}
+          </TextField>}
+          {additionalOrder && <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>결제 전 기존 주문에 추가됩니다. 현재 합계 {currency(additionalOrder.net_amount, additionalOrder.currency)}</Typography>}
           <Stack sx={{ mt: 2, pt: 1.5, borderTop: '1px solid #D1DCF1' }} gap={.5}>
             <Stack direction="row" justifyContent="space-between"><Typography>주문 수량</Typography><Typography fontWeight={800}>{lines.reduce((total, line) => total + (Number(line.quantity) || 0), 0)}개</Typography></Stack>
             <Stack direction="row" justifyContent="space-between"><Typography>주문 금액</Typography><Typography fontWeight={800}>{mixedCurrencies ? '통화 혼합' : currency(estimatedTotal, orderCurrency)}</Typography></Stack>
-            <Stack direction="row" justifyContent="space-between" sx={{ mt: .75, p: 1.25, borderRadius: '10px', bgcolor: '#DEE9FC' }}><Typography variant="h6" fontWeight={900}>결제 예정 금액</Typography><Typography variant="h6" fontWeight={900}>{mixedCurrencies ? '—' : currency(estimatedTotal, orderCurrency)}</Typography></Stack>
+            <Stack direction="row" justifyContent="space-between" sx={{ mt: .75, p: 1.25, borderRadius: '10px', bgcolor: '#DEE9FC' }}><Typography variant="h6" fontWeight={900}>{additionalOrder ? '누적 결제 예정 금액' : '결제 예정 금액'}</Typography><Typography variant="h6" fontWeight={900}>{mixedCurrencies || (additionalOrder && additionalOrder.currency !== orderCurrency) ? '통화 불일치' : currency(estimatedTotal + (additionalOrder ? Number(additionalOrder.net_amount) : 0), orderCurrency)}</Typography></Stack>
           </Stack>
-          {lines.length > 0 && <Button fullWidth variant="contained" disabled={busy || posVisit?.visit?.status !== 'arrived' || lines.length === 0 || lines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1)} onClick={() => void createOrder()} sx={{ mt: 1.5, bgcolor: '#102841', '&:hover, &:active': { bgcolor: '#102841' } }}>주문 등록 · 서버 가격으로 계산</Button>}
+          {lines.length > 0 && <Button fullWidth variant="contained" disabled={busy || posVisit?.visit?.status !== 'arrived' || (openOrders.length > 1 && !additionalOrder) || mixedCurrencies || Boolean(additionalOrder && additionalOrder.currency !== orderCurrency) || lines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1)} onClick={() => void createOrder()} sx={{ mt: 1.5, bgcolor: '#102841', '&:hover, &:active': { bgcolor: '#102841' } }}>{additionalOrder ? '기존 주문에 메뉴 추가' : '주문 등록'} · 서버 가격으로 계산</Button>}
         </CardContent></Card>
         <Card component="article" variant="outlined" sx={{ ...posCard, gridArea: { lg: expanded ? 'auto' : 'payments' } }}><CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}><Stack direction="row" alignItems="center" gap={1}><PosGlyph name="card" /><Typography component="h2" variant="h6" fontWeight={900}>분할 결제</Typography></Stack><Button size="small" disabled={!selectedVisitId} onClick={() => void refreshPos()}>내역 새로고침</Button></Stack>

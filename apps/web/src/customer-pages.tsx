@@ -68,8 +68,20 @@ const priceRangeTabs = demoPriceRangeLabels;
 const customerHeroBanners = ['/images/eatlog-slide-01.svg', '/images/eatlog-slide-02.svg', '/images/eatlog-slide-03.svg'];
 const customerHeroSlideSequence = Array.from({ length: 3 }, () => customerHeroBanners).flat();
 
-function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
+// 검색어 상태를 홈 전체가 아닌 이 컴포넌트에만 둔다. 홈에 두면 한 글자마다 배너·카드 전체가 다시 그려져 입력이 늦게 보인다.
+const HomeSearchBox = React.memo(function HomeSearchBox({ onSearch }: { onSearch: (query: string) => void }) {
   const [query, setQuery] = React.useState('');
+  return <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ minWidth: 0, height: 38, px: 1, display: 'flex', alignItems: 'center', borderRadius: 99, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
+    <Box sx={{ color: customerColors.navy, display: 'flex', alignItems: 'center', flexShrink: 0 }}><Icon name="search" size={18} /></Box>
+    <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 0.75, flex: 1, minWidth: 0, fontSize: 12 }} />
+    {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')} sx={{ width: 22, height: 26, p: 0, flexShrink: 0, color: 'text.secondary', fontSize: 14 }}>×</IconButton>}
+    <IconButton type="submit" size="small" aria-label="검색 실행" disabled={!query.trim()} sx={{ width: 28, height: 28, ml: 0.25, flexShrink: 0, color: query.trim() ? customerColors.navy : customerColors.disabledText, '&.Mui-disabled': { color: customerColors.disabledText } }}>
+      <Icon name="arrow" size={16} />
+    </IconButton>
+  </Paper>;
+});
+
+function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const [foodCategory, setFoodCategory] = React.useState<DemoCategory | '전체'>('전체');
   const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
   const [showAllPriceStores, setShowAllPriceStores] = React.useState(false);
@@ -80,14 +92,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
   React.useEffect(() => {
     priceRangeSwiper.current?.updateAutoHeight();
   }, [showAllPriceStores, priceRangeIndex]);
-  const homeSearch = <Paper component="form" variant="outlined" onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (query.trim()) onSearch(query.trim()); }} sx={{ minWidth: 0, height: 38, px: 1, display: 'flex', alignItems: 'center', borderRadius: 99, boxShadow: 'none', bgcolor: customerColors.secondaryBackground, '&:focus-within': { borderColor: customerColors.navy, bgcolor: '#fff' } }}>
-    <Box sx={{ color: customerColors.navy, display: 'flex', alignItems: 'center', flexShrink: 0 }}><Icon name="search" size={18} /></Box>
-    <InputBase value={query} onChange={(event) => setQuery(event.target.value)} placeholder="음식점 또는 메뉴 검색" inputProps={{ 'aria-label': '음식점 또는 메뉴 검색' }} sx={{ ml: 0.75, flex: 1, minWidth: 0, fontSize: 12 }} />
-    {query && <IconButton size="small" aria-label="검색어 지우기" onClick={() => setQuery('')} sx={{ width: 22, height: 26, p: 0, flexShrink: 0, color: 'text.secondary', fontSize: 14 }}>×</IconButton>}
-    <IconButton type="submit" size="small" aria-label="검색 실행" disabled={!query.trim()} sx={{ width: 28, height: 28, ml: 0.25, flexShrink: 0, color: query.trim() ? customerColors.navy : customerColors.disabledText, '&.Mui-disabled': { color: customerColors.disabledText } }}>
-      <Icon name="arrow" size={16} />
-    </IconButton>
-  </Paper>;
+  const homeSearch = <HomeSearchBox onSearch={onSearch} />;
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>

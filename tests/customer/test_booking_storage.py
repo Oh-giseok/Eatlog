@@ -114,9 +114,17 @@ class BookingStorageTests(unittest.TestCase):
                    VALUES (%s,%s,4,%s,%s,%s,%s)""", (uuid4(), self.store, kind, opens, closes, overnight),
             )
         at = self.start + timedelta(hours=7)  # 01:00 Saturday in the store's timezone.
-        request = WaitlistRequest(store_id=self.store, party_size=5)
+        request = WaitlistRequest(store_id=self.store, party_size=2)
+        self.assertIsNone(eligible_waitlist_day(self.conn, request.model_copy(update={"party_size": 5}), at))
+        self.assertIsNone(eligible_waitlist_day(self.conn, request, at))
+        block_id = uuid4()
+        self.conn.execute(
+            """INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)
+               VALUES (%s,%s,%s,%s,%s,'overnight waitlist test')""",
+            (block_id, self.store, table, at, at + timedelta(hours=1)),
+        )
         self.assertEqual(eligible_waitlist_day(self.conn, request, at), self.start.date())
-        self.assertIsNone(eligible_waitlist_day(self.conn, request.model_copy(update={"party_size": 2}), at))
+        self.conn.execute("DELETE FROM seating_blocks WHERE id=%s", (block_id,))
         token = uuid4().hex
         self.conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
                           (auth.digest(token), self.owner))
@@ -145,6 +153,61 @@ class BookingStorageTests(unittest.TestCase):
             (uuid4(), self.store, self.start.date()),
         )
         self.assertIsNone(eligible_waitlist_day(self.conn, request, at))
+
+    def test_waitlist_button_preview_matches_policy_capacity_and_occupied_seat(self):
+        table = self.add_table("Preview", 2, 4)
+        self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))
+        self.conn.execute(
+            "UPDATE floor_plan_versions SET status='published',effective_from=now()-interval '1 day' WHERE id=%s",
+            (self.plan,),
+        )
+        for weekday in range(7):
+            self.conn.execute(
+                """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                   VALUES (%s,%s,%s,'open','00:00','23:59',false)""",
+                (uuid4(), self.store, weekday),
+            )
+        token = uuid4().hex
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+            (auth.digest(token), self.owner),
+        )
+        client = self.enterContext(TestClient(app))
+        client.cookies.set(auth.COOKIE, token)
+        url = f"/customer/stores/{self.store}/waitlist-eligibility"
+        detail_url = f"/customer/stores/{self.store}"
+
+        self.conn.execute("UPDATE operating_policies SET waitlist_enabled=false WHERE id=%s", (self.policy,))
+        self.assertFalse(client.get(detail_url).json()["waitlist_enabled"])
+        self.assertEqual(client.get(url, params={"party_size": 2}).json()["reason"], "WAITLIST_DISABLED")
+
+        self.conn.execute("UPDATE operating_policies SET waitlist_enabled=true WHERE id=%s", (self.policy,))
+        self.assertTrue(client.get(detail_url).json()["waitlist_enabled"])
+        self.assertEqual(client.get(url, params={"party_size": 2}).json()["reason"], "NOT_ELIGIBLE")
+        self.assertEqual(client.get(url, params={"party_size": 5}).json()["reason"], "NOT_ELIGIBLE")
+
+        self.conn.execute(
+            """INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)
+               VALUES (%s,%s,%s,now()-interval '1 minute',now()+interval '1 hour','preview test')""",
+            (uuid4(), self.store, table),
+        )
+        available = client.get(url, params={"party_size": 2})
+        self.assertEqual(available.status_code, 200, available.text)
+        self.assertEqual(available.headers["cache-control"], "no-store")
+        self.assertEqual(available.json()["reason"], "AVAILABLE")
+        self.assertTrue(available.json()["can_join"])
+        self.assertEqual(client.get(url, params={"party_size": 5}).json()["reason"], "NOT_ELIGIBLE")
+
+        self.conn.execute(
+            """INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,
+                   service_date,queue_number,party_size,status,registered_at)
+               VALUES (%s,%s,%s,%s,current_date,1,2,'waiting',now())""",
+            (uuid4(), self.store, self.owner, self.policy),
+        )
+        self.assertEqual(client.get(url, params={"party_size": 2}).json()["reason"], "ALREADY_WAITING")
+
+        self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s", (self.store,))
+        self.assertEqual(client.get(url, params={"party_size": 2}).status_code, 404)
 
     def test_reservation_slots_follow_settings_and_blocked_tables(self):
         table = self.add_table("A", 1, 4)

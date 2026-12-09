@@ -27,7 +27,7 @@ def load_registered_floor_plan(
         return None
     tables = conn.execute(
         """
-        SELECT r.id AS table_id, r.label, r.max_capacity, p.x, p.y, p.width, p.height,
+        SELECT r.id AS table_id, r.label, r.min_capacity, r.max_capacity, p.x, p.y, p.width, p.height,
                p.rotation, p.shape_code,
                (%s BETWEEN r.min_capacity AND r.max_capacity)
                AND NOT EXISTS (

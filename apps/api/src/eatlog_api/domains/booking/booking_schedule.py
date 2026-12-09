@@ -98,7 +98,8 @@ def eligible_waitlist_day(conn: Connection, request: WaitlistRequest, at: dateti
     plan = load_registered_floor_plan(conn, store_id=request.store_id, floor_plan_id=plan_id,
                                     starts_at=at, ends_at=at + timedelta(microseconds=1),
                                     party_size=request.party_size)
-    if not plan or not plan.tables:
+    if not plan or not any(table.min_capacity <= request.party_size <= table.max_capacity
+                           for table in plan.tables):
         return None
     # A fully unavailable persisted snapshot is conclusive even before call holds are integrated.
     if any(table.is_available for table in plan.tables):

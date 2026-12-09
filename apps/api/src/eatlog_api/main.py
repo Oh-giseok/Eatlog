@@ -11,6 +11,7 @@ from .auth import router as auth_router
 from .domains.ai.router import router as ai_router
 from .domains.ai.sessions import router as ai_sessions_router
 from .domains.booking.booking_writes import router as customer_booking_writes_router
+from .domains.booking.waitlist_eligibility import router as customer_waitlist_eligibility_router
 from .domains.booking.reservation_reads import router as customer_reservations_router
 from .domains.booking.waitlist_reads import router as customer_waitlist_router
 from .domains.customer_crm.visit_reads import router as customer_visits_router
@@ -53,6 +54,7 @@ app.include_router(ai_router)
 app.include_router(ai_sessions_router)
 app.include_router(social_router)
 app.include_router(customer_stores_router)
+app.include_router(customer_waitlist_eligibility_router)
 app.include_router(customer_places_router)
 app.include_router(customer_reservations_router)
 app.include_router(customer_waitlist_router)

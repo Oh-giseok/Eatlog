@@ -41,6 +41,7 @@ class BookingPolicy(BaseModel):
 class FloorPlanTable(BaseModel):
     table_id: UUID
     label: str
+    min_capacity: PositiveInt = 1
     max_capacity: PositiveInt
     x: Decimal
     y: Decimal

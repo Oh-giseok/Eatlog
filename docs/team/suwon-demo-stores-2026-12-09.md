@@ -1,6 +1,6 @@
 # 수원 시연 매장 시드 (2026-12-09)
 
-고객 홈 기본 지역을 수원으로 정했다([결정 목록](../decisions/open-questions.md)). 아래 매장은 [`scripts/seed_suwon_demo_stores.py`](../../scripts/seed_suwon_demo_stores.py)로 각자의 로컬 DB에 넣는다. C01 `GET /customer/discovery/stores` 화면 확인용이며, 검증 기준은 [V56](../requirements/verification-scenarios.md)이다.
+고객 홈 기본 지역을 수원으로 정했다([결정 목록](../decisions/open-questions.md)). 아래 매장은 [`scripts/seed_suwon_demo_stores.py`](../../scripts/seed_suwon_demo_stores.py)로 각자의 로컬 DB에 넣는다. C01 `GET /customer/discovery/stores` 화면 확인용이며, 검증 기준은 [V58](../requirements/verification-scenarios.md)이다.
 
 ## 실행 방법
 
@@ -17,10 +17,30 @@ uv run --project apps/api python scripts/seed_suwon_demo_stores.py             #
 
 **넣는 것:** 매장 10곳, 분류 연결, 메뉴 20개, 영업시간, 테이블 4개와 발행된 배치도, 운영 정책이다. `food_categories`에 같은 이름의 최상위 분류가 있으면 재사용하고, 없으면 만든다.
 
-**넣지 않는 것:**
-- 매장 직원(점주)을 연결하지 않으므로 CRM에서는 관리할 수 없다.
+**넣지 않는 것 (기본 실행):**
+- 매장 직원(점주)을 연결하지 않으므로 CRM에서는 관리할 수 없다. 필요하면 아래 `--owner-account`를 쓴다.
 - 사진과 리뷰는 넣지 않는다.
 - 운영 정책은 **예약·웨이팅 끔**으로 넣는다. 예약 정책 값(슬롯·점유·노쇼 유예 시간)은 팀 미결정 사항이므로 스크립트가 정하지 않는다([AGENTS.md](../../AGENTS.md) 7번).
+
+## 웨이팅 시연 옵션 (2026-12-09 추가)
+
+```powershell
+# ACCOUNT_UUID: 각자 로컬 DB에 이미 있는 매장용 테스트 계정 ID (스크립트가 계정을 만들지 않는다)
+uv run --project apps/api python scripts/seed_suwon_demo_stores.py --owner-account ACCOUNT_UUID --enable-waitlist
+```
+
+- `--owner-account`: 그 계정을 10곳 모두의 `owner`(`store_staff`)로 연결한다. CRM에서 수원 매장을 열 수 있게 된다. 계정은 만들지 않으며, 없는 계정이면 중단한다.
+- `--enable-waitlist`: 운영 정책의 `waitlist_enabled`를 켜고 호출 유예를 10분으로 둔다. **시연 전용 값**이며 팀이 정한 예약 정책이 아니다([AGENTS.md](../../AGENTS.md) 7번). 예약(`reservation_enabled`)은 계속 끈다.
+- 두 옵션 모두 다시 실행해도 추가·변경되는 행이 없다(`owner links added: 0`, `waitlist enabled on policies: 0`).
+
+**웨이팅이 접수되는 조건 (백엔드 `eligible_waitlist_day`):** 웨이팅을 켜도 아래를 모두 만족해야 접수된다. 하나라도 어긋나면 고객 화면에 "지금은 웨이팅을 신청할 수 없어요…" 안내가 나온다.
+1. 신청 시각이 영업시간 안이고 브레이크타임이 아니다(기본 11:00–21:00, 스시하루 17:30–22:00).
+2. 신청 인원이 앉을 수 있는 테이블(T1–T2 1~2인, T3–T4 2~4인)이 배치도에 있다.
+3. **그 테이블이 지금 모두 사용 중이다.** 빈자리가 있으면 웨이팅이 아니라 예약·바로 입장 대상이다.
+
+**시연 순서:** CRM(점주 계정) POS에서 워크인 손님을 T1–T4에 모두 앉힌다 → 고객 계정으로 상세 페이지의 `웨이팅`에서 신청한다 → CRM 웨이팅 화면에서 호출·입장을 확인한다. 끝나면 CRM에서 손님을 퇴장 처리해 테이블을 비운다.
+
+**검증(2026-12-09, 로컬 DB):** 옵션 dry-run과 실제 저장에서 10곳 연결·10개 정책 켜짐, 재실행 0건을 확인했다. 운향루 16:16 기준 판정 함수를 롤백 트랜잭션에서 호출해, 테이블이 비어 있으면 거절, 전체를 막으면 당일 허용, 23:30(영업 종료 후)은 거절을 확인했다. 고객 화면에서 실제 로그인으로 접수까지 해 보는 것은 아직 확인하지 않았다.
 
 **검증(2026-12-09, 로컬 DB, `--dry-run`과 롤백 트랜잭션):**
 - 10곳 모두 공개되고 1F 준비 조건을 통과했다.

@@ -27,8 +27,8 @@ class WaitlistEligibilityTests(unittest.TestCase):
         small = free.model_copy(update={"capacity": 2})
         self.assertFalse(can_join_waitlist([free, small], 4))
         self.assertFalse(can_join_waitlist([], 4))
-        self.assertTrue(can_join_waitlist([small], 4))
-        self.assertTrue(can_join_waitlist([free.model_copy(update={"min_capacity": 3})], 2))
+        self.assertFalse(can_join_waitlist([small], 4))
+        self.assertFalse(can_join_waitlist([free.model_copy(update={"min_capacity": 3})], 2))
         for excluded in ("occupied", "reserved", "assigned_to_called_party"):
             with self.subTest(excluded=excluded):
                 self.assertTrue(can_join_waitlist([small, free.model_copy(update={excluded: True})], 4))
