@@ -132,7 +132,7 @@ def create_menu_item(
     store_id: UUID, request: MenuCreate,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         require_image(conn, store_id, request.image_asset_id)
@@ -153,7 +153,7 @@ def update_menu_item(
     store_id: UUID, menu_item_id: UUID, request: MenuUpdate,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         read_menu(conn, store_id, menu_item_id)
@@ -178,7 +178,7 @@ def delete_menu_item(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> None:
     orphan_asset_id = None
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         menu = read_menu(conn, store_id, menu_item_id)

@@ -187,7 +187,7 @@ A01~A02의 응답·데이터·권한 계약은 [공통 인증 계약](../archite
 | C13 / customer home to dedicated chat | Authenticated customer -> server session -> READ answer -> restored messages | `domains/ai/sessions.py`, `agent.py`, `harness.py`, `tools.py`, `apps/web/src/ai-chat*` | `ai_sessions`, `ai_turns`, `ai_messages`, customer READ entities | V44; live browser pending |
 | M16 / CRM floating chat | Selected store -> server membership check -> scoped session -> READ answer | Same modules plus store access checks | Conversation entities, authorized merchant READ entities | V44; live browser pending |
 
-Structured merchant READ cards and nine WRITE preview cards are implemented; WRITE execution and approval persistence remain disabled. Customer-specific booking/waitlist structured cards still require separate verification. Tailwind setup: 미구현 (npm DNS unavailable); existing MUI rendering retained.
+At the READ milestone, merchant READ cards and nine WRITE preview cards were implemented. Current customer execution coverage is documented in [STAGE 07-1](../architecture/stage07-customer-confirmations.md). Customer-specific booking/waitlist structured cards still require separate verification. Tailwind setup: 미구현 (npm DNS unavailable); existing MUI rendering retained.
 
 [2026-12-08 AI 화면별 검수](../architecture/ai-frontend-screen-audit-2026-12-08.md): 고객·매장 각 35페이지의 화면 ID별 구현·보류·미검증 상태.
 
@@ -227,3 +227,29 @@ M16에서 M04 예약 고객, M05 현장 웨이팅 고객, M06 현재 체류 고�
 | C07·C08·C13 본인 기록 | 고객 AI 웨이팅 순번·앞선 팀·등록 후 경과 분, 방문일에 귀속된 결제, 날짜별 리뷰·문의·알림 | 기존 계정 소유 조회와 매장 현지 날짜 사용. 알림 전체 미확인 수와 조회 목록 범위 별도 | 격리 DB에서 타 계정 차단, 방문 귀속 금액, 날짜 경계와 서비스 접수 가능 여부 확인. |
 | C04·C13 / M16 웨이팅 가능 여부 및 조회 카드 | 고객·매장 챗봇 → 기존 READ → 답변과 표시 카드 선택. 세션 복원에도 같은 선택 적용 | 영업 정책·좌석 배치·대화 턴. 웨이팅은 DB 시각에서 기존 접수 서비스의 인원별 판정을 재사용 | tests/test_ai_read_presentation.py. 접수 가능·불가·확인 불가·조회 실패와 실행 지원 여부 구분, 복합 조회 카드 및 이전 대화 호환 확인 |
 | C04·C13 / M16 이용 조건과 영업시간 | 고객 주간 영업시간·메뉴 상세, 웨이팅 접수 판정과 호출 후 도착 기한. 매장 직원은 기존 운영 정책 카드 사용 | 영업시간·공개 메뉴·영업 정책·좌석 배치. 고객 Tool은 접수 판정을 전달하고 호출 안내에만 기한을 포함. 대화 복원 시 이전 고객용 정책 카드도 제외 | tests/test_ai_stage05_reads.py, tests/test_ai_read_presentation.py, tests/ai-store-results.test.mjs. 요일 강조, 휴게 구간, 메뉴 설명, 고객·매장별 공개 범위 검증 |
+| C13 / M16 카드·답변 모드 | 고객 및 매장 챗봇 → READ 응답 → CRM 미리보기·복원 | AI 턴의 response_json 및 기존 조회 결과 | [Luna·카드·모드 검증](../architecture/ai-read-cards-and-answer-modes-2026-12-10.md), test_ai_sessions_db.py, ai-store-results.test.mjs |
+| M16 매장 AI 대화 기록 | 분석 리포트의 AI 대화 기록 검색·미리보기 → 대화 선택 → 플로팅 챗봇에서 이어서 대화 | ai_sessions·ai_turns·ai_messages, 기존 스트림 및 기록 API | 브라우저에서 메인 입력창 0개, 플로팅 입력창 1개, 동일 세션으로 1회 전송 확인 |
+| M16 대화 보고서 | 대화 기록·플로팅 메뉴 → 파일로 저장 → PDF·Word·JSON | 기존 세션·메시지·턴, POST /ai/sessions/{session_id}/report/{fmt}. [보고서 계약](../architecture/ai-conversation-report.md) | test_ai_conversation_reports 및 test_ai_sessions_db에서 생성·한글·동시성·매장 범위·권한 회수 확인 |
+| C13 / M16 READ 카드 레이아웃 | 고객·매장 채팅과 CRM 이력 → 현황·비교·목록 → 기존 열기·더 보기·접기 | 기존 read_views·store_cards, 세션·집계 계약 유지 | 로그인 매장 기록과 320·768·1200px 폭의 Chromium 비교 렌더링, tests/ai-store-results.test.mjs |
+| C02·C04·C13 / M16 | 검색 카드 상세·직접 예약·AI 입력 준비 및 [WRITE 실행 전수검사](../architecture/stage07-write-readiness.md) | 기존 매장·예약·웨이팅·세션 및 업무 API | 로그인 카드 4개 너비, 격리 AI 테스트. 07-0 조사 당시 미리보기까지 구현 |
+| C13·C17·C17-1 / 고객 AI 최종 승인 | 시간·좌석 선택 또는 본인 기록 → 승인·철회 → 결과 복원 | `prepare_write_preview`, `POST /ai/sessions/{session_id}/confirmations/{turn_id}`, [기존 업무 서비스 및 ai_turns·ai_messages](../architecture/stage07-customer-confirmations.md) | `tests/test_ai_customer_decisions_db.py` 격리 DB의 승인 전후·재전송·소유권·만료·좌석 변경·롤백 검사 |
+
+고객 예약 C17 → C17-1에서는 확인한 매장·일시·인원으로 공개 배치도를 다시 조회한다. 직접 예약과 AI 카드는 같은 예약 슬롯 서비스와 배치도 렌더러를 사용한다. 테이블 선택은 기존 예약 미리보기까지만 진행한다. `tests/test_ai_store_isolated_integration.py`에서 공개 배치, 좌석 가용성 및 직접 예약 API 일치를, `tests/ai-store-results.test.mjs`에서 조건 카드·대체 시간·좌석 표시를 검증한다.
+
+C17 좌석 클릭은 카드 내부 선택만 바꾸며 ‘이 테이블로 예약하기’에서 C17-1 미리보기를 요청한다. 고객 승인 성공 시 업무 트랜잭션 내에서 별도 완료 메시지를 저장한다. 예약 생성 완료 카드는 기존 예약·웨이팅 내역으로 연결한다. 동시 재전송, 실패 및 기록 복원은 `tests/test_ai_customer_decisions_db.py`에서 검증한다.
+
+| M16 / 매장 AI 업무 승인 | 메인·플로팅 → 준비 → 직원 승인·철회 → 결과 복원 | 기존 매장 서비스·ai_turns·ai_messages. [기능별 경로와 권한](../architecture/stage07-merchant-progress.md) | 격리 DB 승인·재전송, 만료 팀 재호출 차단, 갤러리 SSR 및 Chromium 검사 |
+
+### M16 매장 CRM 외부 정보 조회
+
+매장 AI 메인·플로팅 대화에서 최신 외식업 사례, 공개 가격, 정책과 지원사업을 조회한다. 사용자 질문과 서버 대화 문맥으로 검색 범위를 정하고 `agent.py` → `harness.py` → `external_search.py`를 거친다. 매장 소속과 `reports.read` 권한을 확인하고, 외부 조사 턴에는 공개 검색과 허용된 매장 READ만 제공한다. 기존 `store_staff`, AI 대화 및 감사 엔터티를 사용한다.
+
+서버에 `TAVILY_API_KEY`를 설정하고 API 프로세스를 재시작한다. 무료 요금제로 운용하려면 Tavily 대시보드에서 Pay-as-you-go가 꺼져 있어야 한다. Basic 검색은 질문당 최대 한 번이며 오류 응답을 재시도하지 않는다. 직원·매장별 메모리 캐시는 15분이다. 자체 사용량 저장소와 추가 패키지는 필요 없다.
+
+검증은 `tests/test_ai_external_search.py`의 도구 접근, 외부 전송 데이터, 중복 요청, 오류 및 권한 재확인 시나리오와 `tests/ai-gallery-browser.test.mjs`의 CRM 진행 상태 표시를 사용한다.
+
+M16 외부 검색은 자동·데이터·분석·전략·현실·균형·창의 모드에서 동일한 조건으로 동작한다. 외부 전용 질문의 도구 목록에는 공개 검색만 포함한다. 맞춤 질문은 요청한 매장 지표와 연결한다. 대표 검수 사례는 카페 이벤트, 지역별 메뉴 가격, 매장 맞춤 이벤트, 신청 가능한 지원사업이다.
+
+고객·매장 채팅 시간은 기존 ai_turns의 created_at과 completed_at을 사용한다. 실제 승인 발급 뒤 안내 문구와 저장 메시지를 일치시키고, 매장 영업시간 변경 완료 카드에는 같은 업무 트랜잭션에서 읽은 최신 설정을 담는다. 저장된 설정 카드는 복원 시 매장 설정 조회 권한을 다시 확인한다. 검증 위치는 tests/test_ai_customer_decisions_db.py, tests/test_ai_external_search.py, tests/ai-gallery-browser.test.mjs다.
+
+매장 CRM AI 외부 검색은 해당 턴의 공개 근거를 참고한 외부 자료 카드로 저장한다. 출처별 인용 연결이 없는 응답에는 검색된 자료임을 명시한다. 기존 ai_turns.response_json 및 세션 메시지 API를 사용하며 메인·플로팅·이력은 MerchantReadView를 공유한다. 검증은 test_ai_external_search.py, test_ai_sessions_db.py 및 ai-gallery-browser.test.mjs를 참조한다.

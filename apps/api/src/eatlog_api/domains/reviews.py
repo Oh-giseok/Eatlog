@@ -96,7 +96,7 @@ def revision(conn, review_id: UUID, account_id: UUID, event: str, data: ReviewWr
 def create_review(visit_id: UUID, data: ReviewWrite,
                   account: Annotated[dict, Depends(auth.current_account)]):
     body = clean_body(data.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (visit_id,))
         visit = conn.execute("SELECT store_id FROM visits WHERE id=%s", (visit_id,)).fetchone()
         if not visit or not owns_visit(conn, account["id"], visit["store_id"], visit_id):
@@ -137,7 +137,7 @@ def my_reviews(account: Annotated[dict, Depends(auth.current_account)]):
 def edit_review(review_id: UUID, data: ReviewWrite,
                 account: Annotated[dict, Depends(auth.current_account)]):
     body = clean_body(data.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         review = conn.execute("SELECT * FROM reviews WHERE id=%s FOR UPDATE", (review_id,)).fetchone()
         if not review or review["account_id"] != account["id"]:
             raise HTTPException(404, detail={"code": "REVIEW_NOT_FOUND"})
@@ -169,7 +169,7 @@ def edit_review(review_id: UUID, data: ReviewWrite,
 @router.delete("/customer/me/reviews/{review_id}")
 def delete_review(review_id: UUID, request_key: UUID,
                   account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         review = conn.execute("SELECT * FROM reviews WHERE id=%s FOR UPDATE", (review_id,)).fetchone()
         if not review or review["account_id"] != account["id"]:
             raise HTTPException(404, detail={"code": "REVIEW_NOT_FOUND"})

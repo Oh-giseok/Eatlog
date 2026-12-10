@@ -54,7 +54,7 @@ async function uploadImage(visitId: string, file: File): Promise<string> {
 
 type Photo = { key: string; previewUrl: string; status: 'uploading' | 'ready' | 'error'; assetId?: string; error?: string };
 
-function usePhotoUploads(visitId: string) {
+function usePhotoUploads(visitId: string, upload = uploadImage) {
   const [photos, setPhotos] = React.useState<Photo[]>([]);
   const urls = React.useRef<string[]>([]);
   React.useEffect(() => () => urls.current.forEach((url) => URL.revokeObjectURL(url)), []);
@@ -63,7 +63,7 @@ function usePhotoUploads(visitId: string) {
     const previewUrl = URL.createObjectURL(file);
     urls.current.push(previewUrl);
     setPhotos((current) => [...current, { key, previewUrl, status: 'uploading' }]);
-    uploadImage(visitId, file)
+    upload(visitId, file)
       .then((assetId) => setPhotos((current) => current.map((photo) => photo.key === key ? { ...photo, status: 'ready', assetId } : photo)))
       .catch((cause: unknown) => setPhotos((current) => current.map((photo) => photo.key === key ? { ...photo, status: 'error', error: cause instanceof Error ? cause.message : '사진을 올리지 못했어요.' } : photo)));
   });
@@ -96,13 +96,30 @@ function PhotoPicker({ label, help, photos, max, onAdd, onRemove, disabled }: { 
   </Box>;
 }
 
-export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, onCreated }: { visit: { id: string; store_name: string; visited_at: string }; initialRating?: number; onClose: () => void; onCreated: (review: WrittenReview) => void }) {
+export type ReviewEvidence = {
+  rating: number;
+  body: string;
+  receipt_asset_id: string;
+  photo_asset_ids: string[];
+};
+
+type ReviewDialogProps = {
+  visit: { id: string; store_name: string; visited_at: string };
+  initialRating?: number;
+  onClose: () => void;
+  upload?: typeof uploadImage;
+} & (
+  | { onCreated: (review: WrittenReview) => void; onPrepare?: never }
+  | { onPrepare: (data: ReviewEvidence) => void; onCreated?: never }
+);
+
+export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, onCreated, onPrepare, upload }: ReviewDialogProps) {
   const fullScreen = useMediaQuery('(max-width:600px)');
   const requestKey = React.useRef(crypto.randomUUID());
   const [rating, setRating] = React.useState(initialRating);
   const [body, setBody] = React.useState('');
-  const receipt = usePhotoUploads(visit.id);
-  const visitPhotos = usePhotoUploads(visit.id);
+  const receipt = usePhotoUploads(visit.id, upload);
+  const visitPhotos = usePhotoUploads(visit.id, upload);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState('');
 
@@ -121,6 +138,10 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
 
   const submit = async () => {
     if (!canSubmit) return;
+    if (onPrepare) {
+      onPrepare({rating,body:body.trim(),receipt_asset_id:receipt.photos[0].assetId!,photo_asset_ids:readyPhotos.map(photo=>photo.assetId!)});
+      return;
+    }
     setSubmitting(true); setError('');
     try {
       const response = await fetch(`/api/customer/me/visits/${encodeURIComponent(visit.id)}/review`, {
@@ -140,7 +161,7 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
     onClose={(_event, reason) => { if (submitting || (reason === 'backdropClick' && dirty)) return; onClose(); }}>
     <DialogTitle id="review-write-title" sx={{ pb: .5 }}>
       <Typography component="span" display="block" fontWeight={800} fontSize={18}>리뷰 작성</Typography>
-      <Typography component="span" display="block" variant="caption" color="text.secondary">{visit.store_name} · {new Date(visit.visited_at).toLocaleDateString('ko-KR')} 방문</Typography>
+      <Typography component="span" display="block" variant="caption" color="text.secondary">{visit.store_name} · {new Date(visit.visited_at).toLocaleString('ko-KR')} 방문</Typography>
     </DialogTitle>
     <DialogContent dividers sx={{ display: 'grid', gap: 3, borderColor: customerColors.border }}>
       <Box>
@@ -163,9 +184,9 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
         {uploading ? '사진을 올리는 중이에요.' : hasFailed ? '올리지 못한 사진을 빼고 다시 골라 주세요.' : `${missing.join(', ')}을(를) 입력해 주세요.`}
       </Typography>}
       <Stack direction="row" gap={1}>
-        <Button fullWidth variant="outlined" onClick={onClose} disabled={submitting} sx={{ minHeight: 46, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border }}>닫기</Button>
+        <Button fullWidth variant="outlined" onClick={onClose} disabled={submitting} sx={{ minHeight: 46, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border }}>{onPrepare ? '취소하기' : '닫기'}</Button>
         <Button fullWidth variant="contained" onClick={() => void submit()} disabled={!canSubmit} sx={{ minHeight: 46, borderRadius: 2, bgcolor: customerColors.navy, '&:hover': { bgcolor: customerColors.navyPressed } }}>
-          {submitting ? <CircularProgress size={20} color="inherit" /> : '리뷰 등록'}
+          {submitting ? <CircularProgress size={20} color="inherit" /> : onPrepare ? '작성 내용 확인' : '리뷰 등록'}
         </Button>
       </Stack>
     </DialogActions>

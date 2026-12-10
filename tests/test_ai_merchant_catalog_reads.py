@@ -75,7 +75,7 @@ class MerchantCatalogReadTests(unittest.TestCase):
         lookup = MagicMock(return_value=menu)
         token = progress.listen(events.append)
         try:
-            with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6.1-terra"}), \
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6-luna"}), \
                  patch.object(agent.httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(provider))), \
                  patch.dict(tools.MERCHANT_SPECS["store_pos_menu"], {"handler": lookup}):
                 answer = agent.respond("우리 매장 Soup 가격 알려줘", [], "merchant", uuid4(), uuid4())

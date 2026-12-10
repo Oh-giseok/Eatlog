@@ -5,6 +5,9 @@ proof. PASS/Toss/certificate callbacks must verify the provider server side befo
 issuing a verification ticket through the same storage path.
 """
 
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+
 import hashlib
 import hmac
 import os
@@ -34,6 +37,24 @@ def connection():
         return psycopg.connect(dsn, row_factory=dict_row)
     except psycopg.OperationalError as exc:
         raise HTTPException(503, detail={"code": "DATABASE_UNAVAILABLE"}) from exc
+
+
+_service_tx = ContextVar("service_transaction", default=None)
+
+
+@contextmanager
+def share_service_transaction(conn):
+    """Let synchronous domain calls join the caller's transaction and savepoints."""
+    token = _service_tx.set(conn)
+    try:
+        yield
+    finally:
+        _service_tx.reset(token)
+
+
+def service_connection():
+    conn = _service_tx.get()
+    return nullcontext(conn) if conn is not None else connection()
 
 
 def digest(value: str) -> str:

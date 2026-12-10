@@ -29,8 +29,7 @@ const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
   return { label, bg: '#F1F3F5', fg: '#6B7684' };
 };
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
-type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean; x: number; y: number; width: number; height: number; rotation: number; shape_code: string };
-type Plan = { canvas_width: number; canvas_height: number; tables: Table[] };
+import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
@@ -378,9 +377,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name} · 예약자는 로그인한 계정으로 기록됩니다.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>매장 테이블 배치{start ? ` · ${new Date(start).toLocaleString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</Typography>
-        {plan && <Box sx={{ position: 'relative', width: '100%', aspectRatio: `${plan.canvas_width} / ${plan.canvas_height}`, bgcolor: customerColors.secondaryBackground, border: `1px solid ${customerColors.border}`, borderRadius: 2, mb: 2, overflow: 'hidden' }}>
-          {tables.map(t => <Button key={t.table_id} aria-label={`${t.label} 테이블, 최대 ${t.max_capacity}명, ${t.is_available ? '예약 가능' : '예약 불가'}`} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ position: 'absolute', left: `${Number(t.x) / plan.canvas_width * 100}%`, top: `${Number(t.y) / plan.canvas_height * 100}%`, width: `${Number(t.width) / plan.canvas_width * 100}%`, height: `${Number(t.height) / plan.canvas_height * 100}%`, minWidth: 0, minHeight: 0, p: 0.25, fontSize: 12, fontWeight: 800, lineHeight: 1, borderRadius: ['circle', 'round'].includes(t.shape_code) ? '50%' : 1.5, transform: `rotate(${Number(t.rotation)}deg)`, bgcolor: tableId === t.table_id ? undefined : '#fff' }}>{t.label}</Button>)}
-        </Box>}
+        {plan && <ReservationFloorPlan plan={plan} tableId={tableId} setTableId={setTableId} />}
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>예약 가능한 좌석</Typography>
         <Stack spacing={1}>{tables.map(t => <Button key={t.table_id} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ minHeight: 48, justifyContent: 'space-between' }}>{t.label}<Typography component="span" variant="caption" sx={{ color: tableId === t.table_id ? 'inherit' : 'text.secondary' }}>최대 {t.max_capacity}인 {t.is_available ? '' : '· 예약 불가'}</Typography></Button>)}</Stack>
         {tables.length === 0 && <Alert severity="info" sx={{ borderRadius: 2 }}>선택할 좌석이 없습니다.</Alert>}

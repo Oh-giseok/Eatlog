@@ -2,11 +2,11 @@ import React from 'react';
 import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, Typography } from '@mui/material';
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
-import { AiApiError, aiSessionKey, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
-import { CustomerReadView, Markdown, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
+import { AiApiError, aiSessionKey, type AiScreenContext, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
+import { Avatar, ChatMessage, ChatProgress, CustomerReadView, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
 import './ai-chat.css';
 
-const avatar = '/images/eatlog-ai-avatar.png';
+
 const suggestions = {
   customer: [
     ['음식점 찾기', '수원에서 파스타를 판매하는 매장을 알려주세요.'],
@@ -24,26 +24,25 @@ const suggestions = {
 } satisfies Record<AiMode, string[][]>;
 
 const merchantModes = {
-  auto: ['자동 모드', '질문에 맞는 답변 방식 자동 선택'],
-  data: ['데이터 모드', '실제 매장 데이터와 수치 중심'],
-  analysis: ['분석 모드', '문제점 및 현실적인 개선 방안'],
-  strategy: ['전략 모드', '매장 성장 및 단계별 실행 계획'],
-  creative: ['창의 모드', '새로운 아이디어 및 홍보 기획'],
+  auto: ['자동 모드', '질문에 맞는 답변'],
+  data: ['데이터 모드', '정확한 수치와 사실'],
+  analysis: ['분석 모드', '비교와 데이터 해석'],
+  strategy: ['전략 모드', '현실적인 운영 개선'],
+  realistic: ['현실 모드', '비용과 실행 가능성'],
+  balanced: ['균형 모드', '현실성과 창의성'],
+  creative: ['창의 모드', '새로운 아이디어와 기획'],
 } as const;
+const modeIcons = { auto: 'sparkle', realistic:'target', balanced:'chart', data: 'database', analysis: 'chart', strategy: 'target', creative: 'bulb' } as const;
 type MerchantMode = keyof typeof merchantModes;
 
 type BookingSelection = { kind: 'reservation' | 'waitlist'; id: string };
-type Attempt = { customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
+type Attempt = { form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
 const changesCustomer = (message: string) => {
   if (/다른\s*고객/.test(message)) return true;
   if (/^[가-힣]{2,5}$/.test(message.trim()) && !/^(언제야|몇번이야|얼마야|다시해줘|그고객)$/.test(message.trim())) return true;
   const match = message.match(/([가-힣]{2,5})\s*고객/);
   return Boolean(match && !['선택한', '해당', '고른', '현재', '저희', '우리'].includes(match[1]));
 };
-
-function Avatar() {
-  return <img className="eatlog-ai-avatar" src={avatar} alt="" width="32" height="32" />;
-}
 
 function RetryIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.5 6" /><path d="M20 4v7h-7" /></svg>;
@@ -74,7 +73,7 @@ const merchantCardPage: Record<string, MerchantPage> = {
 };
 const merchantPageLabels: Record<MerchantPage, string> = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약 관리', crm_waitlist: '웨이팅 관리', crm_visits: '방문 관리', crm_sales: '분석 리포트', crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰' };
 
-export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; externalBusy?: boolean }) {
+export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onTurnComplete, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; onTurnComplete?: () => void; externalBusy?: boolean }) {
   const [session, setSession] = React.useState<AiSession | null>(null);
   const [messages, setMessages] = React.useState<AiMessage[]>([]);
   const [input, setInput] = React.useState('');
@@ -89,7 +88,6 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   const [booking, setBooking] = React.useState<BookingSelection>();
   const [selectedCustomerRef, setSelectedCustomerRef] = React.useState<string | null>(null);
   const [refresh, setRefresh] = React.useState(0);
-  const bottomRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const nearBottom = React.useRef(true);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
@@ -154,13 +152,17 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     return () => { generation.current++; abortRef.current?.abort(); };
   }, [mode, storeId, accountId, newChatRequest, refresh, storageKey, sessionRequest]);
 
-  React.useLayoutEffect(() => { if (nearBottom.current) bottomRef.current?.scrollIntoView({ block: 'end', behavior: busy ? 'instant' : 'smooth' }); }, [messages, attempt, busy, progress, error]);
+  React.useLayoutEffect(() => {
+    const log = scrollRef.current;
+    if (log && nearBottom.current) log.scrollTo({ top: log.scrollHeight, behavior: busy ? 'instant' : 'smooth' });
+  }, [messages, attempt, busy, progress, error]);
   React.useLayoutEffect(() => { if (inputRef.current) { inputRef.current.style.height = '48px'; const height = Math.min(Math.max(inputRef.current.scrollHeight, 48), 120); inputRef.current.style.height = `${height}px`; inputRef.current.style.overflowY = height >= 120 ? 'auto' : 'hidden'; } }, [input]);
 
   const send = async (pending: Attempt) => {
     if (busyRef.current || loading || externalBusy || (error?.status === 401 || error?.status === 403 || error?.status === 404)) return;
     const currentGeneration = generation.current;
-    busyRef.current = true; setBusy(true); setError(null); setAttempt(pending); setPanelOpen(false); setProgress([{ stage: 'started', tool: 'request', message: '답변을 준비하고 있어요...' }]); nearBottom.current = true;
+    const sentAttempt = { ...pending, sentAt: pending.sentAt ?? new Date().toISOString() };
+    busyRef.current = true; setBusy(true); setError(null); setAttempt(sentAttempt); setPanelOpen(false); setProgress([{ stage: 'started', tool: 'request', message: '답변을 준비하고 있어요...' }]); nearBottom.current = true;
     const controller = new AbortController(); abortRef.current = controller;
     let posted = false;
     try {
@@ -177,14 +179,14 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
         });
       }, controller.signal, mode === 'merchant' ? { page: merchantPages.includes(screenPage) && !['crm_settings', 'crm_complaints'].includes(screenPage) ? screenPage : 'dashboard', selected_store_id: storeId ?? undefined,
         selected_customer_ref: pending.customerRef ?? (pending.booking || changesCustomer(pending.message) ? undefined : selectedCustomerRef ?? undefined),
-        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined);
+        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : pending.selection ?? (selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined), pending.form);
       posted = true;
       if (generation.current !== currentGeneration) return;
       const history = await listAiMessages(current.id);
       if (generation.current !== currentGeneration) return;
       if (result.session_id !== current.id || history.session.id !== current.id ||
         history.session.mode !== mode || history.session.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
-      setMessages(history.messages); setAttempt(null); setProgress([]);
+      setMessages(history.messages); setAttempt(null); setProgress([]); onTurnComplete?.();
     } catch (cause) {
       if (generation.current !== currentGeneration) return;
       const issue = cause instanceof AiApiError ? cause : new AiApiError(0, 'NETWORK_ERROR');
@@ -192,10 +194,14 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       if ([401, 403, 404].includes(issue.status)) {
         setMessages([]); setSession(null); setAttempt(null); sessionStorage.removeItem(storageKey);
       }
-      if (!posted && issue.status >= 500) setAttempt({ ...pending, key: crypto.randomUUID() });
+      if (!posted && issue.status >= 500) setAttempt({ ...sentAttempt, key: crypto.randomUUID() });
     } finally { if (generation.current === currentGeneration) { busyRef.current = false; setBusy(false); abortRef.current = null; } }
   };
 
+  const prepareForm = busy || loading || externalBusy ? undefined : (form: import('./ai-chat-client').AiForm) => {
+    void send({form,message:form.action==='create_review'?'리뷰 작성 내용을 확인해 주세요.':'전화 예약 내용을 확인해 주세요.',
+      key:crypto.randomUUID(),answerMode:mode==='customer'?'auto':selectedMode});
+  };
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const message = input.trim();
@@ -211,9 +217,10 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     requestAnimationFrame(() => inputRef.current?.focus());
   };
   const askStore = (card: StoreCard) => {
+    if (busyRef.current || attempt || card.source === 'kakao' || !card.booking_supported) return;
     setSelectedStore(card);
-    setInput(current => current.trim() ? `${current.trimEnd()}\n${card.name} 매장에서 AI와 예약 조건을 확인하고 싶어요.` : `${card.name} 매장에서 예약하고 싶어요. 가능한 시간과 테이블을 확인해 주세요.`);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    void send({ message: `${card.name} 매장에서 예약하고 싶어요.`, key: crypto.randomUUID(),
+      answerMode: 'auto', selection: { page: 'store_detail', selected_store_id: card.id } });
   };
   const blocked = error && [401, 403, 404].includes(error.status);
   const intro = mode === 'customer'
@@ -225,58 +232,72 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       {!loading && !messages.length && !attempt && !blocked && <div className="eatlog-ai-row eatlog-ai-row-assistant">
         <Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble">{intro[0]}<br /><span className="eatlog-ai-subtext">{intro[1]}</span></div></div>
       </div>}
-      {messages.map(item => <div key={item.id} className={`eatlog-ai-row eatlog-ai-row-${item.role}`}>
-        {item.role === 'assistant' && <Avatar />}
-        <div className="eatlog-ai-response">{item.role === 'assistant' && <span className="eatlog-ai-name">EatLog AI</span>}
-          <div className="eatlog-ai-bubble"><Markdown content={item.content} /></div>
-          {item.role === 'assistant' && item.confirmations?.map((preview, i) => <WritePreviewView key={`${preview.action}-${i}`} preview={preview} mode={mode} />)}
+      {messages.map(item => <ChatMessage key={item.id} role={item.role} content={item.content} displayAt={item.display_at}
+        appliedMode={mode==='merchant' ? item.applied_answer_mode : undefined}>
+          {item.role === 'assistant' && item.confirmations?.map((preview, i) => <WritePreviewView key={`${preview.action}-${i}`} preview={preview} mode={mode} storeId={storeId} sessionId={session?.id}
+            onDecision={async card => {
+              const activeGeneration = generation.current;
+              if (mode==='merchant' && card.state!=='pending') {
+                setBooking(undefined); setSelectedCustomerRef(null);
+              }
+              if (session && card.state === 'completed') {
+                const history = await listAiMessages(session.id);
+                if (activeGeneration === generation.current && history.session.id === session.id) {
+                  setMessages(current => current.some(message => message.id === item.id)
+                    ? [...history.messages, ...current.filter(message => message.sequence > (history.messages[history.messages.length - 1]?.sequence ?? 0))]
+                    : current);
+                }
+              } else {
+                setMessages(current => current.map(message => message.id === item.id
+                  ? { ...message, content: card.message ?? message.content,
+                    confirmations: message.confirmations?.map(old => old.confirmation_id === card.confirmation_id ? card : old) }
+                  : message));
+              }
+            }} />)}
           {mode === 'customer' && item.role === 'assistant' && (Boolean(item.store_cards?.length) || item.read_views?.some(v => ['place_search', 'search_external_places'].includes(v.kind))) && <StoreResults
             local={item.store_cards ?? []} limited={item.store_cards?.length === 5}
             query={(item.read_views?.find(v => v.kind === 'place_search') as { query?: string } | undefined)?.query}
             legacy={item.read_views?.flatMap(v => v.kind === 'search_external_places' ? ((v as { places?: StoreCard[] }).places ?? []).map(p => ({ ...p, source: 'kakao' as const, menu: [], image_url: null })) : []) ?? []}
             onNavigate={onStoreNavigate} onAsk={askStore} />}
-          {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView key={`${view.kind}-${i}`} view={view} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
-          {mode === 'merchant' && item.role === 'assistant' && item.read_views?.map((view, i) => <React.Fragment key={`${view.kind}-${i}`}><MerchantReadView view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={ref => {
+          {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
+          {mode === 'merchant' && item.role === 'assistant' && item.read_views?.map((view, i) => <React.Fragment key={`${view.kind}-${i}`}><MerchantReadView sessionId={session?.id} onPrepareForm={prepareForm} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={ref => {
             if (busyRef.current || loading || externalBusy) return;
             setBooking(undefined); setSelectedCustomerRef(ref);
             void send({ message: '선택한 고객 상세 보여줘', key: crypto.randomUUID(), answerMode: selectedMode, customerRef: ref });
           }} onSelectBooking={(kind, id) => {
             if (busyRef.current || loading || externalBusy) return;
             setSelectedCustomerRef(null); setBooking({ kind, id });
-            void send({ message: `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
+            void send({ message: view.kind==='store_recall_candidates' ? '선택한 웨이팅 팀의 재호출을 준비해 주세요.' : `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
           }} />{onMerchantNavigate && merchantCardPage[view.kind] && !item.read_views?.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>)}
           {mode === 'merchant' && item.role === 'assistant' && item.ui_actions?.filter((action, i, actions) =>
             action.action === 'open_page' && !action.store_id && merchantPages.includes(action.page as MerchantPage) &&
             !item.read_views?.some(view => merchantCardPage[view.kind] === action.page) &&
             actions.findIndex(other => other.action === 'open_page' && other.page === action.page) === i
           ).map(action => onMerchantNavigate && <button type="button" className="eatlog-ai-read-link" key={action.page} onClick={() => onMerchantNavigate(action.page as MerchantPage)}>{merchantPageLabels[action.page as MerchantPage]} 화면 열기</button>)}
-        </div>
-      </div>)}
-      {attempt && <div className="eatlog-ai-row eatlog-ai-row-user"><div className="eatlog-ai-response"><div className="eatlog-ai-bubble">{attempt.message}</div></div></div>}
-      {busy && progress.length > 0 && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="status"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-progress">{progress.map((item, i) => <div key={`${item.tool}-${i}`} className={item.stage === 'completed' ? 'eatlog-ai-progress-done' : ''}><span aria-hidden="true">{item.stage === 'completed' ? '✓' : '·'}</span>{item.message}</div>)}</div></div></div>}
+      </ChatMessage>)}
+      {attempt && <ChatMessage role="user" content={attempt.message} displayAt={attempt.sentAt}/>}
+      {busy && progress.length > 0 && <ChatProgress progress={progress}/>}
       {error && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="alert"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-error">
         <span>{error.status === 401 ? '다시 로그인이 필요해요.' : error.status === 404 ? '대화를 찾지 못했어요. 새 대화를 시작해 주세요.' : error.status === 403 ? (mode === 'customer' ? '해당 정보를 조회할 수 없어요.' : '해당 정보를 조회하거나 처리할 권한이 없어요.') : error.status === 0 ? '네트워크 연결을 확인해 주세요.' : error.status === 409 ? '이전 요청의 상태를 확인 중입니다. 잠시 후 다시 확인해 주세요.' : '요청을 처리하는 중 문제가 발생했어요.'}</span>
         {error.status === 401 && onLogin && <button type="button" className="eatlog-ai-error-action" onClick={onLogin}>로그인하기</button>}
         {error.status === 404 && <button type="button" className="eatlog-ai-error-action" onClick={() => setRefresh(n => n + 1)}>새 대화 시작</button>}
         {!blocked && <button type="button" className="eatlog-ai-error-action" disabled={busy} onClick={() => attempt ? void send(attempt) : setRefresh(n => n + 1)}><RetryIcon />다시 시도</button>}
       </div></div></div>}
-      <div ref={bottomRef} />
     </div>
 
     <div className="eatlog-ai-composer-area">
-      {selectedStore && <div className="eatlog-ai-reservation-note">{selectedStore.name}의 예약 조건을 물어볼 수 있어요. AI의 최종 예약 실행은 아직 지원되지 않습니다. <button type="button" onClick={() => onStoreNavigate?.(selectedStore.id, 'reservation')}>직접 예약하기</button><button type="button" aria-label="예약 안내 닫기" onClick={() => setSelectedStore(null)}>×</button></div>}
       {mode === 'merchant' && selectedCustomerRef && <div className="eatlog-ai-reservation-note">선택한 고객 참조로 후속 질문을 이어갑니다. <button type="button" onClick={() => setSelectedCustomerRef(null)}>고객 선택 해제</button></div>}
       {!workspace && !panelOpen && <div className={mode === 'merchant' ? 'eatlog-ai-mode-row' : undefined}><button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
         {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <span aria-hidden="true">›</span>
       </button>
         {mode === 'merchant' && <>
           <button type="button" className="eatlog-ai-mode-button" aria-haspopup="menu" aria-expanded={Boolean(modeAnchor)} disabled={busy || loading || externalBusy} onClick={event => setModeAnchor(event.currentTarget)}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 7h9m4 0h5M3 17h3m4 0h11"/><circle cx="14" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+            <CrmGlyph name={modeIcons[selectedMode]} size={14} />
             {merchantModes[selectedMode][0]} <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
           </button>
-          <Menu anchorEl={modeAnchor} open={Boolean(modeAnchor) && !busy} onClose={() => setModeAnchor(null)} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'bottom', horizontal: 'right' }} slotProps={{ paper: { sx: { maxWidth: 'calc(100vw - 32px)', color: '#102841' } } }}>
-            {(Object.keys(merchantModes) as MerchantMode[]).map(key => <MenuItem key={key} role="menuitemradio" aria-checked={key === selectedMode} selected={key === selectedMode} onClick={() => { if (!busyRef.current) setSelection({ scope: storageKey, mode: key }); setModeAnchor(null); }}>
-              <span><strong>{merchantModes[key][0]}</strong><br/><small>{merchantModes[key][1]}</small></span><span aria-hidden="true" style={{ marginLeft: 'auto', paddingLeft: 12 }}>{key === selectedMode ? '✓' : ''}</span>
+          <Menu anchorEl={modeAnchor} open={Boolean(modeAnchor) && !busy} onClose={() => setModeAnchor(null)} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'bottom', horizontal: 'right' }} slotProps={{ paper: { sx: { maxWidth: 'calc(100vw - 32px)', color: '#102841', border: '1px solid #dce4eb', borderRadius: 2, boxShadow: '0 4px 14px #10284118' } } }}>
+            {(Object.keys(merchantModes) as MerchantMode[]).map(key => <MenuItem key={key} sx={{ gap: 1.25, py: .8, fontSize: 13 }} role="menuitemradio" aria-checked={key === selectedMode} selected={key === selectedMode} onClick={() => { if (!busyRef.current) setSelection({ scope: storageKey, mode: key }); setModeAnchor(null); }}>
+              <CrmGlyph name={modeIcons[key]} size={17} /><span><strong>{merchantModes[key][0]}</strong><br/><small>{merchantModes[key][1]}</small></span><span aria-hidden="true" style={{ marginLeft: 'auto', paddingLeft: 12 }}>{key === selectedMode ? '✓' : ''}</span>
             </MenuItem>)}
           </Menu>
         </>}

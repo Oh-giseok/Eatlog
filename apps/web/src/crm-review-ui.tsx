@@ -4,6 +4,10 @@ import { CrmEmptyState } from './crm-page-ui';
 import { settingsColors } from './crm-settings-theme';
 
 const paths = {
+  sparkle: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z',
+  database: 'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0Zm0 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0',
+  target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z',
+  bulb: 'M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9Zm0 3h6m-5 2h4',
   people: 'M16 8a4 4 0 1 0-8 0 4 4 0 0 0 8 0ZM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M4 7a3 3 0 0 0 0 6m16-6a3 3 0 0 1 0 6M1 20v-2a4 4 0 0 1 3-4m19 6v-2a4 4 0 0 0-3-4',
   refresh: 'M20 4v5h-5M4 20v-5h5M4 9a8 8 0 0 1 14-3l2 3M20 15a8 8 0 0 1-14 3l-2-3',
   calendar: 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',

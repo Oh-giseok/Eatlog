@@ -17,9 +17,20 @@ EXCEPTION_DAYS = 30
 
 
 def search_public_stores(query: str) -> dict:
-    terms = [part for part in re.split(r"\s+", query.strip())
-             if part not in {"맛집", "음식점", "식당", "추천", "찾아줘", "찾아주세요", "알려줘", "알려주세요"}]
-    rows = discovery.search_stores_terms(terms) if len(terms) > 1 or (terms and terms[0] != query.strip()) else discovery.search_stores(query)
+    # Keep the literal name first (including registered names ending in 집).
+    rows = discovery.search_stores(query)
+    if not rows:
+        phrase = re.sub(r"(?:에|에서)?\s*예약(?:하고\s*싶(?:어|어요)|해\s*(?:줘|주세요))?[.!?]*$", "", query.strip())
+        terms = []
+        for token in phrase.split():
+            token = re.sub(r"(?:에서|에)$", "", token)
+            if token in {"있는", "근처", "맛집", "음식점", "식당", "추천", "찾아줘", "찾아주세요", "알려줘", "알려주세요"}:
+                continue
+            token = re.sub(r"(?<=.)집$", "", token)
+            if token:
+                terms.append(token)
+        if terms:
+            rows = discovery.search_stores_terms(terms)
     return {
         "status": "ok" if rows else "no_results",
         "source": "public_store_catalog",

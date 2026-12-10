@@ -93,3 +93,9 @@ def store_customer_attributed_payments(account_id: UUID, store_id: UUID, record_
                     {"currency": row["currency"], "amount": str(row["amount"])}
                     for row in amounts],
                 "note": "Only explicitly attributed paid virtual POS payments; no attribution does not prove zero spend."}
+
+def note_candidates(account_id: UUID, store_id: UUID, record_id: UUID):
+    rows = shared.list_notes(store_id, record_id, {"id":account_id})
+    return {"status":"ok","notes":[{"note_id":str(row["id"]), "created_at":row["created_at"].isoformat(),
+                                    "updated_at":row["updated_at"].isoformat() if row["updated_at"] else None}
+                                   for row in rows[:MAX_RESULTS]], "more_results":len(rows)>MAX_RESULTS}

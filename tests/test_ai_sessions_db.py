@@ -49,6 +49,39 @@ class AISessionDBTests(unittest.TestCase):
         client.cookies.set(auth.COOKIE, self.tokens[account_id])
         return client
 
+    def test_report_full_history_scope_cache_and_revocation(self):
+        from eatlog_api.domains.ai import conversation_reports as reports
+        from test_ai_conversation_reports import sample
+        owner, other = self.client(self.owner), self.client(self.other)
+        session = owner.post("/ai/sessions", json={"mode":"merchant", "store_id":str(self.store),
+                                                  "request_key":str(uuid4())}).json()["id"]
+        result = {"answer":"방문 분석", "tools_used":["store_today_operations"], "ui_actions":[],
+                  "confirmations":[], "read_views":[], "reservation_execution_available":False}
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value=result):
+            for i in range(6):
+                response = owner.post(f"/ai/sessions/{session}/messages",
+                                      json={"message":f"방문 분석 {i}", "request_key":str(uuid4())})
+                self.assertEqual(response.status_code,201,response.text)
+        url = f"/ai/sessions/{session}/report/"
+        def export(client,fmt="json",store=None):
+            return client.post(url+fmt,params={"store_id":str(store or self.store)})
+        with patch.object(reports,"compose",return_value=sample()[1]) as model:
+            self.assertEqual(export(other).status_code,404)
+            self.assertEqual(export(owner,store=uuid4()).status_code,404)
+            self.assertFalse(model.called)
+            for fmt in ("json","pdf","docx"):
+                res = export(owner,fmt)
+                self.assertEqual(res.status_code,200,res.text[:120] if res.status_code!=200 else "")
+                self.assertIn("attachment",res.headers["Content-Disposition"])
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(len(model.call_args.args[0]["conversation"]),12)
+            self.assertEqual(len(owner.get(f"/ai/sessions/{session}/messages").json()["messages"]),12)
+            with psycopg.connect(self.dsn) as conn:
+                conn.execute("UPDATE store_staff SET ended_at=now() WHERE account_id=%s AND store_id=%s",
+                             (self.owner,self.store))
+            self.assertEqual(export(owner).status_code,403)
+            self.assertEqual(model.call_count,1)
+
     def test_customer_history_is_server_owned_and_retry_is_idempotent(self):
         owner, other = self.client(self.owner), self.client(self.other)
         creation = {"request_key": str(uuid4()), "mode": "customer"}
@@ -182,6 +215,37 @@ class AISessionDBTests(unittest.TestCase):
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM ai_sessions WHERE id=%s",
                                           (session_id,)).fetchone()[0], 0)
+
+    def test_external_references_survive_history_and_replay(self):
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"request_key":str(uuid4()), "mode":"merchant", "store_id":str(self.store)}).json()["id"]
+        path = f"/ai/sessions/{sid}/messages"
+        views = [{"kind":"store_menu_settings"}, {"kind":"external_references","data":[
+            {"url":"https://example.org/article","title":"공개 사례","excerpt":"행사 내용"}]}]
+        answer = {"answer":"사례입니다.", "tools_used":["external_public_search"], "read_views":views,
+                  "_display_tools":["store_menu_settings"], "reservation_execution_available":False}
+        payload = {"request_key":str(uuid4()), "message":"최근 행사 사례"}
+        with patch("eatlog_api.domains.ai.sessions.respond", return_value=answer) as model:
+            for _ in range(2):
+                result = owner.post(path,json=payload)
+                self.assertEqual(result.json()["read_views"], views)
+            rows = self.client(self.owner).get(path).json()["messages"]
+            self.assertEqual(rows[-1]["read_views"], views)
+            model.assert_called_once()
+
+    def test_applied_mode_belongs_to_individual_assistant_messages(self):
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"request_key":str(uuid4()), "mode":"merchant", "store_id":str(self.store)}).json()["id"]
+        path = f"/ai/sessions/{sid}/messages"
+        for mode in ("data", "creative", "auto"):
+            result = {"answer":"답변", "tools_used":[], "reservation_execution_available":False}
+            if mode != "auto":
+                result["applied_answer_mode"] = mode
+            with patch("eatlog_api.domains.ai.sessions.respond", return_value=result):
+                reply = owner.post(path, json={"request_key":str(uuid4()), "message":"질문", "answer_mode":mode})
+                self.assertEqual(reply.status_code, 201, reply.text)
+        rows = self.client(self.owner).get(path).json()["messages"]
+        self.assertEqual([r.get("applied_answer_mode") for r in rows], [None,"data",None,"creative",None,None])
 
     def test_merchant_history_rechecks_read_permission_after_role_change(self):
         owner = self.client(self.owner)

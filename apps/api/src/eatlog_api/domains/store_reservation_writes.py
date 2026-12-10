@@ -320,7 +320,7 @@ def transaction(store_id: UUID, account_id: UUID):
     @contextmanager
     def managed():
         try:
-            with auth.connection() as conn, conn.transaction():
+            with auth.service_connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))", (store_id,))
                 authorize_manager(conn, account_id, store_id)
                 now = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]

@@ -146,7 +146,7 @@ def replace_weekly_hours(
     store_id: UUID, request: WeeklySchedule,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         previous_missing = publication_guard_snapshot(conn, store_id)
@@ -168,7 +168,7 @@ def put_exception(
     store_id: UUID, service_date: date, request: DateException,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         conn.execute("DELETE FROM operating_exceptions WHERE store_id=%s AND service_date=%s",
@@ -188,7 +188,7 @@ def delete_exception(
     store_id: UUID, service_date: date,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> None:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         result = conn.execute(

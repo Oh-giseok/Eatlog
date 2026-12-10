@@ -32,7 +32,7 @@ def list_notifications(account: Annotated[dict, Depends(auth.current_account)],
 @router.patch("/{notification_id}/read")
 def mark_notification_read(notification_id: UUID,
                            account: Annotated[dict, Depends(auth.current_account)]) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         row = conn.execute(
             """UPDATE notifications SET read_at=coalesce(read_at,now())
                WHERE id=%s AND account_id=%s RETURNING id,read_at""",

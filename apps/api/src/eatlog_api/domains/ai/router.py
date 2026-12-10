@@ -49,6 +49,7 @@ class ChatResponse(BaseModel):
     history_used: Literal[False] = False
     ui_actions: list[dict] = Field(default_factory=list)
     confirmations: list[dict] = Field(default_factory=list)
+    applied_answer_mode: Literal["data", "analysis", "strategy", "creative"] | None = None
     mode_settings: dict | None = None
 
 

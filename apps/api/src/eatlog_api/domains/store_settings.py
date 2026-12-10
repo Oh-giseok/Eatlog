@@ -107,7 +107,7 @@ def update_settings(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     changes = request.model_dump(exclude_unset=True)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         staff = authorize(conn, account["id"], store_id, "stores.settings.manage")
         if "timezone" in changes:

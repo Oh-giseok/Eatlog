@@ -88,3 +88,64 @@ def store_layout_overview(account_id, store_id, offset=0):
                        for row in placements[offset:offset + 50] if row["table_id"] in by_id],
         "placements_more_results": len(placements) > offset + 50,
     }
+
+
+def publication_readiness(account_id, store_id):
+    from ...store_publication_readiness import get_publication_readiness
+    state = get_publication_readiness(store_id, {"id":account_id})
+    return {"status":"ok", "ready":state["ready"], "published":state["is_published"],
+            "checks":state["checks"], "missing":state["missing"]}
+
+
+def pos_operating_hours(account_id, store_id):
+    from ...store_hours import get_pos_hours
+    state = get_pos_hours(store_id, {"id":account_id})
+    return {"status":"ok", "current_status":state["current_status"], "local_date":str(state["local_date"]),
+            "periods":[{k:str(r[k]) for k in ("weekday","period_kind","starts_at","ends_at")} for r in state["periods"]],
+            "exceptions":[{k:str(r[k]) if r[k] is not None else None for k in ("service_date","is_closed","starts_at","ends_at")}
+                          for r in state["exceptions"] if r["service_date"]==state["local_date"]]}
+
+
+def reservation_journey(account_id, store_id, reservation_id):
+    from ...store_reservation_writes import reservation_journey as journey
+    result = journey(store_id,reservation_id,{"id":account_id})
+    def events(rows):
+        return [{"event":r["event_type"], "status":r["to_status"], "at":r["occurred_at"].isoformat()} for r in rows]
+    return {"status":"ok", "reservation_status":result["reservation_status"],
+            "events":events(result["reservation_events"]), "linked_waitlist":[
+                {"number":r["queue_number"], "status":r["status"], "events":events(r["events"])}
+                for r in result["linked_waitlist_entries"]]}
+
+
+def reservation_tables(account_id, store_id):
+    from ...store_reservation_writes import list_store_booking_tables
+    tables = list_store_booking_tables(store_id, {"id":account_id})
+    return {"status":"ok" if tables else "no_results", "tables":[
+        {k:r[k] for k in ("label","min_capacity","max_capacity")} for r in tables]}
+
+
+def visit_orders(account_id, store_id, visit_id):
+    from ...store_visit_writes import get_visit_detail
+    result = get_visit_detail(store_id,visit_id,{"id":account_id})
+    return {"status":"ok", "visit_status":result["visit"].status,
+            "orders":[{"status":o["status"], "currency":o["currency"], "amount":str(o["net_amount"]),
+                       "ordered_at":o["ordered_at"].isoformat(),"payments":[
+                           {k:str(p[k]) for k in ("amount","currency","status","paid_at","refunded_amount")}
+                           for p in o["payments"]]} for o in result["orders"]]}
+
+
+def policy_versions(account_id, store_id):
+    result = store_policies.get_policies(store_id,{"id":account_id})
+    fields = ("version","effective_from","effective_to","reservation_enabled","waitlist_enabled","slot_minutes",
+              "occupancy_minutes","no_show_grace_minutes","waitlist_call_grace_minutes")
+    pending = result["pending_policy"]
+    return {"status":"ok","pending_version":pending["version"] if pending else None,
+            "versions":[{k:r[k] for k in fields} for r in result["versions"][:20]],
+            "more_results":len(result["versions"])>20}
+
+
+def floor_plan_versions(account_id, store_id):
+    plans = store_layout.list_plans(store_id,{"id":account_id})
+    return {"status":"ok" if plans else "no_results","plans":[
+        {"version":p["version"],"status":p["status"],"canvas_width":p["canvas_width"],"canvas_height":p["canvas_height"],
+         "table_count":len(p["placements"])} for p in plans[:20]],"more_results":len(plans)>20}

@@ -32,7 +32,7 @@ class WriteIntegrationTests(unittest.TestCase):
             self.assertIsNone(write_preview.current_scope(self.account, 'merchant', None))
 
     def test_definition_roles(self):
-        for mode, actions in [('customer', {'create_reservation', 'change_reservation', 'cancel_reservation', 'submit_waitlist', 'cancel_waitlist'}), ('merchant', {'call_waitlist', 'recall_waitlist', 'admit_waitlist', 'admit_reservation'})]:
+        for mode, actions in [('customer', {'create_reservation', 'change_reservation', 'cancel_reservation', 'submit_waitlist', 'cancel_waitlist'}), ('merchant', {'call_waitlist', 'admit_waitlist', 'admit_reservation', 'staff_cancel_waitlist', 'staff_cancel_reservation'})]:
             schema = write_preview.definition(mode)['parameters']
             self.assertEqual(set(schema['properties']['request']['discriminator']['mapping']), actions)
 
@@ -92,6 +92,13 @@ class WriteIntegrationTests(unittest.TestCase):
     def test_merchant_call_mapping(self):
         for action in ('call_waitlist', 'recall_waitlist'):
             with self.subTest(action=action), patch('eatlog_api.domains.store_waitlist_calls.call_waitlist_entry', return_value='result') as service:
+                if action == 'recall_waitlist':
+                    with self.assertRaises(HTTPException) as denied:
+                        write_executor._invoke_shared_service(self.account, 'merchant', self.store,
+                            {'action': action, 'entry_id': str(self.target), 'table_id': str(self.table)}, {'action': action})
+                    self.assertEqual(denied.exception.status_code, 409)
+                    service.assert_not_called()
+                    continue
                 result = write_executor._invoke_shared_service(self.account, 'merchant', self.store, {'action': action, 'entry_id': str(self.target), 'table_id': str(self.table)}, {'action': action})
                 self.assertEqual(result, 'result')
                 args = service.call_args.args

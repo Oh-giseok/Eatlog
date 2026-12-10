@@ -1,3 +1,4 @@
+import { ReportFileMenu } from './ai-report-menu';
 import React from 'react';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, Menu, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { AiApiError, deleteAiSession, listAiMessages, type AiSession } from './ai-chat-client';
@@ -110,6 +111,12 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
     for (let worker = 0; worker < Math.min(4, sessions.length); worker++) void fetchPreviews();
     return () => controller.abort();
   }, [sessions, storeId]);
+
+  React.useEffect(() => {
+    const refreshHistory = () => setRefresh(value => value + 1);
+    window.addEventListener('eatlog:ai-history-updated', refreshHistory);
+    return () => window.removeEventListener('eatlog:ai-history-updated', refreshHistory);
+  }, []);
 
   const openDialog = (id: string, kind: 'rename' | 'delete') => {
     const session = sessions.find(row => row.id === id);
@@ -317,7 +324,8 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
     </Dialog>
     <Menu id="history-actions-menu" anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(undefined)}
       MenuListProps={{ 'aria-labelledby': menu && `history-actions-${menu.id}` }}>
-      <MenuItem onClick={() => menu && openDialog(menu.id, 'rename')}>제목 변경</MenuItem>
+      <MenuItem onClick={() => menu && openDialog(menu.id, 'rename')}>대화 제목 변경</MenuItem>
+      {menu && sessions.find(item => item.id === menu.id)?.conversation_available && <ReportFileMenu key={menu.id} sessionId={menu.id} storeId={storeId} />}
       {menu && sessions.find(item => item.id === menu.id)?.conversation_available && <MenuItem onClick={() => { onLoad(menu.id); setMenu(undefined); }}>불러오기</MenuItem>}
       {menu && sessions.find(item => item.id === menu.id)?.conversation_available && <MenuItem onClick={() => openDialog(menu.id, 'delete')} sx={{ color: 'error.main' }}>삭제</MenuItem>}
     </Menu>

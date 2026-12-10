@@ -16,7 +16,7 @@ def reject(code: str, status: int = 409):
 
 
 def prepare_customer_write(account_id: UUID, session_id: UUID, arguments: dict) -> dict:
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         session = load_session(conn, session_id, account_id)
         if session["mode"] != "customer" or session["store_id"] is not None:
             reject("AI_WRITE_MODE_DENIED", 403)
@@ -219,10 +219,15 @@ def prepare_waitlist_cancellation(conn, account_id, customer_name, proposal):
 def prepare_merchant_write(account_id: UUID, session_id: UUID, arguments: dict) -> dict:
     from ..store_reservation_writes import authorize_manager
 
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         session = load_session(conn, session_id, account_id)
         if session['mode'] != 'merchant' or session['store_id'] is None:
             reject('AI_WRITE_MODE_DENIED', 403)
+        from . import merchant_settings, merchant_records
+        if arguments.get("action") in merchant_records.ACTIONS:
+            return merchant_records.prepare(conn,session["store_id"],account_id,arguments)
+        if arguments.get("action") in merchant_settings.MESSAGES:
+            return merchant_settings.prepare(conn, session["store_id"], account_id, arguments, session_id)[0]
         proposal = validate_write_request('merchant', arguments)
         store_id = session['store_id']
         authorize_manager(conn, account_id, store_id)
@@ -232,7 +237,7 @@ def prepare_merchant_write(account_id: UUID, session_id: UUID, arguments: dict) 
         ).fetchone()
         if not context:
             reject('AI_STORE_NOT_FOUND', 404)
-        if proposal.action == 'admit_reservation':
+        if proposal.action in ('admit_reservation', 'staff_cancel_reservation'):
             return prepare_merchant_reservation(conn, store_id, context, proposal)
         return prepare_merchant_waitlist(conn, store_id, context, proposal)
 
@@ -285,6 +290,14 @@ def prepare_merchant_waitlist(conn, store_id, context, proposal):
     before = {'entry_id': row['id'], 'store_name': context['name'], 'customer_name': row['display_name'],
               'queue_number': row['queue_number'], 'party_size': row['party_size'],
               'status': row['status'], 'called_at': row['called_at']}
+    if proposal.action == 'staff_cancel_waitlist':
+        if row['status'] not in ('waiting', 'called', 'call_expired') or row['admitted_at'] is not None:
+            reject('WAITLIST_CANCEL_NOT_ALLOWED')
+        if row['status'] == 'called':
+            held = merchant_held_table(conn, store_id, row['id'], reservation=False, now=now)
+            before.update(table_label=held['label'], table_id=held['resource_id'])
+        return existing_preview(proposal.action, '웨이팅 취소 확인', before,
+                                {**before, 'status': 'cancelled', 'reason': proposal.reason.strip()})
     if proposal.action == 'admit_waitlist':
         if row['status'] != 'called' or not row['is_active'] or row['called_at'] is None:
             reject('WAITLIST_NOT_CALLED')
@@ -329,6 +342,18 @@ def prepare_merchant_reservation(conn, store_id, context, proposal):
     if not row:
         reject('RESERVATION_NOT_FOUND', 404)
     now = context['now']
+    if proposal.action == 'staff_cancel_reservation':
+        from ..store_reservation_writes import existing_visit
+        if row['status'] not in ('confirmed', 'grace_expired') or existing_visit(conn, store_id, row['id']):
+            reject('RESERVATION_STATE_CONFLICT')
+        before = {'reservation_id': row['id'], 'store_name': context['name'], 'status': row['status'],
+                  'scheduled_start': row['scheduled_start'], 'party_size': row['party_size']}
+        if row['status'] == 'confirmed':
+            seat = conn.execute("SELECT r.label,a.resource_id FROM seat_allocations a JOIN seating_resources r ON r.id=a.resource_id AND r.store_id=a.store_id WHERE a.store_id=%s AND a.reservation_id=%s AND a.is_blocking", (store_id,row['id'])).fetchone()
+            if seat:
+                before.update(table_label=seat['label'],table_id=seat['resource_id'])
+        return existing_preview(proposal.action, '예약 취소 확인', before,
+                                {**before, 'status': 'cancelled', 'reason': proposal.reason.strip()})
     if row['status'] == 'grace_expired':
         reject('LATE_ADMISSION_TABLE_REQUIRED')
     if row['status'] != 'confirmed':

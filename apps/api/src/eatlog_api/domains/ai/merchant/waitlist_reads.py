@@ -11,6 +11,12 @@ from ...store_reservation_writes import transaction
 MAX_RESULTS = 20
 
 
+def recall_candidates(account_id: UUID, store_id: UUID):
+    # A historical recovery record is not an eligible call target.
+    with transaction(store_id, account_id):
+        return {"status": "no_results", "entries": []}
+
+
 def store_waitlist(account_id: UUID, store_id: UUID):
     rows = shared.list_store_waitlist(store_id, {"id": account_id})
     as_of = datetime.now(timezone.utc)

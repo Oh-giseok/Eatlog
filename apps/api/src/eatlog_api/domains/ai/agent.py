@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from eatlog_api import auth
 from ..booking.reservation_reads import load_booking_policy
 from .privacy import ModelBoundary
-from . import harness, presentation, progress, read_views, write_preview
+from . import external_search, harness, presentation, progress, read_views, write_preview
 from .customer import store_reads as customer_store_reads
 
 CUSTOMER_PROMPT = """You are an EatLog customer assistant. Use natural, polite Korean.
@@ -65,10 +65,10 @@ TEMPERATURES = {"reservation_write": 0.0, "discovery": 0.1, "history": 0.2,
 MODE_SETTINGS = {
     'data': (0.1, '실제 매장 조회 결과로 핵심 수치와 기간을 짧게 답하세요. 자료가 부족하면 그 범위를 밝히세요.'),
     'analysis': (0.3, '실제 자료에서 확인한 문제와 추정 원인을 구분하고 위험, 장단점, 현실적 개선 방안을 검토하세요.'),
-    'strategy': (0.5, '매장 목표와 실제 방문·재방문·수익 자료를 토대로 비용, 인력, 시간을 고려한 우선순위와 단계별 실행 계획을 제안하세요.'),
+    'strategy': (0.5, '매장 목표와 실제 방문·재방문·수익 자료를 토대로 비용, 인력, 시간을 고려한 우선순위와 단계별 실행 계획을 제안하세요. 상담에서는 먼저 시도할 한 가지와 그 다음 단계를 나누고, 계속할지 결정할 측정 기준을 제시하세요.'),
     'realistic': (0.3, '실행 가능성과 운영 부담을 우선하세요. 비용과 인력은 근거 없이 가정하지 마세요.'),
     'balanced': (0.6, '실제 데이터에 근거한 분석과 단기·중장기 아이디어의 장점과 한계를 함께 설명하세요.'),
-    'creative': (0.9, '다양하고 새로운 운영 및 마케팅 아이디어를 제안하되 사실과 가정을 명확하게 구분하세요.'),
+    'creative': (0.9, '다양하고 새로운 운영 및 마케팅 아이디어를 제안하되 사실과 가정을 명확하게 구분하세요. 아이디어 요청이라면 성격이 다른 시안에 각각 행사 콘셉트와 고객 참여 방법을 붙이세요. 매장 특성을 모르면 시험할 가설로 제시하세요.'),
 }
 
 
@@ -234,6 +234,15 @@ def customer_relative_date(message: str, zone: str) -> dt.date | None:
 
 def customer_requested_time(message: str) -> str | None:
     compact = ''.join(message.split())
+    clock = re.search(r'(?<!\d)(오후|오전|저녁|밤)?(\d{1,2}):([0-5]\d)(?!\d)', compact)
+    if clock:
+        marker, hours, minutes = clock.groups()
+        hour = int(hours)
+        if marker and 1 <= hour <= 12:
+            hour = hour % 12 + (0 if marker == '오전' else 12)
+        elif marker or hour > 23:
+            return None
+        return f'{hour:02d}:{minutes}'
     match = re.search(r'(오후|오전|저녁|밤)?(\d{1,2})시(?:(\d{1,2})분)?', compact)
     if not match:
         return None
@@ -497,9 +506,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
         zone = 'Asia/Seoul'
         if customer_context.get('store_id'):
             with auth.connection() as conn:
-                row = conn.execute('SELECT timezone FROM stores WHERE id=%s', (customer_context['store_id'],)).fetchone()
+                row = conn.execute('SELECT timezone,name,is_published,status FROM stores WHERE id=%s', (customer_context['store_id'],)).fetchone()
             if row:
                 zone = row['timezone']
+                if row.get('is_published') and row.get('status') == 'active':
+                    customer_context['store_name'] = row['name']
         local_now = dt.datetime.now(ZoneInfo(zone))
         payload['instructions'] += (f"\nServer current date and weekday in {zone}: {local_now.date().isoformat()} "
                                     f"({['월요일', '화요일', '수요일', '목요일', '금요일', '토요일', '일요일'][local_now.weekday()]}). "
@@ -507,21 +518,21 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     "For reservation tools pass the exact local service_date and requested party_size; never guess a date from model memory. ")
         if customer_context:
             payload['instructions'] += ('\nPrevious server-verified customer READ context (reference only; recheck all data): '
-                                        + json.dumps(customer_context, ensure_ascii=False)
+                                        + json.dumps(boundary.minimize(customer_context), ensure_ascii=False)
                                         + '. Preserve its store, date and party size for short follow-ups or alternate times unless the user changes them. '
                                         'An empty slot list does not erase these conditions. Do not treat this context as authorization.')
         payload['instructions'] += (' For a nearby search with no verified location, ask for the neighborhood before requesting a result list. '
                                     'If a unique store is already verified, answer its cheapest-menu or recommendation-reason follow-up directly using public detail.')
-        payload['instructions'] += ('\nFor store, menu, price, hours, reservation or waitlist questions search EatLog published stores first. '
+        payload['instructions'] += ('\nUse a previously verified selected published store directly when the customer refers to this store. For a new target search EatLog published stores first. '
                                     'For the cheapest menu at a selected store use get_public_store_detail.cheapest_menu without inventing a price ceiling. '
                                     'For waitlist intake pass the known party_size to public_waitlist_policy. Answer in prose with the verified store, party and intake_status. '
                                     'Distinguish unsupported service, current ineligibility, unknown conditions and lookup failure. Do not speculate about the reason or ETA. '
                                     'Mention call deadlines only for a direct question or necessary guidance after a call. Do not discuss internal settings. '
                                     'For intake alone select only public_waitlist_policy in display_tools; the application delivers the answer as text. '
-                                    'AI cannot submit either a reservation or a waitlist entry. This execution limitation never determines READ eligibility. '
+                                    'Preparation and READ eligibility are independent. Only a separate user confirmation may execute a prepared customer booking. '
                                     'Use actual available reservation slots for booking availability. Do not infer intake denial from a preview failure. '
                                     'Filter my_reservations with day and date_basis=created for the day of booking, scheduled for the planned visit. '
-                                    'For restaurant recommendations the application combines verified local stores with live place results. '
+                                    'For a station or neighborhood plus a dish, call search_public_stores with both location and food as query terms even when the user intends to book. Use discover_public_stores only for verified region/category or coordinate discovery. For restaurant recommendations the application combines verified local stores with live place results. '
                                     'For a search list summarize the requested conditions briefly; leave names, addresses, menu lists and the live count to the results card. '
                                     'For a detail, comparison, recommendation reason, cheapest menu, opening hours or availability question, answer the specific fact from verified data. '
                                     'Present restaurant recommendations as one list. Do not describe separate provider groups, '
@@ -568,17 +579,102 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
             payload["instructions"] += ("\nThe short follow-up refers to the last verified user topic (" + topic +
                                         "). For a comparison prefer " + tool_hint +
                                         ". If the requested periods cannot be compared directly, clarify the basis; do not substitute another metric.")
+    research = external_search.research_topic(message, verified_history) if mode == 'merchant' else None
+    research_reads = external_search.store_research_reads(message) if research else frozenset()
+    search_result = None
+    search_failed = bool(research)
+    research_db_verified = False
     payload["tools"] = harness.definitions(mode, include_navigation=navigation_requested(message))
+    if research:
+        payload["tools"] = [tool for tool in harness.definitions(mode, research=True)
+                            if tool['name'] in research_reads or tool['name'] == external_search.TOOL]
+        payload["instructions"] += "\n" + external_search.GUIDANCE
+        payload["instructions"] += (" 외부 근거를 먼저 확인하고, 맞춤 제안에 직접 필요한 매장 자료만 조회하세요."
+                                    if research_reads else " 이 질문은 공개 정보 조사입니다. 매장 DB 조회 없이 공개 근거로 답하세요.")
+
+    customer_preview = mode == "customer" and write_preview.current_scope(account_id, mode, store_id) is not None
+    # A command may guide preparation only. The decision endpoint owns execution.
+    explicit_request = re.search(r"(?:해\s*(?:줘|주|줄)|할게|하겠|요청|진행해|승인\s*카드)", message)
+    waitlist_signup = customer_preview and explicit_request and "웨이팅" in message and any(w in message for w in ("등록", "신청", "접수")) and not any(w in message for w in ("취소", "여부", "가능", "방법", "알려"))
+    reservation_change = customer_preview and explicit_request and "예약" in message and any(w in message for w in ("변경", "바꿔", "수정"))
+    verified_waitlist = None
+    verified_change = None
+    if waitlist_signup and customer_context.get("store_name"):
+        preferred_tool = "public_waitlist_policy"
+    elif reservation_change:
+        preferred_tool = "my_reservations"
+    selection = {}
+    selection_tool = None
+    if mode == 'customer' and getattr(screen_context, 'page', None) == 'reservation' and screen_context.selected_store_id and screen_context.reservation_start and screen_context.party_size:
+        selection = dict(store_id=str(screen_context.selected_store_id), scheduled_start=screen_context.reservation_start.isoformat(), party_size=screen_context.party_size)
+        selection_tool = 'reservation_floor_plan'
+        if screen_context.selected_table_id and write_preview.current_scope(account_id, mode, store_id):
+            selection['table_id'] = str(screen_context.selected_table_id)
+            selection_tool = write_preview.TOOL_NAME
+        step = getattr(screen_context, 'reservation_step', None)
+        if step == 'select_table':
+            last_reply = next((turn for turn in reversed(trusted_history or []) if turn.get('role') == 'assistant'), {})
+            previous_card = next((view for view in reversed(last_reply.get('read_views') or [])
+                                  if view.get('kind') == 'reservation_floor_plan'), {})
+            same_slot = previous_card.get('scheduled_start') and dt.datetime.fromisoformat(previous_card['scheduled_start']) == screen_context.reservation_start
+            offered = any(str(table.get('table_id')) == selection.get('table_id') and table.get('is_available') is True
+                          for table in previous_card.get('tables', []))
+            if (selection_tool != write_preview.TOOL_NAME or previous_card.get('kind') != 'reservation_floor_plan'
+                    or previous_card.get('store_id') != selection['store_id'] or previous_card.get('party_size') != selection['party_size']
+                    or not same_slot or not offered):
+                raise HTTPException(409, detail={"code": "AI_SELECTION_STALE", "message": "예약 조건과 좌석을 다시 확인해 주세요."})
+        if step == 'conditions':
+            chosen = screen_context.reservation_start.astimezone(ZoneInfo(zone))
+            selection_tool = 'reservation_available_times'
+            selection = dict(store_id=str(screen_context.selected_store_id), service_date=chosen.date().isoformat(),
+                             party_size=screen_context.party_size)
+        elif step == 'edit_conditions':
+            selection_tool = None
+            payload['tool_choice'] = 'none'
+            payload['instructions'] += ' Current unsubmitted conditions: ' + json.dumps(boundary.minimize(selection))
+            payload['instructions'] += ' Ask which booking condition to edit. This is an unsubmitted plan. Keep the other conditions.'
+            reservation_change = False
+        preferred_tool = selection_tool
+    cancel_target = None
+    if write_preview.current_scope(account_id, mode, store_id) and mode == "customer" and getattr(screen_context, "page", None) in ("reservations", "waitlist"):
+        record = screen_context.selected_booking_ref
+        if record and screen_context.selected_booking_kind == "reservation" and screen_context.page == "reservations":
+            cancel_target = {"action": "cancel_reservation", "reservation_id": str(record)}
+        elif record and screen_context.selected_booking_kind == "waitlist" and screen_context.page == "waitlist":
+            cancel_target = {"action": "cancel_waitlist", "entry_id": str(record)}
+        if cancel_target:
+            preferred_tool = write_preview.TOOL_NAME
+    if mode == "merchant" and re.search(r"재\s*호출|다시\s*(?:호출|불러)", message):
+        preferred_tool = "store_recall_candidates"
+    if research:
+        preferred_tool = external_search.TOOL
     if preferred_tool is not None:
         payload['tool_choice'] = {'type': 'function', 'name': preferred_tool}
-    preview_enabled = write_preview.current_scope(account_id, mode, store_id) is not None
+    preview_enabled = not research and write_preview.current_scope(account_id, mode, store_id) is not None
     if preview_enabled:
-        payload['tools'].append(write_preview.definition(mode))
-        payload['instructions'] += '\nFor an explicit request to create, change, cancel, call, recall or admit, you may prepare a read-only preview after verifying every required field. Never invent IDs or choose a different target. Prepare at most one action per turn. The preview is not an approval or execution. Explain that actual changes are not yet enabled. Do not repeat the private preview details; the application displays them separately.'
+        payload['tools'].append(write_preview.definition(mode, include_records=True))
+        payload['instructions'] += '\nFor an explicit request to create, change, cancel, call or admit, you may prepare a read-only preview after verifying every required field. Never invent IDs or choose a different target. Prepare at most one action per turn. The preview is not an approval or execution. Do not repeat the private preview details; the application displays them separately.'
+    if preview_enabled:
+        payload["instructions"] += (" For a first customer review call my_reviewable_visits and show its form. "
+            "For a new staff telephone reservation call store_phone_booking_form. Ask the employee to enter contact "
+            "details in the private form, never in chat. The form leads to final confirmation.")
+    if preview_enabled and mode == 'merchant':
+        payload['instructions'] += (
+            ' Use the read tools to verify the selected store and record before preparing a staff action. '
+            'If multiple people, orders or menu items match, request a selection and never guess. '
+            'Preserve exact approved reply text and distinguish a public response from an internal note. '
+            'Only propose explicitly requested fields. A date-specific closure is an exception, never a weekly change. '
+            'For a policy taking effect from a future instant include effective_from. A temporary policy for one day '
+            'cannot be expressed as a permanent policy. Ask instead. A new task must resolve its own targets. '
+            'Never reuse a completed decision or infer its parameters for a new task.')
+    if preview_enabled and mode == 'customer':
+        payload['instructions'] += (' For customer reservations and waitlist, prepare_write_preview can lead to a separate '
+                                    'server confirmation button. Verify registered store, exact target, party, time and chosen table '
+                                    'using reservation_available_times first for date, party and requested time; let the customer open the floor plan from the conditions card. Never select a table on their behalf. Avoid repeating snapshot and confirmation disclaimers. Use reservation_floor_plan to resolve table labels. Call it when the customer requests seats. Ask for missing choices. Only the customer can confirm on the card. An explicit waitlist submission with a verified store and party size uses submit_waitlist in the preparation tool, which checks eligibility. Use public_waitlist_policy for availability questions. Explicit requests to mark an owned notification read, edit the text or rating of an owned review while preserving its evidence, delete an owned review or submit a general inquiry use the corresponding prepare_write_preview request variant. Show the exact proposed inquiry text for approval.')
     if answer_mode != 'auto':
         payload['instructions'] += '\n답변 방향: ' + MODE_SETTINGS[answer_mode][1] + '\n도구로 확인한 숫자는 변형하거나 만들지 마세요.'
     # Other models may reject either parameter; enable only for the verified model.
-    if model == "gpt-6.1-terra":
+    if model == "gpt-6-luna":
         payload["reasoning"] = {"effort": "none"}
         classification = classify_question(message, mode)
         desired_temperature = MODE_SETTINGS[answer_mode][0] if answer_mode != 'auto' else TEMPERATURES[classification]
@@ -598,7 +694,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
         'Merchant customer tools omit names, account identifiers and notes. Only the separately authorized attributed-payment tool returns per-customer paid virtual POS totals by currency; missing attribution is unknown spend, not zero. Do not infer anonymous visitor identities or claim a full-period total from bounded CRM lists. '
         'Lists can be truncated; never infer full-period totals, average waiting times or real-time expected waiting time from them. '
         'Availability does not confirm a booking. Use store_today_operations for whole-store current-day counts and store_visit_comparison for aligned 7/15/30-day guest comparisons. '
-        'For full-period reservation, waitlist, actual arrivals, provisional rates and historical waiting times use store_operations_report. For today reservation names, not-admitted names, cancelled or no-show reservation names use store_today_reservation_people with the matching scope. For current waiting team counts use store_current_waiting; for individual active waiting or called teams, names, queue numbers and a next queue-order candidate use store_active_waitlist. No AI waitlist call execution or live time estimate is available. For people currently inside use store_current_visitor_people only with its extra CRM and booking permissions; linked name labels do not prove personal attribution. Otherwise use store_current_visits without identities. '
+        'For full-period reservation, waitlist, actual arrivals, provisional rates and historical waiting times use store_operations_report. For today reservation names, not-admitted names, cancelled or no-show reservation names use store_today_reservation_people with the matching scope. For current waiting team counts use store_current_waiting; for individual active waiting or called teams, names, queue numbers and a next queue-order candidate use store_active_waitlist. Expired calls are terminal. Never offer a recall or substitute a new call or registration. Only the separate staff confirmation executes. Do not estimate live waiting time. For people currently inside use store_current_visitor_people only with its extra CRM and booking permissions; linked name labels do not prove personal attribution. Otherwise use store_current_visits without identities. '
         'For order status and recorded menu quantities use store_pos_report; for one order use store_order_detail. For shared paid, refund and net virtual POS amounts and equal-length comparisons use store_recorded_payments; use store_daily_report for daily amounts and store_refunds for refund events. These are recorded virtual POS figures, not settled accounting revenue. Do not allocate refunds to menu items. '
         'For confirmed no-show, grace-expired and cancelled counts use store_no_show_report; its 7/30-day defaults reuse shared CRM. The provisional no-show percentage in store_operations_report has an unsettled denominator and is not the shared no-show count. '
         'For published reviews and reply status use store_review_report; the application card may show public reply text that is withheld from model input. For complaints use their authorized tools. For CRM customer name lookup use store_customer_name_candidates; for reservation or waitlist names including CRM-unregistered walk-ins use store_field_customer_candidates. If a name-only follow-up has no selected CRM reference, search the relevant scope instead of assuming an identity. Both searches return separate opaque candidates to the model; names are displayed only in authorized UI cards. Answer the requested aggregate without explaining the model/card identity split unless the user asks. A name match is not proof of shared identity; never aggregate records or choose a homonym or partial match without explicit user selection. '
@@ -664,7 +760,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         raise ValueError("Empty response")
                     # An explicit merchant mode can use its expressive temperature only when
                     # no tool data was retrieved. This never controls which tools may run.
-                    if mode == 'merchant' and not used and model == 'gpt-6.1-terra' and desired_temperature != payload['temperature']:
+                    if mode == 'merchant' and not used and model == 'gpt-6-luna' and desired_temperature != payload['temperature']:
                         budget.check_time()
                         rewrite = dict(payload)
                         rewrite['input'] = list(payload['input']) + output + [{'role':'user','content':'이전 답변을 선택한 답변 방향에 맞춰 다듬어 주세요. 확인하지 않은 수치나 사실은 추가하지 마세요.'}]
@@ -707,6 +803,10 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     if any(v.get('candidates') for v in merchant_views):
                         merchant_views = [v for v in merchant_views if v['kind'] not in
                                           ('store_field_customer_candidates', 'store_customer_name_candidates') or v.get('candidates') or (v.get('data') or {}).get('candidates')]
+                    if mode == 'customer' and selected_cards is not None:
+                        for kind in ('reservation_available_times', 'reservation_floor_plan'):
+                            if any(v['kind'] == kind for v in merchant_views) and (selection_tool == kind or (kind == 'reservation_available_times' and '예약' in message)):
+                                selected_cards.add(kind)
                     # Repeated reads with the same projected content share one card.
                     seen_views = set()
                     unique_views = []
@@ -716,15 +816,25 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             seen_views.add(signature)
                             unique_views.append(view)
                     merchant_views = unique_views
+                    if search_result and not search_failed:
+                        references = external_search.reference_view(search_result, answer)
+                        if references:
+                            merchant_views.append(references)
+                    if search_failed:
+                        if not research_db_verified:
+                            answer = external_search.UNAVAILABLE + " 이번 답변에서 확인된 매장 자료도 없습니다."
+                        elif not answer.startswith(external_search.UNAVAILABLE):
+                            answer = external_search.UNAVAILABLE + "\n\n" + answer
                     return {"answer": answer, "tools_used": used, "reservation_execution_available": False, "history_used": bool(verified_history), "ui_actions":actions, "confirmations":confirmations, "store_cards":store_cards, "read_views":merchant_views,
                             **({'_display_tools': sorted(selected_cards)} if selected_cards is not None else {}),
+                            **({'applied_answer_mode': answer_mode} if mode == 'merchant' and answer_mode in MODE_SETTINGS else {}),
                             'mode_settings':{'requested':answer_mode,'temperatures':temperatures,'temperature_parameter_sent':bool(temperatures),
                             'tool_phase_conservative':mode == 'merchant' and bool(temperatures), 'note':'도구 조회가 있는 경우 보수적인 설정을 유지합니다.'}}
                 if iteration == 3 or len(calls) > 4:
                     raise HTTPException(503, detail={"code": "AI_TOOL_LIMIT", "message": "요청 처리 한도에 도달했습니다."})
                 payload["input"].extend(output)
                 if preferred_tool is not None:
-                    payload['tool_choice'] = 'auto'
+                    payload['tool_choice'] = 'none' if selection_tool else 'auto'
                     preferred_tool = None
                 for call in calls:
                     name = call.get("name", "")
@@ -732,10 +842,16 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     tool_started = datetime.now(timezone.utc)
                     tool_status = "failed"
                     try:
-                        allowed = harness.registry(mode)
+                        allowed = harness.registry(mode, research=bool(research))
+                        if research and name != external_search.TOOL and name not in research_reads:
+                            raise ValueError("Disallowed research tool")
                         if name not in allowed and not (preview_enabled and name == write_preview.TOOL_NAME):
                             raise ValueError("Unknown tool")
-                        args = boundary.restore_references(json.loads(call.get("arguments", "{}")))
+                        if selection_tool and name == selection_tool:
+                            args = ({"request": {"action": "create_reservation", "request": selection}}
+                                    if name == write_preview.TOOL_NAME else dict(selection))
+                        else:
+                            args = boundary.restore_references(json.loads(call.get("arguments", "{}")))
                         if mode == 'merchant' and name == 'store_unsettled_orders' and zone_row:
                             prior = next((turn for turn in reversed(trusted_history or []) if turn.get('role') == 'assistant'), {})
                             period = next((v.get('period') for v in prior.get('read_views', []) if v.get('kind') == 'store_pos_report'), None)
@@ -750,17 +866,53 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             result = {"status":"error","message":"동일한 조회가 이미 수행되었습니다. 기존 결과를 사용하세요."}
                             tool_status = "duplicate"
                         else:
-                            progress.emit(name, "started")
+                            if name != external_search.TOOL:
+                                progress.emit("research_store_data" if research else name, "started")
                             if name == write_preview.TOOL_NAME:
                                 if confirmations:
                                     raise ValueError('Only one preview per turn')
-                                preview = write_preview.prepare_preview(account_id, mode, store_id, args)
-                                confirmations.append(preview)
-                                result = {'status': 'preview_ready', 'action': preview['action'], 'execution_available': False}
+                                if verified_waitlist:
+                                    args = {"request": {"action": "submit_waitlist", "request": verified_waitlist}}
+                                if verified_change:
+                                    if args.get("request", {}).get("action") != "change_reservation":
+                                        raise ValueError("A reservation change was requested")
+                                    args["request"]["reservation_id"] = verified_change
+                                if cancel_target:
+                                    args = {"request": cancel_target}
+                                if mode == 'customer':
+                                    request = args.get('request', {})
+                                    selected_store = getattr(screen_context, 'selected_store_id', None)
+                                    if selected_store and customer_context.get('store_name'):
+                                        if request.get('action') in ('create_reservation', 'submit_waitlist') and isinstance(request.get('request'), dict):
+                                            request['request'].setdefault('store_id', str(selected_store))
+                                        elif request.get('action') == 'submit_inquiry':
+                                            request.setdefault('store_id', str(selected_store))
+                                    target_store = (request.get('request') or request).get('store_id')
+                                    if selected_store and target_store and str(selected_store) != str(target_store):
+                                        raise ValueError('Selected store mismatch')
+                                    if request.get('action') == 'change_reservation':
+                                        write_preview.complete_change_selection(account_id, request)
+                                try:
+                                    preview = write_preview.prepare_preview(account_id, mode, store_id, args)
+                                except HTTPException as exc:
+                                    if not (selection_tool == name and selection.get('table_id')
+                                            and isinstance(exc.detail, dict) and exc.detail.get('code') == 'AI_TABLE_UNAVAILABLE'):
+                                        raise
+                                    floor_args = {key: selection[key] for key in ('store_id', 'scheduled_start', 'party_size')}
+                                    refreshed = harness.dispatch('reservation_floor_plan', floor_args, account_id, mode, store_id)
+                                    view = read_views.project_customer('reservation_floor_plan', refreshed)
+                                    if view:
+                                        view.update(timezone=zone, store_name=customer_context.get('store_name'))
+                                        merchant_views.append(view)
+                                    result = {'status': 'table_unavailable', 'message': '선택한 테이블은 현재 예약할 수 없어요. 최신 좌석을 확인해 주세요.'}
+                                else:
+                                    confirmations.append(preview)
+                                    write_preview.remember_request(args['request'])
+                                    result = {'status': 'preview_ready', 'action': preview['action'], 'execution_available': False}
                             else:
                                 if mode == 'merchant' and name in ('store_customer_visit_analysis',
                                         'store_customer_booking_analysis', 'store_customer_payment_menu_analysis',
-                                        'store_selected_customer_membership'):
+                                        'store_selected_customer_membership', 'store_note_candidates'):
                                     if selected_customer_ref is None or str(args.get('record_id')) != str(selected_customer_ref):
                                         raise HTTPException(422, detail={"code": "CUSTOMER_SELECTION_REQUIRED"})
                                 if mode == 'customer':
@@ -786,7 +938,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                             if view.get('day') and not args.get('day'):
                                                 args.update(day=view['day'], date_basis=view['date_basis'])
                                     condition_error = (customer_store_target_error(name, args, message, customer_context, latest_search_result)
-                                                       or customer_booking_argument_error(name, args, message, trusted_history or [])
+                                                       or (not selection_tool and customer_booking_argument_error(name, args, message, trusted_history or []))
                                                        or customer_price_argument_error(name, args, message))
                                     if name == 'search_public_menus_by_price' and args.get('category') and not args.get('region'):
                                         result = {'status': 'error', 'message': '음식 종류 필터에는 지역이 필요합니다. 매장명이나 메뉴명은 query에 넣고, 지정되지 않은 조건은 생략해 다시 조회하세요.'}
@@ -804,9 +956,34 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     else:
                                         result = harness.dispatch(name, args, account_id, mode, store_id)
                                         if name == 'reservation_available_times' and isinstance(result, dict):
-                                            result = attach_requested_slot(result, message, trusted_history or [])
+                                            result = attach_requested_slot(result, chosen.strftime('%H:%M') if selection_tool == name and getattr(screen_context, 'reservation_step', None) == 'conditions' else message, trusted_history or [])
+                                elif name == external_search.TOOL:
+                                    result = harness.dispatch(name, args, account_id, mode, store_id, research_topic=research,
+                                                              research_terms=external_search.public_terms(message))
+                                    search_failed = result.get('status') != 'ok'
+                                    search_result = result
+                                    payload['tools'] = [tool for tool in payload['tools'] if tool['name'] in research_reads]
+                                    if len(research_reads) == 1:
+                                        preferred_tool = next(iter(research_reads))
+                                        payload['tool_choice'] = {'type': 'function', 'name': preferred_tool}
+                                    else:
+                                        payload['tool_choice'] = 'auto' if research_reads else 'none'
                                 else:
                                     result = harness.dispatch(name, args, account_id, mode, store_id)
+                            if mode == 'customer' and name == 'reservation_available_times' and result.get('status') in ('ok', 'no_results'):
+                                payload['tool_choice'] = 'none'
+                                payload['instructions'] += ' Answer from these slots. The customer chooses seats in the next card step.'
+                            if waitlist_signup and name == "public_waitlist_policy" and result.get("intake_status") == "available_now" and args.get("party_size"):
+                                verified_waitlist = {"store_id": args["store_id"], "party_size": args["party_size"]}
+                                preferred_tool = write_preview.TOOL_NAME
+                                payload["tool_choice"] = {"type": "function", "name": preferred_tool}
+                            if reservation_change and name == "my_reservations" and not result.get("more_results") and len(result.get("reservations", [])) == 1:
+                                candidate = result["reservations"][0]
+                                if candidate["status"] == "confirmed":
+                                    verified_change = candidate["reservation_id"]
+                                    preferred_tool = write_preview.TOOL_NAME
+                                    payload["tool_choice"] = {"type": "function", "name": preferred_tool}
+                                    payload["instructions"] += " For this change pass only requested selection fields. The service retains the original table, time and party for omitted fields and excludes the existing allocation when checking conflicts."
                             if name in ('get_public_store_detail','get_own_store_operations') and isinstance(result, dict) and result.get('status') == 'ok' and 'weekly_hours' in result:
                                 from ..booking.booking_schedule import operating_windows
                                 store_zone = result.get('timezone') or (result.get('store') or {}).get('timezone') or 'Asia/Seoul'
@@ -828,6 +1005,8 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                      'date_this_week': (monday + dt.timedelta(days=row['weekday'])).isoformat()}
                                     for row in result['weekly_hours']]}
                             budget.check_time()
+                            if research and name in external_search.RESEARCH_READS and isinstance(result, dict):
+                                research_db_verified |= result.get("status") in ("ok", "no_results")
                             used.append(name)
                             tool_status = "completed"
                             if mode == 'merchant':
@@ -844,6 +1023,12 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 if view is not None and name != 'search_external_places':
                                     if name == 'public_waitlist_policy' and result.get('status') == 'ok':
                                         view['store_id'] = str(args['store_id'])
+                                    if name in ('reservation_available_times', 'reservation_floor_plan') and str(args.get('store_id')) == customer_context.get('store_id'):
+                                        view['store_name'] = customer_context.get('store_name')
+                                        view['timezone'] = zone
+                                    if name in ('reservation_available_times', 'reservation_floor_plan') and not view.get('store_name'):
+                                        view['store_name'] = next((s['name'] for s in (latest_search_result or {}).get('stores', [])
+                                                                   if str(s['id']) == str(args['store_id'])), None)
                                     if name == 'get_public_store_detail':
                                         view['display_sections'] = customer_detail_sections(message)
                                         if result.get('cheapest_menu') and any(word in ''.join(message.split()) for word in ('최저', '가장저렴', '제일싼')):
@@ -861,7 +1046,8 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                         place_query = args.get('query') or ' '.join(str(args[k]) for k in ('region', 'category') if args.get(k))
                             if mode == 'customer' and name == 'get_public_store_detail':
                                 detail_results[UUID(str(args['store_id']))] = result
-                            progress.emit(name, "completed")
+                            if name != external_search.TOOL:
+                                progress.emit("research_store_data" if research else name, "completed")
                             if name == 'ui_action':
                                 actions.append(result['command'])
                     except (ValueError, ValidationError, TypeError, HTTPException, psycopg.Error):
@@ -871,6 +1057,12 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         audit.tool(name, tool_status, tool_started)
                     model_result = result
                     if isinstance(result, dict):
+                        if name == 'my_review_receipts':
+                            model_result = {**result,"receipts":[{k:v for k,v in row.items() if k!="asset_id"} for row in result.get("receipts",[])]}
+                        if name == 'reservation_floor_plan' and 'tables' in result:
+                            model_result = {k: v for k, v in result.items() if k not in ('canvas_width', 'canvas_height')}
+                            model_result['tables'] = [{k: table[k] for k in ('table_id', 'label', 'max_capacity', 'is_available')}
+                                                      for table in result['tables'][:30]]
                         if name == 'store_current_waiting' and result.get('estimated_minutes') is None:
                             # The card retains its availability note. A missing ETA is not
                             # relevant to an ordinary count question sent to the model.
@@ -879,13 +1071,16 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         facts = model_read_facts(name, result)
                         if facts is not None:
                             model_result = {'answer_facts': facts, **model_result}
+                    if name == 'store_recall_candidates' and result.get('status') in ('ok','no_results'):
+                        return {"answer":"호출이 만료된 팀은 재호출할 수 없습니다.", "tools_used":used,
+                                "reservation_execution_available":False,"history_used":bool(verified_history),
+                                "ui_actions":[],"confirmations":[],"store_cards":[],"read_views":[],
+                                "mode_settings":{"requested":answer_mode,"temperatures":temperatures,"temperature_parameter_sent":bool(temperatures)}}
                     payload["input"].append({"type": "function_call_output", "call_id": call["call_id"],
                                              "output": json.dumps(boundary.minimize(model_result), ensure_ascii=False)})
                 if confirmations:
-                    preview_answer = {
-                        'submit_waitlist': '조회 시점에 요청하신 인원으로 웨이팅 접수가 가능합니다. 실제 신청은 매장 웨이팅 화면에서 진행해 주세요.',
-                        'create_reservation': '조회 시점에 선택한 시간과 테이블로 예약이 가능합니다. 실제 예약은 매장 예약 화면에서 진행해 주세요.',
-                    }.get(confirmations[0]['action'], '요청하신 내용을 확인했어요. 현재는 내용 확인만 가능하며 실제 변경은 아직 지원되지 않아요.')
+                    # sessions.issue adds executable instructions only after binding a real approval.
+                    preview_answer = "요청하신 업무의 미리보기입니다. 아래 내용을 확인해 주세요."
                     return {"answer": preview_answer,
                             "tools_used": used, "reservation_execution_available": False, "history_used": bool(verified_history),
                             "ui_actions": actions, "confirmations": confirmations, "store_cards": [], "read_views": [],

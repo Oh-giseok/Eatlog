@@ -20,6 +20,10 @@ def active_policy_id(conn: Connection, store_id: UUID) -> UUID:
     return rows[0]["id"]
 
 
+class NoPublishedFloorPlan(HTTPException):
+    """No published version covers the requested instant."""
+
+
 def published_plan_id(conn: Connection, store_id: UUID, at: datetime) -> UUID:
     rows = conn.execute(
         """SELECT id FROM floor_plan_versions WHERE store_id=%s AND status='published'
@@ -27,7 +31,8 @@ def published_plan_id(conn: Connection, store_id: UUID, at: datetime) -> UUID:
         (store_id, at, at),
     ).fetchall()
     if len(rows) != 1:
-        raise HTTPException(409, detail="Published floor plan unavailable or ambiguous")
+        error = NoPublishedFloorPlan if not rows else HTTPException
+        raise error(409, detail="Published floor plan unavailable or ambiguous")
     return rows[0]["id"]
 
 

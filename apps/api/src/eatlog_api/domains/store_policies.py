@@ -87,7 +87,7 @@ def publish_policy(
     digest = hashlib.sha256(json.dumps(request.model_dump(mode="json", exclude={"request_key"}),
                                        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
             authorize(conn, account["id"], store_id, "stores.settings.manage")
             prior_request = conn.execute(

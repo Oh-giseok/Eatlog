@@ -441,7 +441,7 @@ def create_note(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     body = clean_body(request.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "crm.notes.write")
         require_customer(conn, store_id, customer_id)
         note_id = uuid4()
@@ -461,7 +461,7 @@ def update_note(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     body = clean_body(request.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         staff = authorize(conn, account["id"], store_id, "crm.notes.write")
         require_customer(conn, store_id, customer_id)
         note = conn.execute(

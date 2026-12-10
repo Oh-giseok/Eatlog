@@ -61,7 +61,7 @@ MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
 # for isolated tests, but are not exposed to the model by default.
-from . import tools
+from . import external_search, tools
 
 APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
                                    *tools.CUSTOMER_DETAIL_SPECS, *tools.MERCHANT_DETAIL_SPECS))
@@ -78,6 +78,7 @@ class ScreenContext(BaseModel):
     selected_booking_ref: UUID | None = None
     selected_booking_kind: Literal['reservation','waitlist'] | None = None
     selected_menu_id: UUID | None = None
+    reservation_step: Literal["conditions", "choose_seat", "select_table", "edit_conditions"] | None = None
     reservation_start: AwareDatetime | None = None
     party_size: int | None = Field(default=None, gt=0, le=50)
     selected_table_id: UUID | None = None
@@ -108,7 +109,7 @@ class ConfirmationProposal(BaseModel):
     execution_available: Literal[False] = False
 
 
-def registry(mode):
+def registry(mode, *, research=False):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
     specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
@@ -119,16 +120,19 @@ def registry(mode):
     result.update({name: {**spec, 'type': ToolType.READ, 'roles': (mode,),
                           'requires_confirmation': False}
                    for name, spec in specs.items()})
+    if research and mode == 'merchant':
+        result[external_search.TOOL] = {'schema': tools.NoArguments, 'description': 'Retrieve current public restaurant research for the verified question. No arguments.',
+                                        'type': ToolType.READ, 'permissions': ('reports.read',)}
     return result
 
 
-def definitions(mode, *, include_navigation=True):
+def definitions(mode, *, include_navigation=True, research=False):
     # Keep legacy names dispatchable for existing callers, but give the model
     # one clear tool per public search/detail/complaint intent.
     legacy_customer_aliases = {'search_stores', 'store_detail', 'my_complaints'} if mode == 'customer' else set()
     return [{'type':'function','name':name,'description':spec['description'],
              'parameters':spec['schema'].model_json_schema(),'strict':False}
-            for name,spec in registry(mode).items()
+            for name,spec in registry(mode, research=research).items()
             if name not in legacy_customer_aliases and (include_navigation or name != 'ui_action')]
 
 
@@ -150,10 +154,12 @@ class Budget:
         return True
 
 
-def dispatch(name, arguments, account_id, mode, store_id=None):
-    spec=registry(mode).get(name)
+def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic=None, research_terms=()):
+    spec=registry(mode, research=research_topic is not None).get(name)
     if spec is None: raise ValueError('Unknown or disallowed tool')
     args=spec['schema'].model_validate(arguments)
+    if name == external_search.TOOL:
+        return external_search.search(account_id, store_id, research_topic, research_terms)
     if spec['type'] == ToolType.WRITE:
         raise HTTPException(403,detail={'code':'AI_WRITE_DISABLED'})
     if spec['type'] == ToolType.UI_ACTION:

@@ -121,6 +121,14 @@ class IsolatedStoreReads(unittest.TestCase):
         self.assertEqual(result["menu"][0]["name"], "Visible dish")
         self.assertEqual(Decimal(result["cheapest_menu"][0]["price"]), Decimal("1000"))
 
+    def test_station_and_dish_keep_both_terms(self):
+        from eatlog_api.domains.ai.customer.store_reads import search_public_stores
+        self.conn.execute("UPDATE stores SET address='시험역' WHERE id=%s", (self.public,))
+        self.conn.execute("UPDATE menu_items SET name='시험국밥' WHERE id=%s", (self.menu,))
+        for query in ('시험역 시험국밥집', '시험역에 있는 시험국밥 식당', '시험역 시험국밥집에 예약하고 싶어'):
+            self.assertEqual([s['id'] for s in search_public_stores(query)['stores']], [str(self.public)])
+        self.assertEqual(search_public_stores('다른역 시험국밥집')['stores'], [])
+
     def test_shared_public_search_and_detail_visibility(self):
         self.assertEqual({x.id for x in discovery.search_stores('AI4 synthetic')}, {self.public,self.empty})
         self.assertEqual({x.id for x in discovery.discover_stores(StoreDiscoveryQuery(region='Test address'))}, {self.public,self.empty})
@@ -463,7 +471,13 @@ class IsolatedStoreReads(unittest.TestCase):
             response=client.get(f'/customer/stores/{self.public}/reservation-floor-plan',
                                 params={'scheduled_start':start.isoformat(),'party_size':2})
             self.assertEqual(response.status_code,200,response.text)
-            self.assertTrue(response.json()['tables'][0]['is_available'])
+            direct = response.json()
+            self.assertTrue(direct['tables'][0]['is_available'])
+            for dimension in ('canvas_width', 'canvas_height'):
+                self.assertEqual(available[dimension], direct[dimension])
+            for item, placement in zip(available['tables'], direct['tables'], strict=True):
+                for field in ('table_id', 'label', 'x', 'y', 'width', 'height', 'rotation', 'shape_code', 'max_capacity', 'is_available'):
+                    self.assertEqual(item[field], placement[field])
             self.assertEqual(client.get(f'/customer/stores/{self.private}/reservation-floor-plan',
                                         params={'scheduled_start':start.isoformat(),'party_size':2}).status_code,404)
         self.conn.execute("""INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)

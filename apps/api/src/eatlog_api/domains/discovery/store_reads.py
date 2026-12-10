@@ -43,12 +43,15 @@ def search_stores_terms(terms: list[str]) -> list[StoreSearchResult]:
     """All requested terms must match a public store's name, address or active menu."""
     with auth.connection() as conn:
         rows = conn.execute(
-            """SELECT s.id,s.name,s.address FROM stores s
+            f"""SELECT s.id,s.name,s.address,{representative_category_sql('s.id')} FROM stores s
                WHERE s.status='active' AND s.is_published
                  AND NOT EXISTS (
                    SELECT 1 FROM unnest(%s::text[]) AS term(value)
                    WHERE strpos(lower(s.name),lower(term.value))=0
                      AND strpos(lower(s.address),lower(term.value))=0
+                     AND NOT EXISTS (
+                       SELECT 1 FROM store_food_categories sfc JOIN food_categories fc ON fc.id=sfc.food_category_id
+                       WHERE sfc.store_id=s.id AND fc.status='active' AND strpos(lower(fc.name),lower(term.value))>0)
                      AND NOT EXISTS (
                        SELECT 1 FROM menu_items m
                        WHERE m.store_id=s.id AND m.is_active
