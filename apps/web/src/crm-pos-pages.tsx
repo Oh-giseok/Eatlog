@@ -12,10 +12,9 @@ import {
 import type { StoreAccess } from './auth-client';
 import type { StoreHours } from './store-settings-client';
 
-type Visit = { id: string; store_id: string; party_size: number; entry_channel: string; status: string; arrived_at: string; completed_at?: string | null };
-type PosArrival = { id: string; type: 'waitlist' | 'reservation'; status: string; name: string; party: number; time: string; tableId?: string | null };
-type WaitingArrival = { entry_id: string; status: string; party_size: number; queue_number: number; registered_at: string; display_name?: string; contact_snapshot?: string; table_id?: string; visit_id?: string };
-type ReservedArrival = { reservation_id: string; status: string; party_size: number; scheduled_start: string; contact_name_snapshot?: string; account_name?: string; table_id?: string; visit_id?: string };
+type Visit = { id: string; store_id: string; party_size: number; entry_channel: string; status: string; arrived_at: string; completed_at?: string | null; receipt_number?: number; can_pay?: boolean; can_depart?: boolean; can_cancel?: boolean };
+type PosArrival = { id: string; type: 'waitlist' | 'reservation' | 'walk_in'; status: string; name: string; party: number; time: string; tableId?: string | null; receiptNumber?: number; deadline?: number; canCall: boolean };
+type ArrivalRow = { arrival_id: string; kind: PosArrival['type']; status: string; party_size: number; display_name?: string; receipt_label?: string; receipt_number?: number; registered_at: string; scheduled_start?: string; arrived_at?: string; visit_id?: string; waitlist_entry_id?: string; table_id?: string; server_now: string; call_expires_at?: string; can_call: boolean; can_pay: boolean; can_depart: boolean; can_cancel: boolean };
 const tableStates = {
   empty: { label: '빈자리', color: '#fff' }, held: { label: '호출·입장 대기', color: '#FFF0CB' },
   occupied: { label: '이용 중', color: '#D7E7FF' }, paid: { label: '결제 완료', color: '#DCF2E3' },
@@ -31,22 +30,24 @@ type Customer = { id: string; display_name: string; visit_count: number | string
 type Note = { id: string; author_account_id: string; body: string; created_at: string; updated_at: string };
 type VisitCustomer = { visit_customer_id: string; store_customer_id: string; display_name: string; party_role: string; personal_payments?: { currency: string; amount: string }[] };
 type CrmVisit = { visit: Visit; customers: VisitCustomer[]; orders: { id: string; status: string; currency: string; net_amount: string; paid_amount: string }[]; payment_totals_by_currency: { currency: string; paid_amount: string; attributed_amount: string; unattributed_amount: string }[] };
-type PosVisit = { visit: { visit_id: string; store_id: string; status: string; table_id: string; verified_store_customer_id?: string | null }; orders: PosOrder[] };
-type PosPayment = { id: string; amount: string; refunded_amount: string; refundable_amount: string; currency: string; method_code: string; status: string; paid_at: string };
-type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: PosPayment[] };
+type PosVisit = { visit: { visit_id: string; store_id: string; status: string; table_id: string; verified_store_customer_id?: string | null }; orders: PosOrder[]; total_quantity: string };
+type PosPayment = { id: string; amount: string; refunded_amount: string; refundable_amount: string; currency: string; method_code: string; status: string; paid_at: string; points_spent?: number; coupon_discount?: number };
+type PosOrderItem = { id: string; name: string; quantity: string; unit_price: string; status: string; paid_cash_amount: string; refunded_cash_amount: string; refundable_amount: string; payment_allocations: unknown[] };
+type PosOrder = { id: string; status: string; currency: string; net_amount: string; ordered_at: string; payments: PosPayment[]; revision: number; items: PosOrderItem[]; menu_refund_supported: boolean };
 const orderOutstanding = (order: PosOrder) => Math.max(0, Math.round((Number(order.net_amount) -
   order.payments.reduce((sum, payment) => sum + (payment.status === 'paid' ? Number(payment.amount) : 0), 0)) * 100) / 100);
 type PosMember = {
   membership_id: string; store_customer_id: string; name: string; status: string;
   points_balance: number; available_coupons: number; welcome_coupon_id?: string;
+  coupons: { coupon_id: string; name: string; discount_amount: number; minimum_payment_amount: number }[];
 };
 const benefitFieldRow = { '& .MuiInputBase-root': { height: 40 } };
-type MenuLine = { menu_item_id: string; quantity: string };
 type PosTable = {
   table_id: string; label: string; min_capacity: number; max_capacity: number;
   canvas_width: number; canvas_height: number;
   x: number | string; y: number | string; width: number | string; height: number | string; rotation?: number | string;
   is_blocked: boolean; is_occupied: boolean; visit_id: string | null; current_party_size: number | null;
+  pos_state?: 'paid' | 'occupied' | 'held' | 'empty';
 };
 type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null };
 type PosHours = StoreHours & { timezone: string; local_date: string; current_status: 'open' | 'break' | 'closed' | 'unset' };
@@ -121,12 +122,19 @@ function errorText(error: unknown, permission: string) {
 
 const pathId = (value: string) => encodeURIComponent(value);
 const toLocalTime = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR') : '—';
-const currency = (amount: string | number, unit: string) => `${new Intl.NumberFormat('ko-KR').format(Number(amount) || 0)} ${unit}`;
+const currency = (amount: string | number, unit: string) => `${new Intl.NumberFormat('ko-KR').format(Number(amount) || 0)}${unit === 'KRW' ? '원' : ' ' + unit}`;
 const makeKey = () => crypto.randomUUID();
 
 export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, onEditLayout }: { onEditLayout?: () => void; active: string; store: StoreAccess; focusVisitId?: string | null; refresh?: number }) {
   const [showHelp, setShowHelp] = React.useState(false);
   const [confirmDepart, setConfirmDepart] = React.useState(false);
+  const [cancelVisitReason, setCancelVisitReason] = React.useState<string | null>(null);
+  const [registration, setRegistration] = React.useState<{ name: string; count: string; key: string }>();
+  const [clock, setClock] = React.useState(Date.now);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [todayTotals, setTodayTotals] = React.useState<PosVisitTotals | null>(null);
   const [arrivals, setArrivals] = React.useState<PosArrival[]>([]);
@@ -154,7 +162,6 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [walkInCustomerId, setWalkInCustomerId] = React.useState('');
   const walkInKey = React.useRef(makeKey());
   const [noteDraft, setNoteDraft] = React.useState('');
-  const [lines, setLines] = React.useState<MenuLine[]>([]);
   const [menuQuantities, setMenuQuantities] = React.useState<Record<string, number>>({});
   const [checkoutVisitId, setCheckoutVisitId] = React.useState('');
   const [splitOrders, setSplitOrders] = React.useState<Record<string, boolean>>({});
@@ -166,9 +173,9 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [memberChoice, setMemberChoice] = React.useState<{ scope: string; member: PosMember }>();
   const [participantChoice, setParticipantChoice] = React.useState<{ scope: string; customerId: string }>();
   const knownMembers = React.useRef(new Map<string, PosMember>());
-  const [benefits, setBenefits] = React.useState<Record<string, { points: string; useCoupon: boolean }>>({});
+  const [benefits, setBenefits] = React.useState<Record<string, { points: string; couponId: string }>>({});
   const [discountedOrders, setDiscountedOrders] = React.useState<Record<string, boolean>>({});
-  const [refundTarget, setRefundTarget] = React.useState<{ orderId: string; payment: PosPayment } | null>(null);
+  const [refundTarget, setRefundTarget] = React.useState<{ orderId: string; path: string; refundable: string; currency: string } | null>(null);
   const [refundAmount, setRefundAmount] = React.useState('');
   const [refundReason, setRefundReason] = React.useState('');
   const [loading, setLoading] = React.useState(false);
@@ -190,8 +197,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const pendingOrders = currentOrders.filter(order => order.status !== 'cancelled');
   const appendableOrders = pendingOrders.filter(order => order.status === 'placed' && order.payments.length === 0);
   const appendTarget = appendableOrders.length === 1 ? appendableOrders[0] : appendableOrders.find(order => order.id === appendOrderId);
-  const canOrder = posVisit?.visit.visit_id === selectedVisitId && posVisit.visit.status === 'arrived'
-    && (!pendingOrders.length || Boolean(appendTarget));
+  const canOrder = posVisit?.visit.visit_id === selectedVisitId && posVisit.visit.status === 'arrived';
   const canAssignMember = selectedVisitId
     ? posVisit?.visit.visit_id === selectedVisitId && posVisit.visit.status === 'arrived'
     : posTables.some(table => table.table_id === walkInTable && !table.is_blocked && !table.is_occupied);
@@ -205,7 +211,6 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   }, [memberScope]);
 
   React.useEffect(() => {
-    setLines([]);
     setMenuQuantities({});
     setSplitOrders({});
     setAppendOrderId('');
@@ -225,6 +230,34 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     if (selectedVisitId) setPayerIds({});
     else setWalkInCustomerId(member.store_customer_id);
     setMemberPicker('');
+  };
+
+  const connectMember = async (member: PosMember) => {
+    if (selectedVisitId && canAssignMember) {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/members`, {
+        method: 'POST', body: JSON.stringify({ membership_id: member.membership_id }),
+      });
+      await Promise.all([refreshPos(), loadVisits(true), loadPosTables()]);
+    }
+    if (latestScope.current === memberScope) selectMember(member);
+  };
+
+  const registerSelection = async (member: PosMember) => {
+    if (selectedVisitId && canAssignMember) {
+      try {
+        await connectMember(member);
+      } catch (cause) {
+        throw new Error(`회원가입은 완료됐습니다. 방문 연결을 다시 시도해 주세요. ${errorText(cause, 'pos.manage')}`);
+      }
+      if (latestScope.current !== memberScope) return;
+      setNotice('회원가입을 완료하고 방문에 연결했습니다.');
+    } else if (canAssignMember) {
+      selectMember(member);
+      setNotice('회원가입을 완료했습니다. 이용 시작 시 이 회원을 연결합니다.');
+    } else {
+      setMemberPicker('');
+      setNotice('회원가입을 완료했습니다.');
+    }
   };
 
   const selectVisitCustomer = async (customer: VisitCustomer) => {
@@ -270,40 +303,26 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const loadVisits = React.useCallback(async (quiet = false) => {
     if (!quiet) { setLoading(true); setError(''); }
     try {
-      const rows = await api<Visit[]>(`/stores/${pathId(store.store_id)}/crm/visits?limit=100`);
+      const endpoint = `/stores/${pathId(store.store_id)}/visits/arrivals`;
+      const listing = (await Promise.all([api<ArrivalRow[]>(endpoint), api<ArrivalRow[]>(`${endpoint}?scope=completed`)])).flat();
+      const rows: Visit[] = listing.flatMap(row => row.visit_id && row.arrived_at ? [{
+        ...row, id: row.visit_id, store_id: store.store_id, entry_channel: row.kind, arrived_at: row.arrived_at,
+      }] : []);
       setVisits(rows);
+      setVisitReferences(Object.fromEntries(listing.flatMap(row => row.visit_id
+        ? [[row.visit_id, [row.receipt_label?.split(' | ')[1], row.display_name].filter(Boolean).join(' · ')]] : [])));
+      setArrivals(listing.filter(row => !row.visit_id).map(row => ({
+        id: row.kind === 'waitlist' ? row.waitlist_entry_id ?? row.arrival_id : row.arrival_id,
+        type: row.kind, status: row.status, party: row.party_size, time: row.scheduled_start ?? row.registered_at,
+        name: [row.receipt_label?.split(' | ')[1], row.display_name].filter(Boolean).join(' · ') ||
+          ({ walk_in: '현장 방문', waitlist: '웨이팅', reservation: '예약 고객' })[row.kind],
+        tableId: row.table_id, receiptNumber: row.receipt_number, canCall: row.can_call,
+        deadline: row.call_expires_at ? Date.now() + Date.parse(row.call_expires_at) - Date.parse(row.server_now) : undefined,
+      })));
       setSelectedVisitId((current) => quiet && !current ? '' : current && (rows.some((row) => row.id === current) || current === focusVisitId) ? current : rows[0]?.id || '');
     } catch (cause) { setVisits([]); setError(errorText(cause, 'visits.read')); }
     finally { if (!quiet) setLoading(false); }
   }, [store.store_id, focusVisitId]);
-
-  const loadArrivals = React.useCallback(async () => {
-    const base = `/stores/${pathId(store.store_id)}`;
-    const [waiting, reserved] = await Promise.allSettled([
-      api<WaitingArrival[]>(`${base}/waitlist`), api<ReservedArrival[]>(`${base}/reservations`),
-    ]);
-    const waitingRows: PosArrival[] = waiting.status === 'fulfilled' ? waiting.value
-      .filter(row => !row.visit_id && ['waiting', 'called'].includes(row.status))
-      .map(row => {
-        const name = row.contact_snapshot || row.display_name;
-        const number = `웨이팅 ${String(row.queue_number).padStart(2, '0')}`;
-        return { id: row.entry_id, type: 'waitlist', status: row.status, party: row.party_size, time: row.registered_at,
-          name: name ? `${number} · ${name}` : number, tableId: row.status === 'called' ? row.table_id : null };
-      }) : [];
-    const reservedRows: PosArrival[] = reserved.status === 'fulfilled' ? reserved.value
-      .filter(row => !row.visit_id && row.status === 'confirmed')
-      .map(row => ({ id: row.reservation_id, type: 'reservation', status: row.status, party: row.party_size, time: row.scheduled_start,
-        name: row.contact_name_snapshot || row.account_name || '예약 고객', tableId: row.table_id })) : [];
-    const references: Record<string, string> = {};
-    if (waiting.status === 'fulfilled') for (const row of waiting.value) {
-      if (row.visit_id) references[row.visit_id] = `웨이팅 ${String(row.queue_number).padStart(2, '0')}`;
-    }
-    if (reserved.status === 'fulfilled') for (const row of reserved.value) {
-      if (row.visit_id && (row.contact_name_snapshot || row.account_name)) references[row.visit_id] = row.contact_name_snapshot || row.account_name || '';
-    }
-    setVisitReferences(references);
-    setArrivals([...waitingRows, ...reservedRows]);
-  }, [store.store_id]);
 
   const loadTodayTotals = React.useCallback(async (signal?: AbortSignal) => {
     try {
@@ -312,16 +331,43 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     } catch { if (!signal?.aborted) setTodayTotals(null); }
   }, [store.store_id]);
 
-  const handleArrival = async (arrival: PosArrival, action: 'call' | 'admit', tableId?: string) => {
+  const handleArrival = async (arrival: PosArrival, action: 'call' | 'admit' | 'call-expire', tableId?: string) => {
     setBusy(true); setError(''); setNotice('');
     try {
-      const collection = arrival.type === 'waitlist' ? 'waitlist' : 'reservations';
+      const collection = arrival.type === 'waitlist' ? 'waitlist' : 'visits/arrivals';
       const result = await api<{ visit_id?: string }>(`/stores/${pathId(store.store_id)}/${collection}/${pathId(arrival.id)}/${action}`, {
         method: 'POST', ...(action === 'call' || arrival.type === 'reservation' ? { body: JSON.stringify(action === 'call' ? { table_id: tableId } : {}) } : {}),
       });
       setCallTargetId('');
       if (result.visit_id) setSelectedVisitId(result.visit_id);
-      await Promise.all([loadArrivals(), loadVisits(true), loadPosTables(), loadTodayTotals()]);
+      await Promise.all([loadVisits(true), loadPosTables(), loadTodayTotals()]);
+    } catch (cause) { setError(errorText(cause, 'seating.manage')); }
+    finally { setBusy(false); }
+  };
+
+  const registerArrival = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!registration || !Number.isSafeInteger(Number(registration.count)) || Number(registration.count) < 1 || busy) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/arrivals`, { method: 'POST',
+        body: JSON.stringify({ source_key: registration.key, party_size: Number(registration.count), display_name: registration.name.trim() || null }) });
+      setRegistration(undefined);
+      await loadVisits(true);
+    } catch (cause) { setError(errorText(cause, 'seating.manage')); }
+    finally { setBusy(false); }
+  };
+
+  const cancelVisit = async () => {
+    if (!selectedVisitId || !cancelVisitReason?.trim()) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/cancel`, { method: 'POST',
+        body: JSON.stringify({ reason: cancelVisitReason.trim() }) });
+      setCancelVisitReason(null);
+      setSelectedVisitId(''); setCheckoutVisitId('');
+      await Promise.all([loadVisits(true), loadPosTables(), loadTodayTotals()]);
+      setNotice('방문을 취소하고 좌석을 해제했습니다.');
     } catch (cause) { setError(errorText(cause, 'seating.manage')); }
     finally { setBusy(false); }
   };
@@ -335,7 +381,6 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     try {
       const rows = await api<PosMenu[]>(`/stores/${pathId(store.store_id)}/pos/menu`);
       setPosMenu(rows);
-      setLines((current) => current.filter((line) => rows.some((item) => item.menu_item_id === line.menu_item_id)));
     } catch (cause) { setPosMenu([]); setError(errorText(cause, 'pos.manage')); }
   }, [store.store_id]);
 
@@ -365,13 +410,12 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     setError(''); setNotice('');
     if (active === '방문·주문') {
       void loadVisits();
-      void loadArrivals();
       void loadPosTables();
       void loadPosMenu();
       void loadPosHours();
       void loadPosCustomers();
     }
-  }, [active, loadVisits, loadArrivals, loadPosTables, loadPosMenu, loadPosHours, loadPosCustomers]);
+  }, [active, loadVisits, loadPosTables, loadPosMenu, loadPosHours, loadPosCustomers]);
 
   React.useEffect(() => {
     if (active === '고객 CRM') void loadCustomers();
@@ -382,10 +426,10 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     const controller = new AbortController();
     setTodayTotals(null);
     void loadTodayTotals(controller.signal);
-    const timer = window.setInterval(() => { void loadPosTables(); void loadPosMenu(); void loadPosHours(); void loadVisits(true); void loadArrivals(); }, 4000);
+    const timer = window.setInterval(() => { void loadPosTables(); void loadPosMenu(); void loadPosHours(); void loadVisits(true); }, 4000);
     const totalsTimer = window.setInterval(() => void loadTodayTotals(controller.signal), 15000);
     return () => { controller.abort(); window.clearInterval(timer); window.clearInterval(totalsTimer); };
-  }, [active, loadPosTables, loadPosMenu, loadPosHours, loadVisits, loadArrivals, loadTodayTotals]);
+  }, [active, loadPosTables, loadPosMenu, loadPosHours, loadVisits, loadTodayTotals]);
 
   const createWalkIn = async () => {
     if (!walkInTable || walkInParty < 1) return;
@@ -458,14 +502,9 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
       setNotice(`${pending.targetOrderId ? '추가 주문을 저장했습니다. 누적 주문 금액' : '주문을 저장했습니다. 서버 계산 금액'} ${currency(result.net_amount, result.currency)}`);
       orderKeys.current.delete(fingerprint);
       if (latestScope.current === memberScope) {
-        setLines(current => {
-          const existing = current.find(line => line.menu_item_id === item.menu_item_id);
-          return existing ? current.map(line => line === existing ? { ...line, quantity: String(Number(line.quantity) + quantity) } : line)
-            : [...current, { menu_item_id: item.menu_item_id, quantity: String(quantity) }];
-        });
         setMenuQuantities(current => ({ ...current, [item.menu_item_id]: 1 }));
       }
-      await refreshPos();
+      await Promise.all([refreshPos(), loadVisits(true), loadPosTables()]);
     } catch (cause) {
       if (cause instanceof CrmApiError && ['ORDER_HAS_PAYMENT', 'ORDER_CHANGE_NOT_ALLOWED'].includes(cause.code)) await refreshPos();
       setError(errorText(cause, 'pos.manage'));
@@ -488,18 +527,37 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const refundPayment = async () => {
     if (!selectedVisitId || !refundTarget) return;
     const amount = refundAmount.trim(); const reason = refundReason.trim();
-    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || Number(amount) > Number(refundTarget.payment.refundable_amount) || !reason) {
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || Number(amount) > Number(refundTarget.refundable) || !reason) {
       setError('환불 가능 금액 이내로 금액을 입력하고 사유를 작성해 주세요.'); return;
     }
-    const fingerprint = JSON.stringify({ visit: selectedVisitId, order: refundTarget.orderId, payment: refundTarget.payment.id, amount, reason });
+    const fingerprint = JSON.stringify({ visit: selectedVisitId, order: refundTarget.orderId, path: refundTarget.path, amount, reason });
     const source_key = refundKeys.current.get(fingerprint) || makeKey(); refundKeys.current.set(fingerprint, source_key);
     setBusy(true); setError(''); setNotice('');
     try {
-      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(refundTarget.orderId)}/payments/${pathId(refundTarget.payment.id)}/refunds`, { method: 'POST', body: JSON.stringify({ source_key, amount, reason }) });
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(refundTarget.orderId)}/${refundTarget.path}/refunds`, { method: 'POST', body: JSON.stringify({ source_key, amount, reason }) });
       refundKeys.current.delete(fingerprint); setRefundTarget(null); setRefundAmount(''); setRefundReason('');
-      await Promise.all([refreshPos(), refreshMember()]); setNotice('환불을 기록했습니다. 방문 결제 내역을 새로 조회했습니다.');
+      await Promise.all([refreshPos(), refreshMember(), loadPosTables(), loadVisits(true)]); setNotice('환불을 기록했습니다. 방문 결제 내역을 새로 조회했습니다.');
     } catch (cause) { setError(errorText(cause, 'pos.manage')); }
     finally { setBusy(false); }
+  };
+
+  const lineKeys = React.useRef(new Map<string, string>());
+  const changeOrderLine = async (order: PosOrder, line: PosOrderItem, quantity: number) => {
+    if (busy || !selectedVisitId || !Number.isSafeInteger(quantity) || quantity < 0) return;
+    const fingerprint = JSON.stringify([order.id, line.id, order.revision, quantity]);
+    const source_key = lineKeys.current.get(fingerprint) ?? makeKey();
+    lineKeys.current.set(fingerprint, source_key);
+    setBusy(true); setError('');
+    try {
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/items/${pathId(line.id)}`, {
+        method: 'PATCH', body: JSON.stringify({ source_key, expected_revision: order.revision, quantity }),
+      });
+      lineKeys.current.delete(fingerprint);
+      await Promise.all([refreshPos(), loadPosTables(), loadVisits(true)]);
+    } catch (cause) {
+      if (cause instanceof CrmApiError && cause.code === 'ORDER_REVISION_CONFLICT') await refreshPos();
+      setError(errorText(cause, 'pos.manage'));
+    } finally { setBusy(false); }
   };
 
   const departVisit = async () => {
@@ -515,40 +573,41 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
 
   const recordPayment = async (order: PosOrder, method_code: 'cash' | 'card', full: boolean) => {
     if (busy || posVisit?.visit.visit_id !== selectedVisitId || !posVisit.orders.some(item => item.id === order.id)) return;
-    const remaining = orderOutstanding(order);
-    const enteredAmount = full ? remaining.toFixed(2) : paymentAmounts[order.id]?.trim() || '';
-    const visit_customer_id = payerIds[order.id] ?? selectedParticipant?.visit_customer_id ?? null;
-    const appliesToMember = Boolean(memberParticipant && visit_customer_id === memberParticipant.visit_customer_id && !discountedOrders[order.id] && order.currency === 'KRW');
-    const points_to_use = appliesToMember ? Number(benefits[order.id]?.points || 0) : 0;
-    const coupon_id = appliesToMember && benefits[order.id]?.useCoupon && selectedMember?.available_coupons
-      ? selectedMember.welcome_coupon_id : undefined;
+    const remaining = [...scheduledTotals.values()].reduce((sum, value) => sum + value, 0);
+    const enteredAmount = full ? remaining.toFixed(2) : paymentAmounts[selectedVisitId]?.trim() || '';
+    const visit_customer_id = checkoutPayer;
+    const points_to_use = canUseBenefit ? Number(benefit?.points || 0) : 0;
+    const coupon = chosenCoupon;
+    const coupon_id = coupon?.coupon_id;
     const gross = Number(enteredAmount);
-    const discount = coupon_id ? 1000 : points_to_use;
+    const discount = (coupon?.discount_amount ?? 0) + points_to_use;
     if (!Number.isSafeInteger(points_to_use) || points_to_use < 0 || points_to_use % 100 !== 0 || points_to_use > (selectedMember?.points_balance ?? 0) && points_to_use > 0
-      || points_to_use > Math.floor(gross / 10) && points_to_use > 0 || (coupon_id && gross < 10000)) {
+      || points_to_use > Math.floor((gross - (coupon?.discount_amount ?? 0)) / 10) && points_to_use > 0
+      || (coupon && gross < coupon.minimum_payment_amount)) {
       setError('포인트는 100P 단위로, 보유 잔액과 이번 결제분의 10% 이내에서 사용할 수 있습니다. 쿠폰은 할인 전 1만원 이상 결제분에 사용할 수 있습니다.'); return;
     }
     const amount = discount ? (gross - discount).toFixed(2) : enteredAmount;
     if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) { setError('결제 금액을 올바르게 입력해 주세요.'); return; }
     if (gross > remaining) { setError('할인 전 결제 금액이 남은 주문 금액보다 큽니다.'); return; }
-    const payment = { amount, method_code, visit_customer_id: visit_customer_id || null, points_to_use, coupon_id };
-    const fingerprint = JSON.stringify({ order: order.id, ...payment });
+    const target = openOrders.find(candidate => !discountedOrders[candidate.id] && !candidate.payments.some(payment => payment.points_spent || payment.coupon_discount)
+      && orderOutstanding(candidate) > discount && (!coupon || orderOutstanding(candidate) >= coupon.minimum_payment_amount));
+    if (discount && !target) { setError('선택한 혜택을 적용할 수 있는 주문이 없습니다.'); return; }
+    const payment = { amount: full ? undefined : amount, mode: full ? 'full' : 'split', method_code,
+      visit_customer_id: visit_customer_id || null, points_to_use, coupon_id, benefit_order_id: discount ? target?.id : undefined };
+    const fingerprint = JSON.stringify({ visit: selectedVisitId, ...payment });
     const source_key = paymentKeys.current.get(fingerprint) || makeKey(); paymentKeys.current.set(fingerprint, source_key);
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await api<{ visit_completed: boolean }>(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/payments`, { method: 'POST', body: JSON.stringify({ source_key, ...payment }) });
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/checkout`, { method: 'POST', body: JSON.stringify({ source_key, ...payment }) });
       paymentKeys.current.delete(fingerprint);
-      if (discount) setDiscountedOrders(current => ({ ...current, [order.id]: true }));
-      setBenefits(current => ({ ...current, [order.id]: { points: '', useCoupon: false } }));
-      setPaymentAmounts((current) => ({ ...current, [order.id]: '' }));
+      setBenefits(current => ({ ...current, [selectedVisitId]: { points: '', couponId: '' } }));
+      setPaymentAmounts((current) => ({ ...current, [selectedVisitId]: '' }));
       await Promise.all([refreshPos(), refreshMember(), loadPosTables(), loadVisits(true)]);
-      setNotice(result.visit_completed
-        ? '방문의 모든 주문 결제가 완료되어 테이블 이용을 종료하고 좌석을 비웠습니다.'
-        : '결제를 기록했습니다. 방문에 남은 미결제 주문이 있으면 테이블 이용이 유지됩니다.');
+      setNotice('결제를 기록했습니다.');
     } catch (cause) {
       if (cause instanceof CrmApiError && cause.code === 'ORDER_BENEFIT_ALREADY_APPLIED') {
         setDiscountedOrders(current => ({ ...current, [order.id]: true }));
-        setBenefits(current => ({ ...current, [order.id]: { points: '', useCoupon: false } }));
+        setBenefits(current => ({ ...current, [order.id]: { points: '', couponId: '' } }));
         await Promise.all([refreshPos(), refreshMember()]);
       }
       setError(errorText(cause, 'pos.manage'));
@@ -560,8 +619,9 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     const source_key = cancelKeys.current.get(order.id) || makeKey(); cancelKeys.current.set(order.id, source_key);
     setBusy(true); setError(''); setNotice('');
     try {
-      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/cancel`, { method: 'POST', body: JSON.stringify({ source_key }) });
-      cancelKeys.current.delete(order.id); setNotice('주문을 취소했습니다. 변경 기록이 저장됐습니다.'); await refreshPos();
+      await api(`/stores/${pathId(store.store_id)}/visits/${pathId(selectedVisitId)}/orders/${pathId(order.id)}/cancel`, { method: 'POST', body: JSON.stringify({ source_key, expected_revision: order.revision }) });
+      cancelKeys.current.delete(order.id); setNotice('주문을 취소했습니다. 변경 기록이 저장됐습니다.');
+      await Promise.all([refreshPos(), loadVisits(true), loadPosTables()]);
     } catch (cause) { setError(errorText(cause, 'pos.manage')); }
     finally { setBusy(false); }
   };
@@ -592,7 +652,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [showMenu, setShowMenu] = React.useState(false);
   const [posVisitFilter, setPosVisitFilter] = React.useState('all');
   const visibleVisits = visits.filter(visit => posVisitFilter === 'completed' ? visit.status === 'completed'
-    : visit.status === 'arrived' && (posVisitFilter === 'all' || posVisitFilter === 'arrived' || visit.entry_channel === posVisitFilter));
+    : ['arrived', 'paid'].includes(visit.status) && (posVisitFilter === 'all' || posVisitFilter === 'arrived' || visit.entry_channel === posVisitFilter));
   const visibleArrivals = arrivals.filter(arrival => posVisitFilter === 'all' || arrival.type === posVisitFilter);
   const callTarget = arrivals.find(arrival => arrival.id === callTargetId && arrival.status === 'waiting');
   const focusPayment = (visitId: string) => {
@@ -617,25 +677,28 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   }
   const scheduledTotal = Array.from(scheduledTotals, ([unit, amount]) => currency(amount, unit)).join(' · ');
   const checkoutOrder = openOrders.find(order => order.id === appendOrderId) ?? openOrders[0];
-  const checkoutId = checkoutOrder?.id ?? '';
-  const remaining = checkoutOrder ? orderOutstanding(checkoutOrder) : 0;
+  const checkoutId = selectedVisitId;
+  const remaining = [...scheduledTotals.values()].reduce((sum, value) => sum + value, 0);
   const isSplit = Boolean(splitOrders[checkoutId]);
   const splitAmount = Number(paymentAmounts[checkoutId] || 0);
   const checkoutPayer = payerIds[checkoutId] ?? selectedParticipant?.visit_customer_id ?? '';
   const benefit = benefits[checkoutId];
   const canUseBenefit = checkoutOpen && Boolean(checkoutOrder && memberParticipant && checkoutPayer === memberParticipant.visit_customer_id &&
-    checkoutOrder.currency === 'KRW' && !discountedOrders[checkoutId]);
-  const canUseCoupon = canUseBenefit && Boolean(selectedMember?.available_coupons && selectedMember.welcome_coupon_id);
+    checkoutOrder.currency === 'KRW' && openOrders.some(order => !order.payments.some(payment => payment.points_spent || payment.coupon_discount)));
   const grossPayment = isSplit ? splitAmount : remaining;
+  const availableCoupons = selectedMember?.coupons ?? [];
+  const canUseCoupon = canUseBenefit && availableCoupons.length > 0;
+  const chosenCoupon = canUseCoupon ? availableCoupons.find(item => item.coupon_id === benefit?.couponId) : undefined;
+  const couponDiscount = chosenCoupon && grossPayment >= chosenCoupon.minimum_payment_amount ? chosenCoupon.discount_amount : 0;
   const requestedPoints = Number(benefit?.points || 0);
-  const discount = canUseCoupon && benefit?.useCoupon && grossPayment >= 10000 ? 1000
-    : canUseBenefit && requestedPoints % 100 === 0 && requestedPoints <= Math.min(selectedMember?.points_balance ?? 0, Math.floor(grossPayment / 10)) ? requestedPoints : 0;
-  const canPay = checkoutOpen && Boolean(checkoutOrder && remaining > 0 && posVisit?.visit.status === 'arrived') && !busy
+  const discount = couponDiscount + (canUseBenefit && requestedPoints % 100 === 0
+    && requestedPoints <= Math.min(selectedMember?.points_balance ?? 0, Math.floor((grossPayment - couponDiscount) / 10)) ? requestedPoints : 0);
+  const canPay = checkoutOpen && Boolean(checkoutOrder && scheduledTotals.size === 1 && remaining > 0 && posVisit?.visit.status === 'arrived') && !busy
     && (!isSplit || splitAmount > 0 && splitAmount <= remaining);
   const visibleVisitRows = [
     ...visibleArrivals.map(arrival => ({ time: arrival.time, arrival } as const)),
     ...visibleVisits.map(visit => ({ time: visit.arrived_at, visit } as const)),
-  ].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+  ].sort((a, b) => Number('arrival' in a) - Number('arrival' in b) || Date.parse(a.time) - Date.parse(b.time));
   const rowLayout = { display: 'grid', gridTemplateColumns: '24px minmax(98px, 1fr) 36px 42px repeat(4, minmax(56px, 72px))',
     alignItems: 'center', gap: { xs: .4, sm: .75 }, minWidth: 470, px: .75, py: .75, borderBottom: '1px solid #D1DCF1',
     '& .MuiButton-root': { minWidth: 0, whiteSpace: 'nowrap', borderRadius: 99, px: .4, fontSize: 11 } } as const;
@@ -734,9 +797,9 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               const held = table.is_blocked && !occupied;
               const selected = walkInTable === table.table_id;
               const angle = Number(table.rotation) || 0;
-              const blocked = Boolean(callTarget && (occupied || held || callTarget.party < table.min_capacity || callTarget.party > table.max_capacity));
-              const paid = occupied && table.visit_id === selectedVisitId && pendingOrders.length > 0 && pendingOrders.every(order => order.status === 'paid');
-              const status = tableStates[paid ? 'paid' : occupied ? 'occupied' : held ? 'held' : 'empty'];
+              const ownReservation = callTarget?.type === 'reservation' && table.table_id === callTarget.tableId && table.pos_state === 'empty';
+              const blocked = Boolean(callTarget && (occupied || (held && !ownReservation) || callTarget.party < table.min_capacity || callTarget.party > table.max_capacity));
+              const status = tableStates[table.pos_state ?? (occupied ? 'occupied' : held ? 'held' : 'empty')];
               const customer = table.visit_id ? visitNames[table.visit_id] || visitReferences[table.visit_id]
                 : held ? arrivals.find(item => item.tableId === table.table_id && (item.status === 'called' || Date.parse(item.time) <= Date.now()))?.name : undefined;
               return <Box key={table.table_id} sx={{ position: 'absolute', left: `${Number(table.x) / planWidth * 100}%`, top: `${Number(table.y) / planHeight * 100}%`, width: `${Number(table.width) / planWidth * 100}%`, height: `${Number(table.height) / planHeight * 100}%`, display: 'grid', placeItems: 'center', zIndex: selected ? 2 : 1 }}>
@@ -780,7 +843,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             <Typography variant="body2" fontWeight={800} sx={{ flex: 1, px: 1.25, py: .8, bgcolor: '#E4ECF8', borderRadius: 1 }}>
               {todayTotals ? `오늘 방문 ${todayTotals.visitor_count.toLocaleString('ko-KR')}명 · ${todayTotals.visit_count.toLocaleString('ko-KR')}팀` : '오늘 방문 —'}
             </Typography>
-            <Button size="small" variant="outlined" disabled>+ 현장 방문</Button>
+            <Button size="small" variant="outlined" disabled={busy} onClick={() => setRegistration({ name: '', count: '1', key: makeKey() })}>+ 현장 방문</Button>
           </Stack>
           <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', bgcolor: '#F3F6FC', borderRadius: '12px' }}>
           <Box sx={{ flex: 1, overflowX: 'auto', ...(!visibleVisitRows.length && { display: 'grid', placeItems: 'center', minHeight: 152 }) }}>
@@ -789,22 +852,23 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               if ('arrival' in row) {
                 const { arrival } = row;
                 const called = arrival.status === 'called';
-                const waiting = arrival.type === 'waitlist';
-                const canAdmit = waiting ? called : Boolean(arrival.tableId && Date.parse(arrival.time) <= Date.now());
+                const expired = called && arrival.deadline != null && clock >= arrival.deadline;
+                const canAdmit = called && !expired;
                 return <Box key={arrival.id} sx={rowLayout}>
-                  <Typography variant="caption" aria-label="전체 방문 순번 미제공" textAlign="center">—</Typography>
+                  <Typography variant="caption" textAlign="center">{arrival.receiptNumber ?? '—'}</Typography>
                   <Typography variant="body2" fontWeight={800} noWrap title={arrival.name}>{arrival.name}</Typography>
                   <Typography variant="caption">{arrival.party}명</Typography><Typography variant="caption">{posClock(arrival.time)}</Typography>
-                  <Button variant="outlined" disabled={busy || !waiting || called} sx={called ? stateButtonStyle(tableStates.held.color) : undefined}
-                    onClick={() => setCallTargetId(arrival.id)}>{called ? '입장 대기' : '호출'}</Button>
+                  <Button variant="outlined" color={expired ? 'error' : 'primary'} disabled={busy || (!expired && !arrival.canCall)}
+                    sx={called && !expired ? stateButtonStyle(tableStates.held.color) : undefined}
+                    onClick={() => expired ? void handleArrival(arrival, 'call-expire') : setCallTargetId(arrival.id)}>{expired ? '호출 만료' : called ? '호출 완료' : '호출'}</Button>
                   <Button variant="outlined" disabled={busy || !canAdmit} onClick={() => void handleArrival(arrival, 'admit')}>이용 중</Button>
                   <Button variant="outlined" disabled>결제</Button><Button variant="outlined" disabled>이용 완료</Button>
                 </Box>;
               }
               const { visit } = row;
               const selected = selectedVisitId === visit.id;
-              const arrived = visit.status === 'arrived';
-              const paid = selected && pendingOrders.length > 0 && pendingOrders.every(order => order.status === 'paid');
+              const arrived = visit.status === 'arrived' || visit.status === 'paid';
+              const paid = visit.status === 'paid';
               const select = () => {
                 setCallTargetId(''); setCheckoutVisitId(''); setSelectedVisitId(visit.id);
                 setWalkInTable(posTables.find(table => table.visit_id === visit.id)?.table_id ?? '');
@@ -812,17 +876,17 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               const display = visitNames[visit.id] || visitReferences[visit.id] || (visit.entry_channel === 'walk_in' ? '현장 방문' : visit.entry_channel === 'waitlist' ? '웨이팅 방문' : '예약 방문');
               return <Box key={visit.id} sx={{ ...rowLayout, bgcolor: selected ? '#E4EDFA' : undefined, cursor: busy ? 'default' : 'pointer' }}
                 onClick={event => { if (!busy && !(event.target as HTMLElement).closest('button')) select(); }}>
-                <Typography variant="caption" aria-label="전체 방문 순번 미제공" textAlign="center">—</Typography>
+                <Typography variant="caption" textAlign="center">{visit.receipt_number ?? '—'}</Typography>
                 <Button color="inherit" aria-pressed={selected} disabled={busy} onClick={select} sx={{ justifyContent: 'flex-start' }}>
                   <Typography variant="body2" fontWeight={800} noWrap title={display}>{display}</Typography>
                 </Button>
                 <Typography variant="caption">{visit.party_size}명</Typography><Typography variant="caption">{posClock(visit.arrived_at)}</Typography>
                 <Button variant="outlined" disabled>호출</Button>
                 <Button variant="outlined" disabled sx={arrived && !paid ? stateButtonStyle(tableStates.occupied.color) : undefined}>이용 중</Button>
-                <Button variant="outlined" disabled={busy || !arrived} onClick={() => focusPayment(visit.id)}
+                <Button variant="outlined" disabled={busy || !visit.can_pay} onClick={() => focusPayment(visit.id)}
                   sx={paid ? stateButtonStyle(tableStates.paid.color) : undefined}>{paid ? '결제 완료' : '결제'}</Button>
-                <Button variant="outlined" disabled={busy || !arrived || !selected || posVisit?.visit.visit_id !== visit.id}
-                  onClick={() => setConfirmDepart(true)}>{arrived ? '이용 완료' : '완료'}</Button>
+                <Button variant="outlined" disabled={busy || (!visit.can_depart && !visit.can_cancel)}
+                  onClick={() => { setSelectedVisitId(visit.id); if (visit.can_cancel) setCancelVisitReason(''); else setConfirmDepart(true); }}>{visit.can_cancel ? '방문 취소' : arrived ? '이용 완료' : '완료'}</Button>
               </Box>;
             })}
           </Box>
@@ -850,7 +914,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                 }}>고객 조회·선택</Button>
               </Stack>
             </Stack>
-            {!canAssignMember && <Typography variant="caption" color="text.secondary">결제 고객으로 지정하려면 빈 테이블 또는 이용 중인 방문을 선택해 주세요.</Typography>}
+            {!canAssignMember && <Typography variant="caption" color="text.secondary">회원 조회·가입은 바로 할 수 있습니다. 결제 고객 지정은 테이블이나 이용 중인 방문을 선택해 주세요.</Typography>}
           </Paper>}
           {!showMenu && participants.length > 0 && <Stack direction="row" flexWrap="wrap" gap={.5} sx={{ mb: 1 }}>
             {participants.map(customer => <Button key={customer.visit_customer_id} size="small" disabled={busy || !canAssignMember}
@@ -882,24 +946,29 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
           </Box> : <>
             <Box sx={{ flex: 1, minHeight: 125, maxHeight: { xs: '42dvh', lg: '30dvh' }, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
             <Box sx={{ my: 'auto', flexShrink: 0 }}>
-            {!currentOrders.length && !lines.length && <PosEmpty icon="tray" roundIcon minHeight={0} title="메뉴를 선택해 주문을 시작하세요."
+            {!pendingOrders.some(order => order.items.some(item => item.status !== 'cancelled')) && <PosEmpty icon="tray" roundIcon minHeight={0} title="메뉴를 선택해 주문을 시작하세요."
               action={<Button variant="outlined" onClick={() => setShowMenu(true)}>메뉴 선택하기</Button>} />}
-            {lines.map(line => {
-              const item = posMenu.find(menu => menu.menu_item_id === line.menu_item_id);
-              return item && <Box key={line.menu_item_id} sx={menuRow}>
-                <Typography variant="body2" fontWeight={800}>{item.name}</Typography>
-                <Typography variant="body2">{currency(item.current_price, item.currency)}</Typography>
+            {pendingOrders.flatMap(order => order.items.filter(line => line.status !== 'cancelled').map(line => {
+              const unpaid = order.status === 'placed' && !line.payment_allocations.length && (!order.payments.length || order.menu_refund_supported);
+              const editable = posVisit?.visit.status === 'arrived' && unpaid && !busy;
+              return <Box key={line.id} sx={menuRow}>
+                <Typography variant="body2" fontWeight={800}>{line.name}</Typography>
+                <Typography variant="body2">{currency(line.unit_price, order.currency)}</Typography>
                 <Stack direction="row" justifyContent="center" alignItems="center">
-                  <IconButton size="small" aria-label={item.name + ' 수량 감소'} disabled>−</IconButton>
-                  <Typography variant="body2">{line.quantity}</Typography>
-                  <IconButton size="small" aria-label={item.name + ' 수량 증가'} disabled>+</IconButton>
+                  <IconButton size="small" aria-label={line.name + ' 수량 감소'} disabled={!editable || Number(line.quantity) <= 1} onClick={() => void changeOrderLine(order, line, Number(line.quantity) - 1)}>−</IconButton>
+                  <Typography variant="body2">{Number(line.quantity)}</Typography>
+                  <IconButton size="small" aria-label={line.name + ' 수량 증가'} disabled={!editable} onClick={() => void changeOrderLine(order, line, Number(line.quantity) + 1)}>+</IconButton>
                 </Stack>
-                <Button size="small" color="error" disabled>삭제</Button>
+                {unpaid ? <Button size="small" color="error" disabled={!editable} onClick={() => void changeOrderLine(order, line, 0)}>삭제</Button>
+                  : <Button size="small" color="error" disabled={busy || Number(line.refundable_amount) <= 0} onClick={() => {
+                    setRefundTarget({ orderId: order.id, path: `items/${pathId(line.id)}`, refundable: line.refundable_amount, currency: order.currency });
+                    setRefundAmount(line.refundable_amount); setRefundReason('');
+                  }}>{Number(line.refundable_amount) <= 0 && Number(line.refunded_cash_amount) > 0 ? '환불 완료' : '환불'}</Button>}
               </Box>;
-            })}
+            }))}
             </Box></Box>
             <Stack sx={{ mt: 'auto', pt: 1.5 }} gap={.5}>
-              <Stack direction="row" justifyContent="space-between"><Typography>주문 수량</Typography><Typography fontWeight={800}>{posVisit && !currentOrders.length ? '0개' : '—'}</Typography></Stack>
+              <Stack direction="row" justifyContent="space-between"><Typography>주문 수량</Typography><Typography fontWeight={800}>{posVisit ? `${Number(posVisit.total_quantity)}개` : '—'}</Typography></Stack>
               <Stack direction="row" justifyContent="space-between" sx={{ mt: .75, p: 1.25, borderRadius: '10px', bgcolor: '#DEE9FC' }}>
                 <Typography fontWeight={900}>결제 예정 금액</Typography><Typography fontWeight={900}>{scheduledTotal || '—'}</Typography>
               </Stack>
@@ -915,22 +984,21 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             <Stack direction="row" justifyContent="space-between"><Typography variant="body2">사용 가능 쿠폰</Typography><Typography variant="body2">{selectedMember ? `${selectedMember.available_coupons}장` : '—'}</Typography></Stack>
             <Box sx={{ ...benefitFieldRow, display: 'grid', gap: 1, gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
               <TextField fullWidth size="small" value={benefit?.points ? Number(benefit.points).toLocaleString('ko-KR') : ''} placeholder="포인트 사용"
-                disabled={busy || !canUseBenefit || (selectedMember?.points_balance ?? 0) < 100 || benefit?.useCoupon}
+                disabled={busy || !canUseBenefit || (selectedMember?.points_balance ?? 0) < 100}
                 onChange={event => {
                   const points = event.target.value.replaceAll(',', '');
-                  if (/^\d{0,10}$/.test(points)) setBenefits(current => ({ ...current, [checkoutId]: { points, useCoupon: false } }));
+                  if (/^\d{0,10}$/.test(points)) setBenefits(current => ({ ...current, [checkoutId]: { points, couponId: current[checkoutId]?.couponId ?? '' } }));
                 }}
                 InputProps={{ endAdornment: <InputAdornment position="end" sx={{ ml: '10px' }}>P</InputAdornment> }}
                 inputProps={{ inputMode: 'numeric', 'aria-label': '포인트 사용' }} sx={{ '& input': { textAlign: benefit?.points ? 'right' : 'left' }, '& input.MuiInputBase-inputAdornedEnd': { pr: 0 } }} />
-              <TextField fullWidth select size="small" value={canUseCoupon && benefit?.useCoupon ? 'welcome' : ''}
+              <TextField fullWidth select size="small" value={chosenCoupon?.coupon_id ?? ''}
                 SelectProps={{ displayEmpty: true, SelectDisplayProps: { 'aria-label': '쿠폰 선택' },
-                  renderValue: value => value === 'welcome' ? '가입 쿠폰 · 1,000원 할인' : '쿠폰 선택' }}
+                  renderValue: () => chosenCoupon ? `${chosenCoupon.name} · ${chosenCoupon.discount_amount.toLocaleString('ko-KR')}원 할인` : '쿠폰 선택' }}
                 disabled={busy || !canUseCoupon} onChange={event => setBenefits(current => ({
-                  ...current, [checkoutId]: { points: '', useCoupon: event.target.value === 'welcome' },
-                }))}><MenuItem value="">사용 안 함</MenuItem><MenuItem value="welcome">가입 쿠폰 · 1,000원 할인</MenuItem></TextField>
+                  ...current, [checkoutId]: { points: current[checkoutId]?.points ?? '', couponId: event.target.value },
+                }))}><MenuItem value="">사용 안 함</MenuItem>{availableCoupons.map(coupon =>
+                  <MenuItem key={coupon.coupon_id} value={coupon.coupon_id}>{coupon.name} · {coupon.discount_amount.toLocaleString('ko-KR')}원 할인</MenuItem>)}</TextField>
             </Box>
-            {Boolean(selectedMember?.available_coupons && !selectedMember.welcome_coupon_id) &&
-              <Typography variant="caption" color="text.secondary">현재 조회 API는 기존 쿠폰의 수량만 제공합니다.</Typography>}
           </Stack>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
             <Stack direction="row" alignItems="center" gap={1}><PosGlyph name="card" /><Typography component="h2" variant="h6" fontWeight={900}>결제</Typography></Stack>
@@ -944,25 +1012,22 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                 <Box><Typography variant="body2">{payment.method_code} · {payment.status} · {currency(payment.amount, payment.currency)}</Typography>
                 <Typography variant="caption" color="text.secondary">환불 {currency(payment.refunded_amount ?? '0', payment.currency)} · 환불 가능 {currency(payment.refundable_amount ?? payment.amount, payment.currency)}</Typography></Box>
                 {Number(payment.refundable_amount ?? 0) > 0 && payment.status === 'paid' && <Button size="small" color="error" variant="outlined"
-                  onClick={() => { setRefundTarget({ orderId: order.id, payment }); setRefundAmount(payment.refundable_amount); setRefundReason(''); }}>환불</Button>}
+                  onClick={() => { setRefundTarget({ orderId: order.id, path: `payments/${pathId(payment.id)}`, refundable: payment.refundable_amount, currency: payment.currency }); setRefundAmount(payment.refundable_amount); setRefundReason(''); }}>환불</Button>}
               </Stack>)}
             </Box>)}
           </Collapse>
           {checkoutOpen && checkoutOrder ? <Stack spacing={1.15}>
-            {openOrders.length > 1 && <TextField select size="small" label="결제할 주문" value={checkoutId} disabled={busy}
-              onChange={event => setAppendOrderId(event.target.value)}>
-              {openOrders.map(order => <MenuItem key={order.id} value={order.id}>{posClock(order.ordered_at)} · {currency(order.net_amount, order.currency)}</MenuItem>)}
-            </TextField>}
-            <Stack direction="row" justifyContent="space-between"><Typography>주문 합계</Typography><Typography>{currency(checkoutOrder.net_amount, checkoutOrder.currency)}</Typography></Stack>
+            <Stack direction="row" justifyContent="space-between"><Typography>주문 합계</Typography><Typography>{currency(pendingOrders.reduce((sum, order) => sum + Number(order.net_amount), 0), checkoutOrder.currency)}</Typography></Stack>
+            <Stack direction="row" justifyContent="space-between"><Typography>남은 결제 금액</Typography><Typography>{scheduledTotal}</Typography></Stack>
             <Stack direction="row" justifyContent="space-between"><Typography>할인 금액</Typography><Typography>{currency(-discount, checkoutOrder.currency)}</Typography></Stack>
             <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1.15, bgcolor: '#DEE9FC', borderRadius: 2 }}>
               <Typography fontWeight={900}>결제 금액</Typography>
-              <Typography variant="h5" fontWeight={900}>{currency(Math.max(0, remaining - discount), checkoutOrder.currency)}</Typography>
+              <Typography variant="h5" fontWeight={900}>{currency(Math.max(0, grossPayment - discount), checkoutOrder.currency)}</Typography>
             </Stack>
             {participants.length > 0 && <TextField fullWidth select size="small" label="결제자 귀속" value={checkoutPayer} disabled={busy}
               onChange={event => {
                 setPayerIds(current => ({ ...current, [checkoutId]: event.target.value }));
-                setBenefits(current => ({ ...current, [checkoutId]: { points: '', useCoupon: false } }));
+                setBenefits(current => ({ ...current, [checkoutId]: { points: '', couponId: '' } }));
               }}><MenuItem value="">미귀속 · 단체 결제</MenuItem>{participants.map(customer =>
                 <MenuItem key={customer.visit_customer_id} value={customer.visit_customer_id}>{customer.display_name}</MenuItem>)}</TextField>}
             {isSplit && <TextField fullWidth size="small" placeholder="이번 결제 금액 (할인 전)" value={paymentAmounts[checkoutId] || ''}
@@ -975,14 +1040,32 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               <Button variant="contained" disabled={!canPay} onClick={() => void recordPayment(checkoutOrder, 'card', !isSplit)}
                 sx={{ bgcolor: '#102841' }}>카드 결제</Button>
             </Box>
-            {discountedOrders[checkoutId] && <Typography variant="caption">이 주문에는 혜택이 이미 적용됐습니다.</Typography>}
-            <Typography variant="caption" color="text.secondary">현재 서버는 마지막 미결제 주문을 결제하면 방문과 좌석 이용도 종료합니다.</Typography>
             {checkoutOrder.payments.length === 0 && <Button color="error" size="small" disabled={busy}
               sx={{ alignSelf: 'flex-start' }} onClick={() => setOrderToCancel(checkoutOrder)}>주문 취소</Button>}
           </Stack> : <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{checkoutOpen && pendingOrders.length && pendingOrders.every(order => order.status === 'paid')
             ? '결제가 완료되었습니다.' : '주문 입력에서 결제하기를 누르면 금액이 표시됩니다.'}</Typography>}
         </CardContent></Card>
       </Box>
+      <Dialog open={Boolean(registration)} onClose={() => !busy && setRegistration(undefined)} fullWidth maxWidth="xs">
+        <Box component="form" onSubmit={registerArrival}>
+          <DialogTitle>현장 방문 등록</DialogTitle>
+          <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
+            <TextField label="고객 이름 또는 호칭" value={registration?.name ?? ''} inputProps={{ maxLength: 120 }}
+              onChange={event => setRegistration(current => current && { ...current, name: event.target.value })} />
+            <TextField label="방문 인원" value={registration?.count ?? ''} type="number" required inputProps={{ min: 1, step: 1 }}
+              onChange={event => setRegistration(current => current && { ...current, count: event.target.value })} />
+            {error && <Alert severity="error">{error}</Alert>}
+          </Stack></DialogContent>
+          <DialogActions><Button disabled={busy} onClick={() => setRegistration(undefined)}>취소</Button><Button type="submit" disabled={busy} variant="contained">등록</Button></DialogActions>
+        </Box>
+      </Dialog>
+      <Dialog open={cancelVisitReason !== null} onClose={() => !busy && setCancelVisitReason(null)} fullWidth maxWidth="xs">
+        <DialogTitle>방문 취소</DialogTitle>
+        <DialogContent><TextField autoFocus fullWidth label="취소 사유" value={cancelVisitReason ?? ''} inputProps={{ maxLength: 500 }}
+          onChange={event => setCancelVisitReason(event.target.value)} />{error && <Alert severity="error">{error}</Alert>}</DialogContent>
+        <DialogActions><Button disabled={busy} onClick={() => setCancelVisitReason(null)}>닫기</Button>
+          <Button disabled={busy || !cancelVisitReason?.trim()} color="error" variant="contained" onClick={() => void cancelVisit()}>방문 취소</Button></DialogActions>
+      </Dialog>
       <Dialog open={walkInOpen && Boolean(selectedTable)} onClose={closeWalkIn} maxWidth={false} PaperProps={{ sx: posDialogPaper }} aria-labelledby="pos-walk-in-title">
         <DialogTitle id="pos-walk-in-title" sx={posDialogTitle}>
           <Stack direction="row" alignItems="center" gap={1}><PosGlyph name="table" />{selectedTable?.label} 이용 시작</Stack>
@@ -1017,12 +1100,12 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
       </Dialog>
       {memberPicker === memberScope && <PosMemberPicker base={memberBase} canAssignMember={canAssignMember} existingVisit={Boolean(selectedVisitId)} preferredCustomerId={pickerCustomerId}
         participants={participants} walkInCustomer={customers.find(customer => customer.id === walkInCustomerId)}
-        onClose={() => setMemberPicker('')} onSelect={selectMember} />}
+        onClose={() => setMemberPicker('')} onSelect={connectMember} onRegistered={registerSelection} />}
       <Dialog open={Boolean(refundTarget)} onClose={() => { if (!busy) setRefundTarget(null); }} fullWidth maxWidth="xs">
         <DialogTitle>결제 환불</DialogTitle>
         <DialogContent><Stack spacing={1.5} sx={{ pt: 1 }}>
-          <Typography variant="body2" color="text.secondary">환불 가능 금액: {refundTarget && currency(refundTarget.payment.refundable_amount, refundTarget.payment.currency)}</Typography>
-          <TextField autoFocus fullWidth size="small" type="number" label="환불 금액" value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputProps={{ min: 0.01, max: refundTarget?.payment.refundable_amount, step: '0.01' }} />
+          <Typography variant="body2" color="text.secondary">환불 가능 금액: {refundTarget && currency(refundTarget.refundable, refundTarget.currency)}</Typography>
+          <TextField autoFocus fullWidth size="small" type="number" label="환불 금액" value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputProps={{ min: 0.01, max: refundTarget?.refundable, step: '0.01' }} />
           <TextField fullWidth size="small" label="환불 사유" value={refundReason} onChange={(event) => setRefundReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline minRows={2} />
         </Stack></DialogContent>
         <DialogActions><Button disabled={busy} onClick={() => setRefundTarget(null)}>닫기</Button><Button color="error" variant="contained" disabled={busy || !refundAmount || !refundReason.trim()} onClick={() => void refundPayment()}>{busy ? '처리 중…' : '환불 기록'}</Button></DialogActions>
@@ -1082,34 +1165,40 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   </Stack>;
 }
 
-function PosMemberPicker({ base, canAssignMember, existingVisit, participants, preferredCustomerId, walkInCustomer, onSelect, onClose }: {
+function PosMemberPicker({ base, canAssignMember, existingVisit, participants, preferredCustomerId, walkInCustomer, onSelect, onRegistered, onClose }: {
   base: string;
   canAssignMember: boolean;
   existingVisit: boolean;
   participants: VisitCustomer[];
   preferredCustomerId: string;
   walkInCustomer?: Customer;
-  onSelect: (member: PosMember) => void;
+  onSelect: (member: PosMember) => Promise<void>;
+  onRegistered: (member: PosMember) => Promise<void>;
   onClose: () => void;
 }) {
   const [phone, setPhone] = React.useState('');
   const [name, setName] = React.useState('');
   const [customerId, setCustomerId] = React.useState(preferredCustomerId || walkInCustomer?.id || (participants.length === 1 ? participants[0].store_customer_id : ''));
   const [member, setMember] = React.useState<PosMember>();
+  const [registered, setRegistered] = React.useState<PosMember>();
   const [phase, setPhase] = React.useState<'lookup' | 'missing' | 'register'>('lookup');
   const [confirmed, setConfirmed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [invalidPhone, setInvalidPhone] = React.useState(false);
-  const selectable = canAssignMember && member?.status === 'active' && (!preferredCustomerId || member.store_customer_id === preferredCustomerId)
-    && (!existingVisit || participants.some(customer => customer.store_customer_id === member.store_customer_id));
-  const canRegister = canAssignMember && (!existingVisit || participants.length > 0);
+  const selectable = canAssignMember && member?.status === 'active';
+  const selectFoundMember = async (found: PosMember) => {
+    setBusy(true); setError('');
+    try { await onSelect(found); }
+    catch (cause) { setError(errorText(cause, 'pos.manage')); }
+    finally { setBusy(false); }
+  };
   const matchedName = participants.find(customer => customer.store_customer_id === customerId)?.display_name ?? walkInCustomer?.display_name;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    if (phase === 'register' && (!canRegister || !confirmed || !name.trim() || (existingVisit && !customerId))) return;
+    if (phase === 'register' && !registered && (!confirmed || !name.trim())) return;
     const normalized = phone.trim().replace(/[\s()-]/g, '');
     if (!/^01[016789]\d{7,8}$/.test(normalized)) {
       setInvalidPhone(true);
@@ -1117,14 +1206,15 @@ function PosMemberPicker({ base, canAssignMember, existingVisit, participants, p
     }
     setError(''); setInvalidPhone(false); setBusy(true);
     try {
-      const result = await api<PosMember>(phase === 'register' ? base : `${base}/lookup`, {
+      const result = registered ?? await api<PosMember>(phase === 'register' ? base : `${base}/lookup`, {
         method: 'POST',
         body: JSON.stringify(phase === 'register'
           ? { phone: normalized, name: name.trim(), customer_confirmed: true, store_customer_id: customerId || undefined }
           : { phone: normalized }),
       });
-      if (phase === 'register' && result.status === 'active' && (!existingVisit || result.store_customer_id === customerId)) {
-        onSelect(result);
+      if (phase === 'register') {
+        setRegistered(result);
+        await onRegistered(result);
         return;
       }
       setMember(result); setPhase('lookup');
@@ -1165,16 +1255,16 @@ function PosMemberPicker({ base, canAssignMember, existingVisit, participants, p
           {phase === 'missing' && <Box sx={{ py: 3, textAlign: 'center', color: '#536478' }}>
             <CrmGlyph name="people" size={34} />
             <Typography fontWeight={900} color="text.primary" sx={{ mt: .5 }}>조회된 회원이 없습니다.</Typography>
-            <Typography variant="body2" sx={{ mt: .5 }}>{canRegister ? '신규 회원으로 등록하시겠습니까?' : '현재 방문에는 새 회원을 연결할 수 없습니다.'}</Typography>
+            <Typography variant="body2" sx={{ mt: .5 }}>신규 회원으로 등록하시겠습니까?</Typography>
           </Box>}
-          {!canAssignMember && <Typography variant="body2" color="text.secondary">결제 고객 지정이나 회원 등록을 하려면 빈 테이블 또는 이용 중인 방문을 선택해 주세요.</Typography>}
           {phase === 'register' && <>
-            {existingVisit && <TextField select fullWidth required size="small" label="연결할 방문 고객" value={customerId} disabled={busy || Boolean(preferredCustomerId)}
+            {existingVisit && participants.length > 0 && <TextField select fullWidth size="small" label="연결할 방문 고객" value={customerId} disabled={busy || Boolean(registered) || Boolean(preferredCustomerId)}
               onChange={event => {
                 const id = event.target.value;
                 setCustomerId(id); setName(participants.find(customer => customer.store_customer_id === id)?.display_name ?? '');
                 setConfirmed(false);
               }}>
+              <MenuItem value="">신규 고객으로 연결</MenuItem>
               {participants.map(customer => <MenuItem key={customer.store_customer_id} value={customer.store_customer_id}>{customer.display_name}</MenuItem>)}
             </TextField>}
             <Typography variant="body2" color="text.secondary">고객 이름</Typography>
@@ -1190,22 +1280,20 @@ function PosMemberPicker({ base, canAssignMember, existingVisit, participants, p
           {member && <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#F0F5FE' }}>
             <Typography fontWeight={800}>{member.name}</Typography>
             <Typography variant="body2" color="text.secondary">{selectable ? '고객 이름을 확인한 뒤 선택해 주세요.' :
-              member.status !== 'active' ? '비활성 회원은 선택할 수 없습니다.' :
-                preferredCustomerId && member.store_customer_id !== preferredCustomerId ? '조회한 회원이 선택한 방문 고객과 다릅니다.' :
-                canAssignMember ? '이 회원은 현재 방문에 연결되어 있지 않습니다.' : '회원 정보를 조회했습니다.'}</Typography>
+              member.status !== 'active' ? '비활성 회원은 선택할 수 없습니다.' : '회원 정보를 조회했습니다.'}</Typography>
           </Paper>}
           {error && <Alert severity="error">{error}</Alert>}
           {phase === 'missing' ? <>
-            <Button fullWidth variant="contained" sx={{ ...posDialogButton, bgcolor: '#102841' }} disabled={busy || !canRegister} onClick={() => {
+            <Button fullWidth variant="contained" sx={{ ...posDialogButton, bgcolor: '#102841' }} disabled={busy} onClick={() => {
               setPhase('register'); setConfirmed(false); setName(matchedName ?? '');
             }}>회원가입</Button>
             <Button fullWidth variant="outlined" sx={posDialogButton} disabled={busy} onClick={resetLookup}>다시 조회</Button>
           </> : phase === 'register' ? <>
             <Button fullWidth type="submit" variant="contained" sx={{ ...posDialogButton, bgcolor: '#102841' }}
-              disabled={busy || !canRegister || !confirmed || !name.trim() || (existingVisit && !customerId)}>회원가입</Button>
-            <Button fullWidth variant="outlined" sx={posDialogButton} disabled={busy} onClick={() => { setError(''); setPhase('missing'); }}>이전으로</Button>
+              disabled={busy || (!registered && (!confirmed || !name.trim()))}>{registered ? '방문 연결 다시 시도' : '회원가입'}</Button>
+            <Button fullWidth variant="outlined" sx={posDialogButton} disabled={busy} onClick={onClose}>취소</Button>
           </> : member ? <Button fullWidth variant="contained" sx={{ ...posDialogButton, bgcolor: '#102841' }}
-            disabled={busy || !selectable} onClick={() => onSelect(member)}>이 고객 선택</Button>
+            disabled={busy || !selectable} onClick={() => void selectFoundMember(member)}>이 고객 선택</Button>
             : <Button fullWidth type="submit" variant="contained" sx={{ ...posDialogButton, bgcolor: '#102841' }} disabled={busy}>고객 조회</Button>}
         </Stack>
       </DialogContent>

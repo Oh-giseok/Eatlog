@@ -165,6 +165,8 @@ def create_phone_reservation(
                VALUES (%s,%s,%s,'phone_reservation_created','confirmed',%s)""",
             (uuid4(), reservation_id, account["id"], now),
         )
+        booking_storage.register_pos_arrival(conn, store_id, "reservation", request.party_size,
+                                             now, reservation_id=reservation_id)
         return ReservationState(reservation_id=reservation_id, store_id=store_id, status="confirmed")
 
 
@@ -256,7 +258,17 @@ def response(conn, row) -> ReservationState:
     )
 
 
+def reservation_pos_call(conn, store_id, reservation_id):
+    return conn.execute(
+        """SELECT id,call_expires_at FROM pos_arrivals WHERE store_id=%s AND reservation_id=%s
+           AND called_at IS NOT NULL AND cancelled_at IS NULL AND visit_id IS NULL""",
+        (store_id, reservation_id),
+    ).fetchone()
+
+
 def expire_confirmed(conn, row, actor_id: UUID, now: datetime):
+    if reservation_pos_call(conn, row["store_id"], row["id"]):
+        raise conflict("RESERVATION_POS_CALL_ACTIVE")
     if row["status"] == ReservationStatus.GRACE_EXPIRED.value:
         return row
     if row["status"] != ReservationStatus.CONFIRMED.value:
@@ -374,13 +386,17 @@ def admit_reservation(
     # late admission must not restore an expired reservation's blocking seat.
     with transaction(store_id, account["id"]) as (conn, now):
         row = lock_reservation(conn, store_id, reservation_id)
-        if row["status"] == ReservationStatus.CONFIRMED.value and row["grace_deadline"] is not None and now >= row["grace_deadline"]:
+        if (row["status"] == ReservationStatus.CONFIRMED.value and row["grace_deadline"] is not None
+                and now >= row["grace_deadline"] and not reservation_pos_call(conn, store_id, reservation_id)):
             expire_confirmed(conn, row, account["id"], now)
     with transaction(store_id, account["id"]) as (conn, now):
         row = lock_reservation(conn, store_id, reservation_id)
         if row["status"] == ReservationStatus.ADMITTED.value:
             return response(conn, row)
-        if row["status"] == ReservationStatus.CONFIRMED.value:
+        pos_call = reservation_pos_call(conn, store_id, reservation_id)
+        if pos_call and now >= pos_call["call_expires_at"]:
+            raise conflict("ARRIVAL_CALL_EXPIRED_PENDING")
+        if row["status"] == ReservationStatus.CONFIRMED.value and not pos_call:
             if now < row["scheduled_start"]:
                 raise conflict("RESERVATION_NOT_STARTED")
             if row["grace_deadline"] is None:
@@ -390,7 +406,7 @@ def admit_reservation(
                 raise conflict("RESERVATION_GRACE_ELAPSED_RETRY")
         if row["status"] not in {ReservationStatus.CONFIRMED.value, ReservationStatus.GRACE_EXPIRED.value}:
             raise conflict("RESERVATION_STATE_CONFLICT")
-        late = row["status"] == ReservationStatus.GRACE_EXPIRED.value
+        late = row["status"] == ReservationStatus.GRACE_EXPIRED.value and not pos_call
         if late:
             if request.table_id is None:
                 raise conflict("LATE_ADMISSION_TABLE_REQUIRED")
@@ -423,9 +439,21 @@ def admit_reservation(
                 raise conflict("RESERVATION_SEAT_WINDOW_ENDED")
             if request.table_id is not None and request.table_id != allocated["resource_id"]:
                 raise conflict("RESERVATION_TABLE_MISMATCH")
+            # Planned reservation windows do not release a live visit or called party.
+            if conn.execute(
+                """SELECT 1 FROM seat_allocations a
+                   JOIN seating_resources assigned ON assigned.id=a.resource_id
+                   JOIN seating_resources target ON target.id=%s
+                   WHERE a.store_id=%s AND a.id<>%s AND a.is_blocking
+                     AND a.status IN ('called_hold','occupied')
+                     AND (assigned.id=target.id OR assigned.parent_resource_id=target.id
+                          OR target.parent_resource_id=assigned.id) LIMIT 1""",
+                (allocated["resource_id"], store_id, allocated["id"]),
+            ).fetchone():
+                raise conflict("TABLE_UNAVAILABLE")
             decision = reservation_transition(
-                ReservationStatus.CONFIRMED, ReservationStatus.ADMITTED,
-                admission_confirmed=True,
+                ReservationStatus(row["status"]), ReservationStatus.ADMITTED,
+                admission_confirmed=True, seat_available=True,
             )
         if decision.outcome is not TransitionOutcome.ALLOWED or not decision.create_visit:
             raise conflict("RESERVATION_STATE_CONFLICT")
@@ -458,6 +486,8 @@ def admit_reservation(
                 (visit_id, now, allocated["id"]),
             )
         conn.execute("UPDATE reservations SET status='admitted' WHERE id=%s AND store_id=%s", (reservation_id, store_id))
+        conn.execute("UPDATE pos_arrivals SET visit_id=%s WHERE store_id=%s AND reservation_id=%s",
+                     (visit_id, store_id, reservation_id))
         conn.execute(
             """INSERT INTO reservation_events
                (id,reservation_id,actor_account_id,event_type,from_status,to_status,occurred_at)
@@ -511,6 +541,8 @@ def confirm_reservation_no_show(
         row = lock_reservation(conn, store_id, reservation_id)
         if row["status"] == ReservationStatus.NO_SHOW.value:
             return response(conn, row)
+        if reservation_pos_call(conn, store_id, reservation_id):
+            raise conflict("RESERVATION_POS_CALL_ACTIVE")
         if row["status"] == ReservationStatus.CONFIRMED.value:
             row = expire_confirmed(conn, row, account["id"], now)
         if row["status"] != ReservationStatus.GRACE_EXPIRED.value or existing_visit(conn, store_id, reservation_id):

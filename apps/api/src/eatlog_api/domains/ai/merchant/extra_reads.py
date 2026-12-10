@@ -45,12 +45,12 @@ def customer_name_candidates(account_id, store_id, query: str, offset: int = 0):
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account_id, store_id, "crm.customers.read")
         rows = conn.execute(
-            """SELECT sc.id,sc.display_name,sc.status,count(DISTINCT vc.visit_id) AS visit_count,
+            """SELECT sc.id,sc.display_name,sc.status,count(DISTINCT v.id) AS visit_count,
                       count(*) OVER() AS total,
                       max(v.arrived_at) AS last_visited_at
                FROM store_customers sc LEFT JOIN visit_customers vc
                  ON (vc.store_customer_id,vc.store_id)=(sc.id,sc.store_id)
-               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
+               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id) AND v.status<>'cancelled'
                WHERE sc.store_id=%s AND lower(regexp_replace(sc.display_name,'\\s+','','g')) LIKE %s
                GROUP BY sc.id ORDER BY
                  (lower(regexp_replace(sc.display_name,'\\s+','','g'))=%s) DESC,

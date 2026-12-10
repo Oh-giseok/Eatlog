@@ -301,29 +301,19 @@ def prepare_merchant_waitlist(conn, store_id, context, proposal):
                 reject('WAITLIST_CUSTOMER_IDENTITY_CONFLICT')
         before.update(table_id=held['resource_id'], table_label=held['label'], call_expires_at=row['called_at'] + timedelta(minutes=grace))
         return existing_preview(proposal.action, '웨이팅 입장 내용을 확인해 주세요.', before, {**before, 'status': 'admitted'})
-    first = proposal.action == 'call_waitlist'
-    if first and (row['status'] != 'waiting' or not row['is_active']):
+    if proposal.action != 'call_waitlist':
         reject('WAITLIST_STATE_CONFLICT')
-    if not first:
-        if row['status'] != 'call_expired' or row['is_active']:
-            reject('WAITLIST_STATE_CONFLICT')
-        if row['requested_by_account_id'] is None:
-            reject('WAITLIST_RECOVERY_APP_ONLY')
-        if conn.execute(
-            'SELECT 1 FROM waitlist_entries WHERE store_id=%s AND requested_by_account_id=%s AND is_active AND id<>%s LIMIT 1',
-            (store_id, row['requested_by_account_id'], row['id']),
-        ).fetchone():
-            reject('WAITLIST_NEWER_ACTIVE_ENTRY')
+    if row['status'] != 'waiting' or not row['is_active']:
+        reject('WAITLIST_STATE_CONFLICT')
     grace, occupancy = require_call_policy(row)
     table = merchant_table(conn, store_id, proposal.table_id, row['party_size'], now, now + timedelta(minutes=max(grace, occupancy)))
-    if first:
-        resource = conn.execute('SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s', (proposal.table_id, store_id)).fetchone()
-        if resource is None:
-            reject('TABLE_UNAVAILABLE')
-        require_waiting_turn(conn, row, proposal.table_id, resource['min_capacity'], table.max_capacity)
+    resource = conn.execute('SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s', (proposal.table_id, store_id)).fetchone()
+    if resource is None:
+        reject('TABLE_UNAVAILABLE')
+    require_waiting_turn(conn, row, proposal.table_id, resource['min_capacity'], table.max_capacity)
     after = {**before, 'status': 'called', 'table_id': proposal.table_id, 'table_label': table.label,
              'called_at': None, 'call_grace_minutes': grace}
-    return existing_preview(proposal.action, '웨이팅 호출 내용을 확인해 주세요.' if first else '웨이팅 재호출 내용을 확인해 주세요.', before, after)
+    return existing_preview(proposal.action, '웨이팅 호출 내용을 확인해 주세요.', before, after)
 
 
 def prepare_merchant_reservation(conn, store_id, context, proposal):

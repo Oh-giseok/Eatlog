@@ -57,12 +57,12 @@ def get_store_summary(
         visits = conn.execute(
             """SELECT count(*) AS visit_count,
                       count(*) FILTER (WHERE status='completed') AS completed_visit_count
-               FROM visits WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s""",
+               FROM visits WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s""",
             (store_id, start, end),
         ).fetchone()
         channels = conn.execute(
             """SELECT entry_channel,count(*) AS visit_count FROM visits
-               WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s
+               WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s
                GROUP BY entry_channel ORDER BY entry_channel""",
             (store_id, start, end),
         ).fetchall()
@@ -135,7 +135,7 @@ def get_daily_report(
                       count(*) AS visit_count,
                       coalesce(sum(party_size),0) AS visitor_count
                FROM visits
-               WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s
+               WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s
                GROUP BY local_date ORDER BY local_date""",
             (timezone_name, store_id, period_start, period_end),
         ).fetchall()
@@ -277,7 +277,7 @@ def list_visits(
             """SELECT v.id,v.store_id,v.reservation_id,v.waitlist_entry_id,
                       v.entry_channel,v.party_size,v.status,v.arrived_at,v.completed_at
                FROM visits v
-               WHERE v.store_id=%s ORDER BY v.arrived_at DESC,v.id LIMIT %s""",
+               WHERE v.store_id=%s AND v.status<>'cancelled' ORDER BY v.arrived_at DESC,v.id LIMIT %s""",
             (store_id, limit),
         ).fetchall()
 
@@ -378,7 +378,7 @@ def list_customers(
                       max(v.arrived_at) AS last_visited_at
                FROM store_customers sc LEFT JOIN visit_customers vc
                  ON (vc.store_customer_id,vc.store_id)=(sc.id,sc.store_id)
-               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
+               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id) AND v.status<>'cancelled'
                WHERE sc.store_id=%s GROUP BY sc.id
                ORDER BY last_visited_at DESC NULLS LAST,sc.id LIMIT %s""",
             (store_id, limit),

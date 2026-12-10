@@ -332,20 +332,14 @@ class MerchantPrepareTests(unittest.TestCase):
         self.require_waiting_turn.side_effect = HTTPException(409, detail={'code': 'WAITLIST_TURN_NOT_READY'})
         self.reject_action('call_waitlist', 'WAITLIST_TURN_NOT_READY')
 
-    def test_recall_preview(self):
+    def test_recall_expired_app_entry_is_rejected(self):
         self.row.update(status='call_expired', is_active=False)
-        self.rows.append(None)
-        self.assertEqual(self.run_action('recall_waitlist')['after']['status'], 'called')
+        self.reject_action('recall_waitlist', 'WAITLIST_STATE_CONFLICT')
         self.require_waiting_turn.assert_not_called()
-
-    def test_recall_newer_entry(self):
-        self.row.update(status='call_expired', is_active=False)
-        self.rows.append({'exists': 1})
-        self.reject_action('recall_waitlist', 'WAITLIST_NEWER_ACTIVE_ENTRY')
 
     def test_recall_walk_in(self):
         self.row.update(status='call_expired', is_active=False, requested_by_account_id=None)
-        self.reject_action('recall_waitlist', 'WAITLIST_RECOVERY_APP_ONLY')
+        self.reject_action('recall_waitlist', 'WAITLIST_STATE_CONFLICT')
 
     def test_waitlist_admission(self):
         self.row.update(status='called', called_at=self.now)

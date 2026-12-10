@@ -52,7 +52,7 @@ def load_booking_policy(store_id: UUID) -> BookingPolicy:
             """SELECT p.occupancy_minutes AS reservation_duration_minutes,
                       p.slot_minutes AS reservation_interval_minutes,
                       p.no_show_grace_minutes AS reservation_grace_minutes,
-                      coalesce(p.waitlist_call_grace_minutes,0) AS waitlist_call_grace_minutes
+                      CASE WHEN p.waitlist_enabled THEN 10 ELSE 0 END AS waitlist_call_grace_minutes
                FROM operating_policies AS p JOIN stores AS s ON s.id = p.store_id
                WHERE p.store_id = %s AND s.status = 'active' AND s.is_published
                  AND p.reservation_enabled

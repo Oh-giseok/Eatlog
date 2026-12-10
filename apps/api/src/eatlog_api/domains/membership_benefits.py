@@ -30,31 +30,33 @@ def points_balance(conn, store_id: UUID, member_id: UUID) -> int:
 
 def planned_discount(conn, *, store_id: UUID, order: dict, member: dict | None,
                      cash_amount: Decimal, coupon_id: UUID | None,
-                     points_spent: int, now) -> int:
+                     points_spent: int, now, checkout_cash_amount: Decimal | None = None) -> int:
     if not coupon_id and not points_spent:
         return 0
     if member is None:
         conflict("MEMBERSHIP_REQUIRED_FOR_BENEFIT")
     if order["currency"] != "KRW":
         conflict("BENEFIT_KRW_ONLY")
-    if coupon_id and points_spent:
-        conflict("BENEFITS_CANNOT_STACK")
+    coupon_discount = 0
+    if coupon_id:
+        coupon = conn.execute(
+            "SELECT * FROM issued_coupons WHERE id=%s AND store_id=%s AND membership_id=%s FOR UPDATE",
+            (coupon_id, store_id, member["id"]),
+        ).fetchone()
+        if coupon is None or coupon["status"] != "available" or coupon["expires_at"] <= now:
+            conflict("COUPON_UNAVAILABLE")
+        coupon_discount = 1000
+        if order["gross_amount"] < Decimal(10000) or cash_amount + points_spent + coupon_discount < 10000:
+            conflict("COUPON_MINIMUM_NOT_MET")
     if points_spent:
+        if points_spent % 100:
+            conflict("POINTS_INVALID_INCREMENT")
         if points_spent > points_balance(conn, store_id, member["id"]):
             conflict("INSUFFICIENT_POINTS")
-        portion = cash_amount + Decimal(points_spent)
+        portion = (cash_amount if checkout_cash_amount is None else checkout_cash_amount) + Decimal(points_spent)
         if points_spent > int((portion * Decimal("0.10")).to_integral_value(rounding=ROUND_DOWN)):
             conflict("POINTS_EXCEED_PAYMENT_LIMIT")
-        return points_spent
-    coupon = conn.execute(
-        "SELECT * FROM issued_coupons WHERE id=%s AND store_id=%s AND membership_id=%s FOR UPDATE",
-        (coupon_id, store_id, member["id"]),
-    ).fetchone()
-    if coupon is None or coupon["status"] != "available" or coupon["expires_at"] <= now:
-        conflict("COUPON_UNAVAILABLE")
-    if order["gross_amount"] < Decimal(10000) or cash_amount + Decimal(1000) < Decimal(10000):
-        conflict("COUPON_MINIMUM_NOT_MET")
-    return 1000
+    return points_spent + coupon_discount
 
 
 def apply_payment_benefits(conn, *, store_id: UUID, member: dict | None,
@@ -62,7 +64,10 @@ def apply_payment_benefits(conn, *, store_id: UUID, member: dict | None,
                            coupon_id: UUID | None, points_spent: int, now) -> None:
     if member is None:
         return
-    earned = int((cash_amount * Decimal("0.01")).to_integral_value(rounding=ROUND_DOWN))
+    earn_rate = conn.execute(
+        "SELECT membership_earn_rate_bps FROM stores WHERE id=%s", (store_id,),
+    ).fetchone()["membership_earn_rate_bps"]
+    earned = int((cash_amount * earn_rate / 10000).to_integral_value(rounding=ROUND_DOWN))
     if coupon_id:
         updated = conn.execute(
             """UPDATE issued_coupons SET status='used',used_payment_id=%s
@@ -74,10 +79,10 @@ def apply_payment_benefits(conn, *, store_id: UUID, member: dict | None,
             conflict("COUPON_UNAVAILABLE")
     conn.execute(
         """INSERT INTO payment_benefits
-           (payment_id,store_id,membership_id,coupon_id,coupon_discount,points_spent,points_earned)
-           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+           (payment_id,store_id,membership_id,coupon_id,coupon_discount,points_spent,points_earned,earn_rate_bps)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
         (payment_id, store_id, member["id"], coupon_id, 1000 if coupon_id else 0,
-         points_spent, earned),
+         points_spent, earned, earn_rate),
     )
     if points_spent:
         conn.execute(

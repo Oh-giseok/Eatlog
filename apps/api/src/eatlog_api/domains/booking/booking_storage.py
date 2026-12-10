@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from psycopg import Connection, errors
@@ -12,9 +13,38 @@ from .customer_reservations import ReservationFloorPlan, ReservationRequest, Tab
 from .customer_waitlist import WaitlistRequest
 
 
+def pos_business_date(conn, store_id, at):
+    from .booking_schedule import operating_windows
+
+    timezone = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()["timezone"]
+    local_day = at.astimezone(ZoneInfo(timezone)).date()
+    closes = {}
+    for day, _, end, _ in operating_windows(conn, store_id, at):
+        closes[day] = max(closes.get(day, end), end)
+    for day, end in sorted(closes.items()):
+        if at < end:
+            return day
+    return local_day + timedelta(days=1) if local_day in closes else local_day
+
+
+def register_pos_arrival(conn, store_id, kind, party_size, at, *, reservation_id=None,
+                         waitlist_entry_id=None, visit_id=None, display_name=None, source_key=None):
+    day = pos_business_date(conn, store_id, at)
+    return conn.execute(
+        """INSERT INTO pos_arrivals
+           (id,store_id,kind,business_date,receipt_number,kind_number,party_size,registered_at,
+            reservation_id,waitlist_entry_id,visit_id,display_name,source_key)
+           SELECT %s,%s,%s,%s,coalesce(max(receipt_number),0)+1,
+                  coalesce(max(kind_number) FILTER (WHERE kind=%s),0)+1,%s,%s,%s,%s,%s,%s,%s
+           FROM pos_arrivals WHERE store_id=%s AND business_date=%s RETURNING *""",
+        (uuid4(), store_id, kind, day, kind, party_size, at, reservation_id,
+         waitlist_entry_id, visit_id, display_name, source_key, store_id, day),
+    ).fetchone()
+
+
 def load_registered_floor_plan(
     conn: Connection, *, store_id: UUID, floor_plan_id: UUID,
-    starts_at: datetime, ends_at: datetime, party_size: int,
+    starts_at: datetime, ends_at: datetime, party_size: int, ignore_allocation_id: UUID | None = None,
 ) -> ReservationFloorPlan | None:
     """Read a caller-selected public version and check persisted availability for a validated slot."""
     plan = conn.execute(
@@ -33,7 +63,10 @@ def load_registered_floor_plan(
                AND NOT EXISTS (
                    SELECT 1 FROM seat_allocations a JOIN seating_resources t ON t.id = a.resource_id
                    WHERE a.store_id = r.store_id AND a.is_blocking
-                     AND a.starts_at < %s AND a.ends_at > %s
+                     AND a.id IS DISTINCT FROM %s::uuid
+                     AND a.starts_at < %s
+                     AND (a.ends_at > %s OR
+                          (a.status IN ('called_hold','occupied') AND %s <= statement_timestamp()))
                      AND (t.id = r.id OR t.parent_resource_id = r.id OR r.parent_resource_id = t.id)
                ) AND NOT EXISTS (
                    SELECT 1 FROM seating_blocks b LEFT JOIN seating_resources t ON t.id = b.resource_id
@@ -46,7 +79,7 @@ def load_registered_floor_plan(
         WHERE p.store_id = %s AND p.floor_plan_id = %s AND r.is_active AND r.resource_kind = 'table'
         ORDER BY r.label, r.id
         """,
-        (party_size, ends_at, starts_at, ends_at, starts_at, store_id, floor_plan_id),
+        (party_size, ignore_allocation_id, ends_at, starts_at, starts_at, ends_at, starts_at, store_id, floor_plan_id),
     ).fetchall()
     return ReservationFloorPlan.model_validate({**plan, "tables": tables})
 
@@ -126,6 +159,8 @@ def store_reservation_application(
                VALUES (gen_random_uuid(),%s,%s,%s,%s,%s)""",
             (reservation_id, account_id, event_type, confirmed_status, policy["requested_at"]),
         )
+        register_pos_arrival(conn, request.store_id, "reservation", request.party_size,
+                             policy["requested_at"], reservation_id=reservation_id)
     return reservation_id
 
 
@@ -168,6 +203,8 @@ def store_waitlist_application(
                VALUES (gen_random_uuid(),%s,%s,%s,%s,%s)""",
             (entry_id, account_id, event_type, waiting_status, requested_at),
         )
+        register_pos_arrival(conn, request.store_id, "waitlist", request.party_size,
+                             requested_at, waitlist_entry_id=entry_id)
     return entry_id
 
 
@@ -210,6 +247,8 @@ def store_reservation_change(
         if len(allocations) != 1:
             raise HTTPException(409, detail="Reservation allocation unavailable")
         previous = allocations[0]
+        if previous["status"] == "called_hold":
+            raise HTTPException(409, detail={"code": "RESERVATION_POS_CALL_ACTIVE"})
         if (previous["resource_id"] == selection.table_id and previous["floor_plan_id"] == floor_plan_id
                 and reservation["scheduled_start"] == selection.scheduled_start
                 and reservation["party_size"] == selection.party_size):
