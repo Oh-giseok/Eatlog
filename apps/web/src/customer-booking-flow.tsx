@@ -26,6 +26,13 @@ const dDayLabel = (value: string) => {
   const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
   return days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
 };
+// 예정된 예약의 D-day는 일시 줄 앞에 굵은 글씨로 둔다. 오늘·내일은 주황색.
+function DDayText({ value }: { value: string }) {
+  const label = dDayLabel(value);
+  const soon = label === '오늘' || label === '내일';
+  return <Box component="span" sx={{ fontWeight: 800, color: soon ? '#E8590C' : customerColors.navy }}>{label}</Box>;
+}
+const formatShortDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const formatDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
   const label = waitlistLabel(entry);
@@ -341,23 +348,21 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       {!bookingLoading && waitlistHistory.length > 0 && <RecordSection title="웨이팅" count={waitlistHistory.length}>
         {waitlistHistory.map((entry) => {
           const cancellable = ['waiting', 'called', 'call_expired'].includes(entry.status);
-          return <RecordRow key={entry.id} name={entry.store_name} onOpen={onStoreOpen && (() => onStoreOpen(entry.store_id))} muted={!['waiting', 'called'].includes(entry.status) && !entry.is_called}
+          return <RecordRow key={entry.id} name={entry.store_name} onOpen={onStoreOpen && (() => onStoreOpen(entry.store_id))}
             badge={<RecordStatus tone={waitlistToneOf(entry)} />}
             trailing={cancellable ? <RecordCancelButton label="웨이팅 취소" busy={cancellingId === entry.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'waitlist', item: entry })} /> : undefined}
             meta={`${entry.position ? `${entry.position}번째 대기 · ` : ''}현재 ${entry.waiting_team_count}팀 대기`} />;
         })}
       </RecordSection>}
       {!bookingLoading && upcoming.length > 0 && <RecordSection title="예정된 예약" count={upcoming.length}>
-        {upcoming.map((r) => <RecordRow key={r.id} name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} meta={`${formatDateTime(r.scheduled_start)} · ${r.party_size}명`}
-          badge={<>
-            <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '2px', borderRadius: 1, fontSize: 12, fontWeight: 800, lineHeight: 1.5, bgcolor: customerColors.navy, color: '#fff' }}>{dDayLabel(r.scheduled_start)}</Box>
-            {r.status === 'grace_expired' && <RecordStatus tone={reservationStatusOf(r.status)} />}
-          </>}
+        {upcoming.map((r) => <RecordRow key={r.id} name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
+          meta={<><DDayText value={r.scheduled_start} /> · {formatShortDateTime(r.scheduled_start)} · {r.party_size}명</>}
+          badge={r.status === 'grace_expired' ? <RecordStatus tone={reservationStatusOf(r.status)} /> : undefined}
           trailing={<RecordCancelButton label="예약 취소" busy={cancellingId === r.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'reservation', item: r })} />} />
         )}
       </RecordSection>}
       {!bookingLoading && past.length > 0 && <RecordSection title="지난 예약" count={past.length}>
-        {past.map((r) => <RecordRow key={r.id} muted name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} status={reservationStatusOf(r.status)} meta={`${formatDateTime(r.scheduled_start)} · ${r.party_size}명`} />)}
+        {past.map((r) => <RecordRow key={r.id} name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} status={reservationStatusOf(r.status)} meta={`${formatDateTime(r.scheduled_start)} · ${r.party_size}명`} />)}
       </RecordSection>}
       {wait && <Alert severity="info" sx={{ mt: 2 }}>현재 웨이팅 {wait.status} · 대기 {wait.waiting_team_count}팀</Alert>}
     </> : page === 'waiting-done' ? <>
