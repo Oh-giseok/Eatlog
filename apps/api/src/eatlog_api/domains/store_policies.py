@@ -61,12 +61,8 @@ def list_policies(conn, store_id: UUID) -> dict:
     current = next((row for row in policies if row["effective_from"] <= now and
                     (row["effective_to"] is None or now < row["effective_to"])), None)
     pending = next((row for row in policies if row["effective_from"] > now), None)
-    def effective_policy(policy):
-        if policy and policy["waitlist_enabled"]:
-            return {**policy, "waitlist_call_grace_minutes": 10}
-        return policy
-    return {"store_id": store_id, "current_policy": effective_policy(current),
-            "pending_policy": effective_policy(pending), "versions": policies}
+    return {"store_id": store_id, "current_policy": current,
+            "pending_policy": pending, "versions": policies}
 
 
 def publication_response(conn, store_id: UUID, request_key: UUID) -> dict:
@@ -131,7 +127,7 @@ def publish_policy(
                 (uuid4(), store_id, version, request.reservation_enabled, request.waitlist_enabled,
                  request.confirmation_mode, request.booking_unit,
                  request.slot_minutes, request.occupancy_minutes, request.no_show_grace_minutes,
-                 10 if request.waitlist_enabled else request.waitlist_call_grace_minutes,
+                 request.waitlist_call_grace_minutes,
                  current["cancellation_rule"] if current else None,
                  effective_from, request.request_key, digest),
             )

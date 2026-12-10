@@ -105,6 +105,64 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertIsNone(stored["requested_by_account_id"])
         self.assertIsNone(stored["store_customer_id"])
 
+    def test_store_call_grace_controls_waitlist_and_pos_expiry(self):
+        self.conn.execute(
+            "UPDATE operating_policies SET waitlist_call_grace_minutes=3 WHERE id=%s",
+            (self.policy,),
+        )
+        created = self.client.post(f"/stores/{self.store}/waitlist", json={
+            "request_key": str(uuid4()), "party_size": 2,
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        entry_id = created.json()["id"]
+        called = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
+        self.assertEqual(called.status_code, 200, called.text)
+        called_at = datetime.fromisoformat(called.json()["called_at"])
+        expires_at = datetime.fromisoformat(called.json()["call_expires_at"])
+        self.assertEqual(expires_at - called_at, timedelta(minutes=3))
+
+        queue = self.client.get(f"/stores/{self.store}/waitlist")
+        self.assertEqual(queue.status_code, 200, queue.text)
+        entry = next(item for item in queue.json() if item["entry_id"] == entry_id)
+        self.assertEqual(datetime.fromisoformat(entry["call_expires_at"]), expires_at)
+        self.assertTrue(entry["can_admit"])
+        arrivals = self.client.get(f"/stores/{self.store}/visits/arrivals")
+        self.assertEqual(arrivals.status_code, 200, arrivals.text)
+        arrival = next(item for item in arrivals.json() if item["waitlist_entry_id"] == entry_id)
+        self.assertEqual(datetime.fromisoformat(arrival["call_expires_at"]), expires_at)
+        self.assertTrue(arrival["can_admit"])
+
+        past_call = self.now - timedelta(minutes=4)
+        self.conn.execute("UPDATE waitlist_entries SET called_at=%s WHERE id=%s", (past_call, entry_id))
+        self.conn.execute(
+            "UPDATE pos_arrivals SET called_at=%s,call_expires_at=%s WHERE waitlist_entry_id=%s",
+            (past_call, past_call + timedelta(minutes=3), entry_id),
+        )
+        expired = self.client.post(self.url(entry_id, "call-expire"))
+        self.assertEqual(expired.status_code, 200, expired.text)
+
+    def test_existing_waitlist_without_pos_arrival_uses_policy_grace(self):
+        self.conn.execute(
+            "UPDATE operating_policies SET waitlist_call_grace_minutes=4 WHERE id=%s",
+            (self.policy,),
+        )
+        called_at = self.now - timedelta(minutes=1)
+        entry_id = self.add_entry(status="called", called_at=called_at)
+        queue = self.client.get(f"/stores/{self.store}/waitlist")
+        self.assertEqual(queue.status_code, 200, queue.text)
+        entry = next(item for item in queue.json() if item["entry_id"] == str(entry_id))
+        self.assertEqual(
+            datetime.fromisoformat(entry["call_expires_at"]) - called_at,
+            timedelta(minutes=4),
+        )
+        arrivals = self.client.get(f"/stores/{self.store}/visits/arrivals")
+        self.assertEqual(arrivals.status_code, 200, arrivals.text)
+        arrival = next(item for item in arrivals.json() if item["waitlist_entry_id"] == str(entry_id))
+        self.assertEqual(
+            datetime.fromisoformat(arrival["call_expires_at"]) - called_at,
+            timedelta(minutes=4),
+        )
+
     def add_entry(self, *, account_id=None, queue_number=1, status="waiting", is_active=True, called_at=None):
         entry_id = uuid4()
         self.conn.execute(

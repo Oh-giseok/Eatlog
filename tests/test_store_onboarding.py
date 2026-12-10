@@ -573,7 +573,7 @@ class StoreOnboardingTests(unittest.TestCase):
             "reservation_enabled": True, "waitlist_enabled": True,
             "confirmation_mode": "instant", "booking_unit": "table",
             "slot_minutes": 30, "occupancy_minutes": 90,
-            "no_show_grace_minutes": 15, "waitlist_call_grace_minutes": 10,
+            "no_show_grace_minutes": 15, "waitlist_call_grace_minutes": 7,
         }
         self.assertEqual(owner.post(path, json={**first_body, "slot_minutes": None}).status_code, 422)
         first_response = owner.post(path, json=first_body)
@@ -581,6 +581,7 @@ class StoreOnboardingTests(unittest.TestCase):
         first = first_response.json()["current_policy"]
         self.assertEqual(first_response.json()["published_policy"]["id"], first["id"])
         self.assertEqual(first["version"], 1)
+        self.assertEqual(first["waitlist_call_grace_minutes"], 7)
         self.assertTrue(owner.get(f"/stores/{store_id}/settings").json()["setup_progress"]["effective_policy"])
 
         reservation_id, waitlist_id = uuid4(), uuid4()
@@ -619,7 +620,7 @@ class StoreOnboardingTests(unittest.TestCase):
                 (first["id"],),
             ).fetchone()
             self.assertEqual(original["no_show_grace_minutes"], 15)
-            self.assertEqual(original["waitlist_call_grace_minutes"], 10)
+            self.assertEqual(original["waitlist_call_grace_minutes"], 7)
             self.assertIsNotNone(original["effective_to"])
             self.assertEqual(str(conn.execute("SELECT policy_id FROM reservations WHERE id=%s",
                                               (reservation_id,)).fetchone()["policy_id"]), first["id"])
