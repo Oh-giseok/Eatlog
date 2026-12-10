@@ -3,6 +3,7 @@ import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, 
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
+import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-search-parts';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
@@ -66,6 +67,8 @@ const bookingErrorText = (cause: unknown, fallback: string) => {
 
 export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
+  const recent = useRecentSearches();
+  const addRecent = recent.add;
   const [places, setPlaces] = React.useState<Place[]>([]);
   const [nextPage, setNextPage] = React.useState<number | null>(null);
   const [externalError, setExternalError] = React.useState<string | null>(null);
@@ -141,7 +144,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       return;
     }
     const sequence = ++searchSequence.current;
-    if (pageNumber === 1) setQuery(normalized);
+    if (pageNumber === 1) { setQuery(normalized); addRecent(normalized); }
     setError('');
     if (pageNumber === 1) {
       setPlaces([]); setNextPage(null); setExternalError(null); setSearchCompleted(false);
@@ -162,7 +165,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     } finally {
       if (sequence === searchSequence.current) setBusy(false);
     }
-  }, []);
+  }, [addRecent]);
 
   const runDiscovery = React.useCallback(async (selectedLocation: CustomerDiscoveryLocation) => {
     const sequence = ++searchSequence.current;
@@ -177,8 +180,8 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     setSearchCompleted(true);
     setBusy(true);
     try {
-      const result = await call<Store[]>(`/customer/discovery/stores?${params.toString()}`);
-      if (sequence === searchSequence.current) setPlaces(result.map(store => ({ ...store, source: 'eatlog', category: null, place_url: null })));
+      const result = await call<(Store & { category?: string | null })[]>(`/customer/discovery/stores?${params.toString()}`);
+      if (sequence === searchSequence.current) setPlaces(result.map(store => ({ ...store, source: 'eatlog', category: store.category ?? null, place_url: null })));
     } catch {
       if (sequence === searchSequence.current) setError('매장 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
     } finally {
@@ -386,14 +389,15 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         <Typography variant="body2" color="text.secondary">매장 이름이나 메뉴로 찾아보세요.</Typography>
         <Button size="small" onClick={onChooseRegion} sx={{ color: customerColors.navy, fontWeight: 700, whiteSpace: 'nowrap' }}>{location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}</Button>
       </Stack>
-      <Stack component="form" direction="row" spacing={1} sx={{ mb: 2.5 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2.5, bgcolor: customerColors.secondaryBackground } }} /><Button type="submit" variant="contained" disabled={busy || !query.trim()} sx={{ minWidth: 76, borderRadius: 2.5 }}>{busy ? '검색 중…' : '검색'}</Button></Stack>
+      <Stack component="form" direction="row" spacing={1} sx={{ mb: 2.5 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { height: 46, borderRadius: 2.5, bgcolor: customerColors.secondaryBackground }, '& .MuiOutlinedInput-root:hover:not(.Mui-focused) .MuiOutlinedInput-notchedOutline': { borderColor: 'rgba(0, 0, 0, 0.23)' }, '& .MuiOutlinedInput-input': { py: 0 }, '& .MuiInputLabel-root:not(.MuiInputLabel-shrink)': { transform: 'translate(14px, 12px) scale(1)' } }} /><Button type="submit" variant="contained" disabled={busy || !query.trim()} sx={{ height: 46, minWidth: 76, borderRadius: 2.5, flexShrink: 0 }}>{busy ? '검색 중…' : '검색'}</Button></Stack>
+      <RecentSearches items={recent.items} onSelect={(term) => void runSearch(term)} onRemove={recent.remove} onClear={recent.clear} />
       {busy && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">공개 매장을 검색하고 있어요.</Typography></Stack>}
       {!busy && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retrySearch}>다시 시도</Button>}>{error}</Alert>}
       {externalError && <Alert severity="warning" sx={{ mb: 2 }}>{externalError === 'KAKAO_LOCAL_NOT_CONFIGURED' ? '카카오 매장 검색 설정이 필요합니다. EatLog 매장은 계속 검색할 수 있습니다.' : '카카오 매장 검색을 잠시 사용할 수 없습니다. EatLog 매장은 계속 검색할 수 있습니다.'}</Alert>}
       {!busy && !error && searchCompleted && places.length === 0 && <Alert severity="info">{query.trim() ? '검색 결과가 없어요. 매장명이나 메뉴를 바꿔 검색해 보세요.' : '이 지역에 공개된 매장이 아직 없습니다.'}</Alert>}
       {!busy && !error && !searchCompleted && <Stack spacing={1} sx={{ py: 1.5 }}><Typography variant="body2" color="text.secondary">매장명이나 메뉴를 검색해 보세요.</Typography><Button variant="outlined" onClick={onChooseRegion} sx={{ alignSelf: 'flex-start' }}>지역을 선택해 매장 목록 보기</Button></Stack>}
       {!busy && !error && searchCompleted && places.length > 0 && !query.trim() && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>선택한 위치의 공개 매장 {places.length}곳</Typography>}
-      {places.map(place => <Card key={`${place.source}:${place.id}`} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}><Stack direction="row" alignItems="center" spacing={1.5}><Box sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 2, bgcolor: customerColors.secondaryBackground, color: customerColors.navy }}>⌖</Box><Box sx={{ flex: 1, minWidth: 0 }}><Stack direction="row" alignItems="center" spacing={1}><Typography fontWeight={800} noWrap>{place.name}</Typography><Chip size="small" label={place.source === 'eatlog' ? 'EatLog 매장' : '카카오 검색'} color={place.source === 'eatlog' ? 'success' : 'default'} /></Stack><Typography variant="body2" color="text.secondary" noWrap>{place.address}</Typography>{place.source === 'kakao' && place.category && <Typography variant="caption" color="text.secondary">{place.category}</Typography>}</Box>{place.source === 'eatlog' ? <Button size="small" onClick={() => { setStore(place); go('detail'); }} sx={{ minWidth: 0, whiteSpace: 'nowrap', color: customerColors.navy }}>상세</Button> : <Button size="small" component="a" href={place.place_url || '#'} target="_blank" rel="noopener noreferrer" disabled={!place.place_url} sx={{ minWidth: 0, whiteSpace: 'nowrap', color: customerColors.navy }}>지도</Button>}</Stack></CardContent></Card>)}
+      {places.length > 0 && <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>{places.map(place => <SearchPlaceCard key={`${place.source}:${place.id}`} place={place} onOpen={() => { setStore(place); go('detail'); }} />)}</Box>}
       {nextPage && <Button fullWidth variant="outlined" disabled={busy} onClick={() => void runSearch(query, nextPage)} sx={{ mt: 1 }}>더 보기</Button>}
     </>}
     </Box>

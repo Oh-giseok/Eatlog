@@ -78,6 +78,6 @@ uv run --project apps/api python scripts/seed_suwon_demo_stores.py --owner-accou
 
 ## 후속 (백엔드 요청)
 
-- **API 확장:** `GET /customer/discovery/stores` 응답에 `neighborhood`, `category`, `rating`, `review_count`, `thumbnail_url`을 추가해 달라고 요청한다. 프론트는 이 이름 그대로 받도록 이미 구현했다. 동네는 지금 `stores`에 컬럼이 없어 주소에서 뽑을지, 컬럼을 추가할지 정해야 한다.
+- **API 확장:** `GET /customer/discovery/stores` 응답에 `neighborhood`, `category`, `rating`, `review_count`, `thumbnail_url`을 추가해 달라고 요청한다. **2026-12-10 `category` 반영:** `discovery/stores`와 `places/search`의 EatLog 항목이 매장에 가장 먼저 연결된 활성 `food_categories.name`을 `category`로 반환한다(없으면 `null`). 고객 검색 카드에서 매장명 아래 음식 종류로 표시한다. 나머지 필드는 요청 중이다. 프론트는 이 이름 그대로 받도록 이미 구현했다. 동네는 지금 `stores`에 컬럼이 없어 주소에서 뽑을지, 컬럼을 추가할지 정해야 한다.
 - **대표 사진** (`store_images`): 매장당 1장, 저작권 문제가 없는 이미지만 쓴다. 이미지 URL을 내려주는 방식이 정해진 뒤 시드에 추가한다.
 - **공개 리뷰:** 리뷰는 확인된 방문이 있어야 하므로 시드에서 바로 만들지 않는다. 없으면 카드의 별점 줄만 숨겨진다.

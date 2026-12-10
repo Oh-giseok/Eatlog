@@ -8,12 +8,20 @@ from .store_discovery import DiscoverStores, StoreDiscoveryQuery, create_store_d
 from .store_search import StoreSearch, StoreSearchResult, create_store_search_router
 
 
+# 고객 목록·검색 카드의 대표 음식 종류: 매장에 가장 먼저 연결된 활성 분류 하나. 없으면 NULL.
+def representative_category_sql(store_id_column: str) -> str:
+    return f"""(SELECT fc.name FROM store_food_categories AS sfc
+               JOIN food_categories AS fc ON fc.id = sfc.food_category_id
+              WHERE sfc.store_id = {store_id_column} AND fc.status = 'active'
+              ORDER BY sfc.created_at, sfc.id LIMIT 1) AS category"""
+
+
 def search_stores(keyword: str) -> list[StoreSearchResult]:
     """Search published catalog entries by literal store or menu name."""
     with auth.connection() as conn:
         rows = conn.execute(
-            """
-            SELECT s.id, s.name, s.address
+            f"""
+            SELECT s.id, s.name, s.address, {representative_category_sql('s.id')}
             FROM stores AS s
             WHERE s.status = 'active' AND s.is_published
               AND (
@@ -58,7 +66,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
     with auth.connection() as conn:
         if location.region is not None:
             rows = conn.execute(
-                """SELECT id, name, address FROM stores
+                f"""SELECT id, name, address, {representative_category_sql('stores.id')} FROM stores
                    WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
@@ -75,13 +83,13 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
         else:
             # The cosine of angular distance orders points from nearest to farthest.
             rows = conn.execute(
-                """WITH nearby AS (
+                f"""WITH nearby AS (
                        SELECT id, name, address, sin(radians(%s)) * sin(radians(latitude))
                          + cos(radians(%s)) * cos(radians(latitude))
                            * cos(radians(longitude - %s)) AS closeness
                        FROM stores WHERE status = 'active' AND is_published AND latitude IS NOT NULL AND longitude IS NOT NULL
                    )
-                   SELECT id, name, address FROM nearby
+                   SELECT id, name, address, {representative_category_sql('nearby.id')} FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc

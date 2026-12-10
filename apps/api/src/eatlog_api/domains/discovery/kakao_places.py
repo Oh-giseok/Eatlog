@@ -96,7 +96,8 @@ def create_place_search_router(
         response.headers["Cache-Control"] = "no-store"
         keyword = q.strip()
         own = ([PlaceSearchItem(source="eatlog", id=str(store.id), name=store.name,
-                                address=store.address) for store in local_search(keyword)]
+                                address=store.address, category=store.category)
+                for store in local_search(keyword)]
                if page == 1 else [])
         try:
             external, has_more = kakao_search(keyword, page, size)

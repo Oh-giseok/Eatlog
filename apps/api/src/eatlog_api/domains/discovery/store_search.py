@@ -10,6 +10,7 @@ class StoreSearchResult(BaseModel):
     id: UUID
     name: str
     address: str
+    category: str | None = None
 
 
 type StoreSearch = Callable[[str], list[StoreSearchResult]]

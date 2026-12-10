@@ -5,7 +5,7 @@ import 'swiper/css';
 import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
 
-// C04 매장 상세 + C12 고객 컴플레인 접수.
+// C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
 
 type Period = { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean };
@@ -23,12 +23,12 @@ type ComplaintDetail = ComplaintSummary & { body: string; public_replies: { id: 
 
 const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
 const tabs = [
-  { key: 'home', label: '홈' }, { key: 'complaint', label: '컴플레인' }, { key: 'menu', label: '메뉴' },
+  { key: 'home', label: '홈' }, { key: 'complaint', label: '불편접수' }, { key: 'menu', label: '메뉴' },
   { key: 'photo', label: '사진' }, { key: 'review', label: '리뷰' }, { key: 'info', label: '매장정보' },
 ] as const;
 type TabKey = typeof tabs[number]['key'];
 const complaintErrors: Record<string, string> = {
-  AUTH_REQUIRED: '로그인 후 컴플레인을 남길 수 있어요.',
+  AUTH_REQUIRED: '로그인 후 불편 사항을 접수할 수 있어요.',
   SUBJECT_REQUIRED: '제목을 입력해 주세요.',
   BODY_REQUIRED: '내용을 입력해 주세요.',
   STORE_NOT_FOUND: '공개된 매장이 아니어서 접수할 수 없어요.',
@@ -121,9 +121,9 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
         </Swiper>
         {heroImages.length > 1 && <Box aria-live="polite" sx={{ position: 'absolute', right: 12, bottom: 12, zIndex: 2, px: 1.1, py: 0.35, borderRadius: 999, bgcolor: 'rgba(16,40,65,0.55)', color: '#fff', fontSize: 12, fontWeight: 700, letterSpacing: '0.02em', pointerEvents: 'none' }}>{heroIndex + 1} / {heroImages.length}</Box>}
       </> : <Stack alignItems="center" justifyContent="center" sx={{ height: '100%', color: customerColors.benefitText }}>
-          <Typography sx={{ fontSize: 44, fontWeight: 800, color: customerColors.benefit, opacity: 0.45 }}>{name.slice(0, 1)}</Typography>
-          <Typography variant="caption">등록된 매장 사진이 없어요</Typography>
-        </Stack>}
+        <Typography sx={{ fontSize: 44, fontWeight: 800, color: customerColors.benefit, opacity: 0.45 }}>{name.slice(0, 1)}</Typography>
+        <Typography variant="caption">등록된 매장 사진이 없어요</Typography>
+      </Stack>}
     </Box>
 
     {/* 기본 정보 */}
@@ -149,7 +149,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
       {tabs.map((item) => {
         const count = item.key === 'photo' && photoCount ? photoCount : item.key === 'review' && reviewCount ? reviewCount : null;
         const active = tab === item.key;
-        return <ButtonBase key={item.key} role="tab" aria-selected={active} onClick={() => setTab(item.key)} sx={{ minWidth: 0, justifyContent: 'center', py: 1.5, fontSize: 14, whiteSpace: 'nowrap', fontWeight: active ? 800 : 500, color: active ? customerColors.navy : customerColors.secondaryText, borderBottom: `2px solid ${active ? customerColors.navy : 'transparent'}`, mb: '-1px', transition: 'color .15s, border-color .15s' }}>
+        return <ButtonBase key={item.key} role="tab" aria-selected={active} onClick={() => setTab(item.key)} sx={{ minWidth: 0, justifyContent: 'center', py: 1.5, fontSize: 14, letterSpacing: '-0.02em', '@media (max-width: 380px)': { fontSize: 13, letterSpacing: '-0.04em' }, whiteSpace: 'nowrap', fontWeight: active ? 800 : 500, color: active ? customerColors.navy : customerColors.secondaryText, borderBottom: `2px solid ${active ? customerColors.navy : 'transparent'}`, mb: '-1px', transition: 'color .15s, border-color .15s' }}>
           {item.label}{count !== null && <Box component="span" sx={{ ml: 0.4, fontSize: 12, fontWeight: 600, color: customerColors.disabledText }}>{count.toLocaleString('ko-KR')}</Box>}
         </ButtonBase>;
       })}
@@ -272,7 +272,7 @@ function ComplaintPanel({ storeId }: { storeId: string }) {
       // 같은 작성 내용의 재시도는 같은 request_key를 써서 중복 접수를 막는다.
       await call('/customer/me/complaints', { method: 'POST', body: JSON.stringify({ store_id: storeId, request_key: requestKey, subject: subject.trim(), body: body.trim() }) });
       setSubject(''); setBody(''); setRequestKey(crypto.randomUUID());
-      setNotice('컴플레인이 접수되었어요. 매장에서 확인 후 답변을 남겨요.');
+      setNotice('불편 사항이 접수되었어요. 매장에서 확인 후 답변을 남겨요.');
       setReload((count) => count + 1);
     } catch (cause) {
       const code = String(cause).replace(/^Error:\s*/, '');
@@ -286,21 +286,22 @@ function ComplaintPanel({ storeId }: { storeId: string }) {
   };
 
   return <>
-    <SectionTitle>매장에 불편 사항 알리기</SectionTitle>
+    <SectionTitle>불편 및 접수사항</SectionTitle>
     <Typography variant="body2" color="text.secondary" sx={{ mt: -0.5, mb: 1.75 }}>남긴 내용은 이 매장 담당자에게만 전달되고, 공개 리뷰에는 표시되지 않아요.</Typography>
-    {listError === 'auth' ? <Alert severity="info" sx={{ borderRadius: 2 }}>로그인 후 컴플레인을 남기고 답변을 확인할 수 있어요.</Alert> : <>
+    {listError === 'auth' ? <Alert severity="info" sx={{ borderRadius: 2 }}>로그인 후 불편 사항을 접수하고 답변을 확인할 수 있어요.</Alert> : <>
       <Stack spacing={1.25}>
         <TextField label="제목" value={subject} onChange={changeField(setSubject)} inputProps={{ maxLength: 120 }} fullWidth />
         <TextField label="내용" value={body} onChange={changeField(setBody)} inputProps={{ maxLength: 4000 }} helperText={`${body.length}/4000`} multiline minRows={4} fullWidth />
         {error && <Alert severity="error" sx={{ borderRadius: 2 }}>{error}</Alert>}
         {notice && <Alert severity="success" sx={{ borderRadius: 2 }}>{notice}</Alert>}
-        <Button variant="contained" disableElevation disabled={busy} onClick={() => void submit()} sx={{ minHeight: 48, borderRadius: 3, fontWeight: 800, ...softNavyButton }}>{busy ? '접수 중…' : '컴플레인 접수'}</Button>
+        <Button variant="contained" disableElevation disabled={busy} onClick={() => void submit()} sx={{ minHeight: 48, borderRadius: 3, fontWeight: 800, ...softNavyButton }}>{busy ? '접수 중…' : '접수하기'}</Button>
       </Stack>
       <Box sx={{ mt: 3.5 }}>
         <SectionTitle>내 접수 내역</SectionTitle>
+
         {list === null ? <Typography variant="body2" color="text.secondary">불러오는 중…</Typography>
           : listError === 'fail' ? <Alert severity="warning" sx={{ borderRadius: 2 }}>접수 내역을 불러오지 못했어요.</Alert>
-            : list.length === 0 ? <Typography variant="body2" color="text.secondary">이 매장에 남긴 컴플레인이 없어요.</Typography>
+            : list.length === 0 ? <Typography variant="body2" color="text.secondary">이 매장에 접수한 불편 사항이 없어요.</Typography>
               : <Stack spacing={1}>{list.map((item) => {
                 const resolved = item.status === 'resolved';
                 const detail = details[item.id];
