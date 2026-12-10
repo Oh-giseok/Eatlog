@@ -96,7 +96,7 @@ export function CrmComplaints({ storeId, refresh }: { storeId: string; refresh: 
       }
       setDetail(null);
       setRevision(value => value + 1);
-      setFeedback({ severity: 'success', message: operation === 'reply' ? '공개 답변을 등록했습니다.' : '접수를 처리 완료했습니다.' });
+      setFeedback({ severity: 'success', message: operation === 'reply' ? '답변을 등록했습니다.' : '접수를 처리 완료했습니다.' });
     } catch {
       setFeedback({ severity: 'error', message: operation === 'reply' ? '공개 답변을 등록하지 못했습니다. 다시 시도해 주세요.' : '처리 완료에 실패했습니다. 다시 시도해 주세요.' });
     } finally {
