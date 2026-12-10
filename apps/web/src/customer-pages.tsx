@@ -228,11 +228,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
         </Box>
       </Box>
 
-      <IconButton aria-label="EatLog AI에게 물어보기" title="EatLog AI에게 물어보기" onClick={() => onPageChange(user ? 'ai' : 'login')} sx={{ position: 'fixed', zIndex: 1199, right: 'max(16px, calc((100vw - 480px) / 2 + 16px))', bottom: 'calc(76px + env(safe-area-inset-bottom))', width: 56, height: 56, bgcolor: customerColors.navy, color: '#fff', border: '1px solid rgba(255,255,255,.9)', boxShadow: '0 4px 14px rgba(16,40,65,.2)', '&:hover': { bgcolor: customerColors.navyPressed } }}>
-        <Icon name="spark" size={24} />
-      </IconButton>
-
-      <CustomerBottomNav page="home" onNavigate={(next) => onPageChange(next as CustomerPage)} />
+      <CustomerBottomNav page="home" onNavigate={(next) => onPageChange((next === 'ai' && !user ? 'login' : next) as CustomerPage)} />
     </Box>
   );
 }

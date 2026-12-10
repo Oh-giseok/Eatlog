@@ -1,0 +1,59 @@
+import React from 'react';
+import { Box, Button, ButtonBase, Stack, Typography } from '@mui/material';
+import { customerColors } from './theme';
+
+// 예약·웨이팅 내역과 이용 기록이 함께 쓰는 목록 부품.
+// 검색 결과 목록(첫 글자 타일 + 매장명 + 보조 줄 + 구분선)과 마이페이지 그룹 제목 스타일을 맞춘다.
+
+export type RecordTone = { label: string; bg: string; fg: string };
+
+export function RecordSection({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
+  return <Box component="section" sx={{ mt: 2.5, '&:first-of-type': { mt: 0.5 } }}>
+    <Stack direction="row" alignItems="center" gap={0.75} sx={{ px: 0.5, mb: 0.5 }}>
+      <Typography component="h2" sx={{ fontSize: 13, fontWeight: 700, color: customerColors.secondaryText }}>{title}</Typography>
+      {count !== undefined && <Typography component="span" sx={{ fontSize: 13, fontWeight: 800, color: customerColors.navy }}>{count}</Typography>}
+    </Stack>
+    <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>{children}</Box>
+  </Box>;
+}
+
+export function RecordStatus({ tone }: { tone: RecordTone }) {
+  return <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '2px', borderRadius: 1, fontSize: 12, fontWeight: 700, lineHeight: 1.5, bgcolor: tone.bg, color: tone.fg }}>{tone.label}</Box>;
+}
+
+export function RecordRow({ name, meta, status, trailing, badge, muted, onOpen, children }: { name: string; meta: React.ReactNode; status?: RecordTone; trailing?: React.ReactNode; badge?: React.ReactNode; muted?: boolean; onOpen?: () => void; children?: React.ReactNode }) {
+  const body = <>
+    <Box aria-hidden sx={{ width: 52, height: 52, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800,
+      bgcolor: muted ? customerColors.secondaryBackground : customerColors.selected, color: muted ? customerColors.disabledText : customerColors.navy }}>{name.slice(0, 1)}</Box>
+    <Box sx={{ flex: 1, minWidth: 0 }}>
+      <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0, minHeight: 26 }}>
+        <Typography noWrap sx={{ minWidth: 0, fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em', color: muted ? customerColors.secondaryText : customerColors.text }}>{name}</Typography>
+        {badge}
+      </Stack>
+      <Typography sx={{ mt: 0.35, fontSize: 13, color: customerColors.secondaryText }}>{meta}</Typography>
+    </Box>
+  </>;
+  const area = { flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1.5, textAlign: 'left' } as const;
+  return <Box sx={{ py: 1.75, borderBottom: `1px solid ${customerColors.border}`, '&:last-child': { borderBottom: 0 } }}>
+    <Stack direction="row" alignItems="flex-start" gap={1}>
+      {onOpen
+        ? <ButtonBase onClick={onOpen} aria-label={`${name} 매장 보기`} sx={{ ...area, justifyContent: 'flex-start', borderRadius: 1.5, '&&:hover': { bgcolor: 'transparent' } }}>{body}</ButtonBase>
+        : <Box sx={area}>{body}</Box>}
+      {(trailing || status) && <Box sx={{ flexShrink: 0, minHeight: 26, display: 'flex', alignItems: 'center' }}>{trailing ?? (status && <RecordStatus tone={status} />)}</Box>}
+    </Stack>
+    {children && <Box sx={{ pl: '64px' }}>{children}</Box>}
+  </Box>;
+}
+
+// 행 오른쪽 위의 작은 취소 버튼(예약 취소·웨이팅 취소).
+export function RecordCancelButton({ label, busy, disabled, onClick }: { label: string; busy?: boolean; disabled?: boolean; onClick: () => void }) {
+  return <ButtonBase disabled={disabled} onClick={onClick} sx={{ flexShrink: 0, px: 1, py: '3px', borderRadius: 1, border: `1px solid ${customerColors.border}`, fontSize: 12, fontWeight: 700, lineHeight: 1.4,
+    color: customerColors.secondaryText, '&&:hover': { bgcolor: customerColors.secondaryBackground }, '&.Mui-disabled': { opacity: 0.5 } }}>{busy ? '취소 중…' : label}</ButtonBase>;
+}
+
+// 행 안의 작은 보조 버튼(예약 취소, 리뷰 쓰기 등).
+export function RecordAction({ children, onClick, disabled, danger }: { children: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+  return <Button size="small" variant="outlined" disabled={disabled} onClick={onClick}
+    sx={{ minHeight: 32, px: 1.5, minWidth: 0, whiteSpace: 'nowrap', borderRadius: 2, fontSize: 13, fontWeight: 700, borderColor: customerColors.border, color: danger ? customerColors.error : customerColors.navy,
+      '&&:hover, &&:active': { bgcolor: 'transparent', borderColor: danger ? customerColors.error : customerColors.navy } }}>{children}</Button>;
+}

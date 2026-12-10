@@ -4,7 +4,7 @@ import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton,
   Paper, Stack, TextField, Typography,
 } from '@mui/material';
-import { linkSocialLogin, type CurrentUser, type SocialProvider, type StoreAccess } from './auth-client';
+import { type CurrentUser, type StoreAccess } from './auth-client';
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
 import { CrmDashboard } from './crm-dashboard';
@@ -17,6 +17,7 @@ import { CrmWaiting } from './crm-waiting';
 import { CrmCampaigns, CrmComplaints } from './crm-secondary-pages';
 import { CrmReviews } from './crm-reviews';
 import { CrmGlyph } from './crm-review-ui';
+import { CustomerAccountPage } from './customer-account-page';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
@@ -26,7 +27,6 @@ import { aiSessionKey, deleteAiSession, listAiSessions } from './ai-chat-client'
 import { CrmAiHistory } from './crm-ai-history';
 import { AiNewConversationMenu } from './ai-chat-parts';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
-import { customerColors } from './theme';
 
 export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
@@ -82,7 +82,7 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     finally { setRegistering(false); }
   };
   if (['search', 'detail', 'reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'].includes(page)) {
-    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} />;
+    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />;
   }
   if (page === 'ai') return <Box className="customer-screen" sx={{ height: '100dvh', maxWidth: 480, mx: 'auto', display: 'flex', flexDirection: 'column', bgcolor: '#fff' }}>
     <Stack component="header" direction="row" alignItems="center" sx={{ minHeight: 58, borderBottom: '1px solid #e7ecf1', px: 1.5, position: 'relative' }}>
@@ -98,37 +98,16 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
   const formField = (label: string, placeholder: string, multiline = false) => <TextField fullWidth label={label} placeholder={placeholder} multiline={multiline} minRows={multiline ? 3 : undefined} size="small" sx={{ mb: 1.5 }} />;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
-    <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: .6 }}>{title[page]}</Typography><Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page] || 'EatLog에서 음식점 이용을 한곳에서 관리하세요.'}</Typography>
-    {page === 'history' && <CustomerVisitHistory />}
+    <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: page === 'account' ? 1.5 : .6 }}>{title[page]}</Typography>{page !== 'account' && <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page] || 'EatLog에서 음식점 이용을 한곳에서 관리하세요.'}</Typography>}
+    {page === 'history' && <CustomerVisitHistory onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />}
     {page === 'notifications' && <CustomerNotifications />}
     {page === 'coupons' && <Alert severity="info">이벤트·쿠폰 조회는 아직 연결되지 않았습니다.</Alert>}
     {page === 'membership' && <>{section('매장 멤버십', <><Typography color="text.secondary" sx={{ mb: 1 }}>매장별 회원 혜택과 적립 내역을 확인합니다.</Typography>{formField('휴대폰 번호', '010-0000-0000')}<Button variant="contained" onClick={() => setNotice('인증 절차는 본인확인 API 연결 후 진행됩니다.')}>멤버십 조회·연결</Button></>)}{notice && <Alert>{notice}</Alert>}</>}
     {page === 'preferences' && <>{section('관심 음식', <Stack direction="row" flexWrap="wrap" gap={1}>{['한식', '중식', '일식', '양식', '카페', '분식', '디저트'].map((x, i) => <Chip key={x} label={x} clickable color={i === 2 ? 'primary' : 'default'} />)}</Stack>)}{section('방문 선호 시간', <Stack direction="row" spacing={1}>{['점심', '저녁', '주말'].map(x => <Chip key={x} label={x} clickable />)}</Stack>)}<FormNotice text={notice} onChange={setNotice} /><Button variant="contained" onClick={() => setNotice('관심사 설정을 저장했습니다.')}>저장하기</Button>{notice && <Alert sx={{ mt: 1 }}>{notice}</Alert>}</>}
     {page === 'support' && <>{section('불편 접수', <>{formField('문의 유형', '예약 · 웨이팅 · 매장 이용')}{formField('내용', '불편 사항을 입력해 주세요.', true)}<Button variant="contained" onClick={() => setNotice('불편 접수 내용을 저장했습니다.')}>접수하기</Button></>)}{section('접수 내역', <Alert severity="info">접수 내용과 매장 답변 상태가 여기에 표시됩니다.</Alert>)}{notice && <Alert sx={{ mt: 1 }}>{notice}</Alert>}</>}
-    {page === 'account' && <>
-      <Paper variant="outlined" sx={{ mb: 3, overflow: 'hidden', borderRadius: 2.5 }}>
-        <Stack direction="row" alignItems="center" spacing={1.5} sx={{ p: 2 }}>
-          <Box sx={{ width: 48, height: 48, display: 'grid', placeItems: 'center', flexShrink: 0, borderRadius: '50%', bgcolor: customerColors.selected, color: customerColors.navy, fontSize: 19, fontWeight: 800 }}>{user?.account.display_name?.slice(0, 1) || 'E'}</Box>
-          <Box sx={{ minWidth: 0 }}><Typography fontWeight={800} noWrap>{user?.account.display_name || '로그인 정보 확인 중'}</Typography><Typography variant="caption" color="text.secondary" noWrap>{user?.account.id || 'EatLog 고객 계정'}</Typography></Box>
-        </Stack>
-        <Button fullWidth onClick={() => void onLogout()} sx={{ minHeight: 44, borderTop: `1px solid ${customerColors.border}`, borderRadius: 0, color: 'text.secondary', fontWeight: 700 }}>로그아웃</Button>
-      </Paper>
-      <Paper variant="outlined" sx={{ mb: 3, overflow: 'hidden', borderRadius: 2.5 }}>
-        {[
-          { label: '매장 멤버십', page: 'membership' },
-          { label: '관심사 · 홍보 수신', page: 'preferences' },
-          { label: '불편 접수 · 처리 결과', page: 'support' },
-          { label: '계정 · 알림 설정', page: 'account' },
-          { label: '이벤트 · 쿠폰', page: 'coupons' },
-        ].map((item, index, list) => <Button key={item.label} fullWidth onClick={() => go(item.page)} sx={{ minHeight: 50, px: 2.25, justifyContent: 'space-between', borderRadius: 0, borderBottom: index < list.length - 1 ? `1px solid ${customerColors.border}` : 'none', color: 'text.primary', fontWeight: 650, '&:hover': { bgcolor: customerColors.secondaryBackground } }}>
-          {item.label}<Typography component="span" color="text.secondary" sx={{ fontSize: 20 }}>›</Typography>
-        </Button>)}
-      </Paper>
-      <Button fullWidth variant="contained" onClick={() => void onEnterStore()} sx={{ minHeight: 52, borderRadius: 2.5 }}>매장 CRM 전환</Button>
-    </>}
+    {page === 'account' && <CustomerAccountPage user={user} stores={stores} go={go} onEnterStore={onEnterStore} onLogout={onLogout} />}
     {page === 'store-select' && <>{section('접근 가능한 매장', <Alert severity="info">로그인한 계정의 현재 소속 매장입니다. 이용할 매장을 직접 선택해 주세요.</Alert>)}{stores.map((store) => <Card key={store.store_id} variant="outlined" sx={{ mb: 1 }}><CardContent><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography fontWeight={800}>{store.name}</Typography><Typography variant="body2" color="text.secondary">역할: {store.role_code}</Typography></Box><Button variant="contained" onClick={() => void onSelectStore(store.store_id)}>이 매장 열기</Button></Stack></CardContent></Card>)}</>}
     {page === 'store-register' && <>{section('매장 등록', <Alert severity="info">가상 매장을 등록하면 소유자 권한으로 CRM에 들어갑니다. 등록 직후 고객 화면에는 공개되지 않습니다.</Alert>)}<Box component="form" onSubmit={(event: React.FormEvent<HTMLFormElement>) => void submitRegistration(event)}><TextField required fullWidth name="store_name" label="매장명" placeholder="예: 우리 매장" inputProps={{ maxLength: 120 }} sx={{ mb: 1.5 }} /><TextField required fullWidth name="address" label="주소" placeholder="도로명 주소를 입력하세요" sx={{ mb: 1.5 }} />{notice && <Alert severity="error" sx={{ mb: 1.5 }}>{notice}</Alert>}<Button fullWidth type="submit" variant="contained" disabled={registering}>{registering ? '등록 중…' : '매장 등록하고 CRM 열기'}</Button></Box></>}
-    {page === 'account' && <Box sx={{ mt: 3 }}>{section('소셜 로그인 수단 연결', <Stack spacing={1}>{(['google', 'naver', 'kakao'] as SocialProvider[]).map((provider) => <Button key={provider} variant="outlined" onClick={() => linkSocialLogin(provider)} sx={{ minHeight: 48, justifyContent: 'flex-start', borderRadius: 2 }}>{provider === 'google' ? '구글' : provider === 'naver' ? '네이버' : '카카오'} 계정 연결</Button>)}<Typography variant="caption" color="text.secondary" sx={{ display: 'block', pt: 0.5 }}>현재 계정에 로그인한 상태에서만 연결됩니다.</Typography></Stack>)}</Box>}
   </Box><CustomerBottomNav page={page} onNavigate={go} /></Box>;
 }
 

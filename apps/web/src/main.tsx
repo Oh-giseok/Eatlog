@@ -169,6 +169,8 @@ function App() {
       <CssBaseline />
       <GlobalStyles styles={{
         '@font-face': [{ fontFamily: 'SUIT Variable', src: 'url(/fonts/SUIT-Variable.woff2) format("woff2")', fontStyle: 'normal', fontWeight: '100 900', fontDisplay: 'swap' }],
+        // 페이지 길이에 따라 세로 스크롤바가 생겼다 사라지며 가운데 정렬 화면이 좌우로 밀리지 않도록 자리를 항상 확보한다.
+        html: { scrollbarGutter: 'stable' },
         '.customer-screen.MuiBox-root': { boxShadow: '0 0 20px #0000000d' },
         '.customer-screen .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-2px' },
         'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },

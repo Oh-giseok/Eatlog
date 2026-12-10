@@ -1,7 +1,8 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, CircularProgress, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, CircularProgress, Paper, Stack, Typography } from '@mui/material';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
+import { RecordAction, RecordRow, RecordSection } from './customer-record-parts';
 import { CustomerReviewWriteDialog, type WrittenReview } from './customer-review-write';
 
 type Visit = {
@@ -13,7 +14,7 @@ type Visit = {
   personal_payments: { currency: string; amount: string | number }[];
 };
 
-export function CustomerVisitHistory() {
+export function CustomerVisitHistory({ onStoreOpen }: { onStoreOpen?: (storeId: string) => void }) {
   const [visits, setVisits] = React.useState<Visit[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -50,40 +51,27 @@ export function CustomerVisitHistory() {
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 1.5, borderRadius: 2 }}>{notice}</Alert>}
     {writingVisit && <CustomerReviewWriteDialog key={writingVisit.id} visit={writingVisit} onClose={() => setWritingVisit(null)}
       onCreated={(review) => { setReviewsByVisit((current) => ({ ...current, [review.visit_id]: review })); setWritingVisit(null); setNotice('리뷰를 등록했어요. 매장 상세의 리뷰 목록에 공개돼요.'); }} />}
-    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
-      <Typography variant="body2" color="text.secondary">방문 내역</Typography>
-      <Typography variant="caption" sx={{ px: 1, py: 0.5, borderRadius: 5, bgcolor: customerColors.selected, color: customerColors.navy, fontWeight: 700 }}>총 {visits.length}회</Typography>
-    </Stack>
-    {visits.map((visit) => <Card key={visit.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}>
-      <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-        <Stack direction="row" alignItems="flex-start" spacing={1.25}>
-          <Box sx={{ width: 40, height: 40, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 1.75, bgcolor: customerColors.secondaryBackground, color: customerColors.navy }}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 10h18M5 10V7l2-3h10l2 3v3M5 10v10h14V10M9 20v-6h6v6"/></svg></Box>
-          <Box sx={{ minWidth: 0, flex: 1 }}>
-            <Typography fontWeight={800} noWrap>{visit.store_name}</Typography>
-            <Typography variant="caption" color="text.secondary">{new Date(visit.visited_at).toLocaleString('ko-KR')}</Typography>
-          </Box>
-        </Stack>
-        {(visit.menu_items.length > 0 || visit.personal_payments.length > 0) && <Box sx={{ mt: 1.5, pt: 1.25, borderTop: `1px solid ${customerColors.border}` }}>
-          {visit.menu_items.length > 0 && <Typography variant="body2">확인된 메뉴 · {visit.menu_items.map((item) => item.name).join(', ')}</Typography>}
-          {visit.personal_payments.map((payment) => <Typography key={payment.currency} variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            본인 귀속 결제 · {Number(payment.amount).toLocaleString('ko-KR')} {payment.currency}
-          </Typography>)}
-        </Box>}
-        <VisitReviewAction review={reviewsByVisit[visit.id]} onWrite={() => setWritingVisit(visit)} />
-      </CardContent>
-    </Card>)}
+    <RecordSection title="방문 내역" count={visits.length}>
+      {visits.map((visit) => {
+        const paid = visit.personal_payments.map((payment) => payment.currency === 'KRW' ? `${Number(payment.amount).toLocaleString('ko-KR')}원` : `${Number(payment.amount).toLocaleString('ko-KR')} ${payment.currency}`).join(' · ');
+        return <RecordRow key={visit.id} name={visit.store_name} onOpen={onStoreOpen && (() => onStoreOpen(visit.store_id))} meta={new Date(visit.visited_at).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}>
+          {visit.menu_items.length > 0 && <Typography noWrap sx={{ mt: 0.25, fontSize: 13, color: customerColors.text }}>{visit.menu_items.map((item) => item.name).join(', ')}</Typography>}
+          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} sx={{ mt: 1, minHeight: 32 }}>
+            <Typography sx={{ fontSize: 15, fontWeight: 800, color: customerColors.text }}>{paid}</Typography>
+            <VisitReviewAction review={reviewsByVisit[visit.id]} onWrite={() => setWritingVisit(visit)} />
+          </Stack>
+        </RecordRow>;
+      })}
+    </RecordSection>
   </Box>;
 }
 
 function VisitReviewAction({ review, onWrite }: { review?: WrittenReview; onWrite: () => void }) {
-  const box = { mt: 1.5, pt: 1.25, borderTop: `1px solid ${customerColors.border}` };
-  if (review?.status === 'published') return <Stack direction="row" alignItems="center" gap={.5} sx={box}>
-    <Typography aria-hidden sx={{ color: '#F5B400', fontSize: 15, lineHeight: 1 }}>★</Typography>
-    <Typography variant="body2" fontWeight={800}>{review.rating}</Typography>
-    <Typography variant="body2" color="text.secondary">· 리뷰를 작성했어요</Typography>
+  if (review?.status === 'published') return <Stack direction="row" alignItems="center" gap={0.5} sx={{ flexShrink: 0 }}>
+    <Typography aria-hidden sx={{ color: '#F5B400', fontSize: 14, lineHeight: 1 }}>★</Typography>
+    <Typography sx={{ fontSize: 13, fontWeight: 800 }}>{review.rating}</Typography>
+    <Typography sx={{ fontSize: 13, color: customerColors.secondaryText }}>리뷰 작성 완료</Typography>
   </Stack>;
-  if (review?.status === 'deleted') return <Typography variant="body2" color="text.secondary" sx={box}>삭제한 리뷰는 다시 작성할 수 없어요.</Typography>;
-  return <Box sx={box}>
-    <Button fullWidth variant="outlined" onClick={onWrite} sx={{ minHeight: 40, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontWeight: 700 }}>리뷰 작성</Button>
-  </Box>;
+  if (review?.status === 'deleted') return <Typography sx={{ flexShrink: 0, fontSize: 12, color: customerColors.disabledText }}>삭제한 리뷰는 다시 쓸 수 없어요</Typography>;
+  return <RecordAction onClick={onWrite}>리뷰 쓰기</RecordAction>;
 }

@@ -1,8 +1,9 @@
 import React from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
+import { RecordCancelButton, RecordRow, RecordSection, RecordStatus, type RecordTone } from './customer-record-parts';
 import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-search-parts';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
@@ -10,11 +11,34 @@ type Store = { id: string; name: string; address: string };
 type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
 type StoreDetail = CustomerStoreDetailData;
+// 예약 상태 코드(confirmed·grace_expired·admitted·cancelled·no_show)를 고객용 한국어 라벨과 색으로 바꾼다.
+const reservationStatus: Record<string, { label: string; bg: string; fg: string }> = {
+  confirmed: { label: '예약 확정', bg: '#E8F0FB', fg: '#1F5FBF' },
+  grace_expired: { label: '도착 확인 중', bg: '#FFF3E0', fg: '#C46A00' },
+  admitted: { label: '방문 완료', bg: '#E6F6EF', fg: '#17825A' },
+  cancelled: { label: '취소됨', bg: '#F1F3F5', fg: '#6B7684' },
+  no_show: { label: '노쇼', bg: '#FDECEE', fg: '#C8323F' },
+};
+const reservationStatusOf = (status: string) => reservationStatus[status] ?? { label: '확인 중', bg: '#F1F3F5', fg: '#6B7684' };
+// 예약일까지 남은 날짜(기기 시간대 기준 달력 날짜 차이).
+const dDayLabel = (value: string) => {
+  const target = new Date(value); const today = new Date();
+  const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
+  return days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
+};
+const formatDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
+  const label = waitlistLabel(entry);
+  if (entry.is_called) return { label, bg: '#FFF3E0', fg: '#C46A00' };
+  if (entry.status === 'waiting') return { label, bg: '#E8F0FB', fg: '#1F5FBF' };
+  if (entry.status === 'admitted') return { label, bg: '#E6F6EF', fg: '#17825A' };
+  return { label, bg: '#F1F3F5', fg: '#6B7684' };
+};
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 type Table = { table_id: string; label: string; max_capacity: number; is_available: boolean; x: number; y: number; width: number; height: number; rotation: number; shape_code: string };
 type Plan = { canvas_width: number; canvas_height: number; tables: Table[] };
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
-type Reservation = { id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
+type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
 export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
 const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
@@ -65,7 +89,7 @@ const bookingErrorText = (cause: unknown, fallback: string) => {
   return fallback;
 };
 
-export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void }) {
+export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion, onStoreOpen }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; onStoreOpen?: (storeId: string) => void }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
   const recent = useRecentSearches();
   const addRecent = recent.add;
@@ -90,8 +114,9 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [waitlistHistory, setWaitlistHistory] = React.useState<WaitlistEntry[]>([]);
   const [bookingLoading, setBookingLoading] = React.useState(false);
   const [bookingReload, setBookingReload] = React.useState(0);
-  const [reservationToCancel, setReservationToCancel] = React.useState<Reservation | null>(null);
-  const [cancellingReservationId, setCancellingReservationId] = React.useState<string | null>(null);
+  // 예약과 웨이팅 취소가 같은 확인 창을 쓴다. 서버가 소유자·취소 가능 상태를 다시 확인한다.
+  const [cancelTarget, setCancelTarget] = React.useState<{ kind: 'reservation'; item: Reservation } | { kind: 'waitlist'; item: WaitlistEntry } | null>(null);
+  const [cancellingId, setCancellingId] = React.useState<string | null>(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [searchCompleted, setSearchCompleted] = React.useState(false);
@@ -282,52 +307,58 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     } catch (e) { setError(bookingErrorText(e, '웨이팅을 신청하지 못했어요. 잠시 후 다시 시도해 주세요.')); setWaitlistRefresh(value => value + 1); }
     finally { setBusy(false); }
   };
-  const cancelReservation = async () => {
-    if (!reservationToCancel || cancellingReservationId) return;
-    const target = reservationToCancel;
-    setCancellingReservationId(target.id);
+  const confirmCancel = async () => {
+    if (!cancelTarget || cancellingId) return;
+    const target = cancelTarget;
+    setCancellingId(target.item.id);
     setError('');
     try {
-      await call<Reservation>(`/customer/me/reservations/${encodeURIComponent(target.id)}/cancel`, { method: 'POST' });
-      setReservationToCancel(null);
+      const path = target.kind === 'reservation' ? `/customer/me/reservations/${encodeURIComponent(target.item.id)}/cancel` : `/customer/me/waitlist/${encodeURIComponent(target.item.id)}/cancel`;
+      await call<unknown>(path, { method: 'POST' });
+      setCancelTarget(null);
       setBookingReload((count) => count + 1);
     } catch {
-      setError('예약을 취소하지 못했어요. 예약 상태를 확인한 뒤 다시 시도해 주세요.');
+      setError(target.kind === 'reservation' ? '예약을 취소하지 못했어요. 예약 상태를 확인한 뒤 다시 시도해 주세요.' : '웨이팅을 취소하지 못했어요. 이미 입장했거나 취소된 웨이팅인지 확인해 주세요.');
     } finally {
-      setCancellingReservationId(null);
+      setCancellingId(null);
     }
   };
 
+
+  // 취소 가능한(확정·도착 확인 중) 예약은 위에, 나머지는 '지난 예약'으로 나눈다.
+  const upcoming = history.filter((r) => ['confirmed', 'grace_expired'].includes(r.status));
+  const past = history.filter((r) => !['confirmed', 'grace_expired'].includes(r.status));
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
     <Box sx={{ px: 2, pt: '76px', pb: 11 }}>
     {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
-      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em" gutterBottom>예약 · 웨이팅 내역</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: .6 }}>예약 · 웨이팅 내역</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
       {bookingLoading && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">내역을 불러오고 있어요.</Typography></Stack>}
       {!bookingLoading && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
       {!bookingLoading && !error && history.length === 0 && waitlistHistory.length === 0 && <CustomerEmptyState icon="calendar" title="아직 예약·웨이팅 내역이 없어요" description="예약하거나 웨이팅을 신청하면 이곳에서 확인할 수 있어요." />}
-      {!bookingLoading && history.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 1, mb: 1 }}>예약</Typography>}
-      {history.map((r) => {
-        const canCancel = ['confirmed', 'grace_expired'].includes(r.status);
-        return <Card key={r.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-          <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}>
-            <Box><Typography fontWeight={800}>{r.store_name}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{new Date(r.scheduled_start).toLocaleString('ko-KR')} · {r.party_size}명</Typography></Box>
-            <Chip label={r.status} size="small" sx={{ bgcolor: customerColors.selected, color: customerColors.navy, fontWeight: 700 }} />
-          </Stack>
-          {canCancel && <Stack direction="row" justifyContent="flex-end" sx={{ mt: 1.25, pt: 1, borderTop: `1px solid ${customerColors.border}` }}>
-            <Button size="small" color="error" disabled={cancellingReservationId !== null} onClick={() => setReservationToCancel(r)} sx={{ fontWeight: 700 }}>
-              {cancellingReservationId === r.id ? '취소 중…' : '예약 취소하기'}
-            </Button>
-          </Stack>}
-        </CardContent></Card>;
-      })}
-      {!bookingLoading && waitlistHistory.length > 0 && <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>웨이팅</Typography>}
-      {waitlistHistory.map((entry) => <Card key={entry.id} variant="outlined" sx={{ mb: 1.25, borderRadius: 2.5 }}><CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" gap={1}><Box><Typography fontWeight={800}>{entry.store_name}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{entry.position ? `${entry.position}번째 대기` : waitlistLabel(entry)} · 현재 ${entry.waiting_team_count}팀</Typography></Box><Chip label={waitlistLabel(entry)} size="small" sx={{ bgcolor: customerColors.secondaryBackground, color: 'text.secondary', fontWeight: 700 }} /></Stack>
-      </CardContent></Card>)}
+      {!bookingLoading && waitlistHistory.length > 0 && <RecordSection title="웨이팅" count={waitlistHistory.length}>
+        {waitlistHistory.map((entry) => {
+          const cancellable = ['waiting', 'called', 'call_expired'].includes(entry.status);
+          return <RecordRow key={entry.id} name={entry.store_name} onOpen={onStoreOpen && (() => onStoreOpen(entry.store_id))} muted={!['waiting', 'called'].includes(entry.status) && !entry.is_called}
+            badge={<RecordStatus tone={waitlistToneOf(entry)} />}
+            trailing={cancellable ? <RecordCancelButton label="웨이팅 취소" busy={cancellingId === entry.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'waitlist', item: entry })} /> : undefined}
+            meta={`${entry.position ? `${entry.position}번째 대기 · ` : ''}현재 ${entry.waiting_team_count}팀 대기`} />;
+        })}
+      </RecordSection>}
+      {!bookingLoading && upcoming.length > 0 && <RecordSection title="예정된 예약" count={upcoming.length}>
+        {upcoming.map((r) => <RecordRow key={r.id} name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} meta={`${formatDateTime(r.scheduled_start)} · ${r.party_size}명`}
+          badge={<>
+            <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '2px', borderRadius: 1, fontSize: 12, fontWeight: 800, lineHeight: 1.5, bgcolor: customerColors.navy, color: '#fff' }}>{dDayLabel(r.scheduled_start)}</Box>
+            {r.status === 'grace_expired' && <RecordStatus tone={reservationStatusOf(r.status)} />}
+          </>}
+          trailing={<RecordCancelButton label="예약 취소" busy={cancellingId === r.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'reservation', item: r })} />} />
+        )}
+      </RecordSection>}
+      {!bookingLoading && past.length > 0 && <RecordSection title="지난 예약" count={past.length}>
+        {past.map((r) => <RecordRow key={r.id} muted name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} status={reservationStatusOf(r.status)} meta={`${formatDateTime(r.scheduled_start)} · ${r.party_size}명`} />)}
+      </RecordSection>}
       {wait && <Alert severity="info" sx={{ mt: 2 }}>현재 웨이팅 {wait.status} · 대기 {wait.waiting_team_count}팀</Alert>}
     </> : page === 'waiting-done' ? <>
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
@@ -347,7 +378,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     </> : page === 'reservation-done' ? <>
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
         <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약이 확정되었습니다</Typography>
-        {confirmed && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{confirmed.store_name}<br />{new Date(confirmed.scheduled_start).toLocaleString('ko-KR')} · {confirmed.party_size}명</Typography>}
+        {confirmed && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{confirmed.store_name}<br />{formatDateTime(confirmed.scheduled_start)} · {confirmed.party_size}명</Typography>}
         <Button fullWidth variant="contained" sx={{ mt: 2.5, minHeight: 48 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
       </Paper>
     </> : page === 'reservation-form' ? <>
@@ -402,15 +433,18 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     </>}
     </Box>
     <CustomerBottomNav page={page} onNavigate={go} />
-    <Dialog open={Boolean(reservationToCancel)} onClose={() => { if (!cancellingReservationId) setReservationToCancel(null); }} fullWidth maxWidth="xs">
-      <DialogTitle>예약을 취소할까요?</DialogTitle>
+    <Dialog open={Boolean(cancelTarget)} onClose={() => { if (!cancellingId) setCancelTarget(null); }} fullWidth maxWidth="xs">
+      <DialogTitle>{cancelTarget?.kind === 'waitlist' ? '웨이팅을 취소할까요?' : '예약을 취소할까요?'}</DialogTitle>
       <DialogContent>
-        {reservationToCancel && <Typography variant="body2" color="text.secondary">{reservationToCancel.store_name} · {new Date(reservationToCancel.scheduled_start).toLocaleString('ko-KR')} · {reservationToCancel.party_size}명</Typography>}
+        {cancelTarget && <Typography variant="body2" color="text.secondary">{cancelTarget.kind === 'reservation'
+          ? `${cancelTarget.item.store_name} · ${formatDateTime(cancelTarget.item.scheduled_start)} · ${cancelTarget.item.party_size}명`
+          : `${cancelTarget.item.store_name} · ${cancelTarget.item.position ? `${cancelTarget.item.position}번째 대기` : waitlistLabel(cancelTarget.item)}`}</Typography>}
+        {cancelTarget?.kind === 'waitlist' && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>취소하면 대기 순서가 사라지고 되돌릴 수 없어요.</Typography>}
         {error && <Alert severity="error" sx={{ mt: 1.5 }}>{error}</Alert>}
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={() => setReservationToCancel(null)} disabled={Boolean(cancellingReservationId)}>돌아가기</Button>
-        <Button color="error" variant="contained" onClick={() => void cancelReservation()} disabled={Boolean(cancellingReservationId)}>{cancellingReservationId ? '취소 중…' : '예약 취소하기'}</Button>
+        <Button onClick={() => setCancelTarget(null)} disabled={Boolean(cancellingId)}>돌아가기</Button>
+        <Button color="error" variant="contained" onClick={() => void confirmCancel()} disabled={Boolean(cancellingId)}>{cancellingId ? '취소 중…' : cancelTarget?.kind === 'waitlist' ? '웨이팅 취소하기' : '예약 취소하기'}</Button>
       </DialogActions>
     </Dialog>
   </Box>;

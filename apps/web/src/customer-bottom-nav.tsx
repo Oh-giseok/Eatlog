@@ -3,7 +3,7 @@ import { Box, Button, IconButton, Paper, Stack } from '@mui/material';
 import { CustomerBrand } from './customer-brand';
 import { customerColors } from './theme';
 
-type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my' | 'bell';
+type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my' | 'bell' | 'spark';
 type NavItem = { label: string; icon: IconName; page: string; activeFor: string[] };
 
 const items: NavItem[] = [
@@ -22,12 +22,21 @@ function Glyph({ name }: { name: IconName }) {
     history: <><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
     my: <><path d="M4 20.5C4 18 5.5 14 12 14C18.5 14 20 18 20 20.5" /><path d="M16 7C16 9.20914 14.2091 11 12 11C9.79086 11 8 9.20914 8 7C8 4.79086 9.79086 3 12 3C14.2091 3 16 4.79086 16 7Z" /></>,
     bell: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" /><path d="M10 21h4" /></>,
+    spark: <path d="M12 3.5 13.8 9l5.7 1.8-5.7 1.8L12 18.5l-1.8-5.9L4.5 10.8 10.2 9Z" />,
   };
   return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'my' ? 1.5 : 1.8} strokeLinecap={name === 'my' ? 'square' : 'round'} strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
+// 하단 내비가 있는 고객 화면 공통 'EatLog AI' 버튼. 상세 화면은 하단 예약 바 위로 올린다.
+function CustomerAiFab({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
+  const bottom = page === 'detail' ? 'calc(148px + env(safe-area-inset-bottom))' : 'calc(76px + env(safe-area-inset-bottom))';
+  return <IconButton aria-label="EatLog AI에게 물어보기" title="EatLog AI에게 물어보기" onClick={() => onNavigate('ai')} sx={{ position: 'fixed', zIndex: 1199, right: 'max(16px, calc((100vw - 480px) / 2 + 16px))', bottom, width: 56, height: 56, bgcolor: customerColors.navy, color: '#fff', border: '1px solid rgba(255,255,255,.9)', boxShadow: '0 4px 14px rgba(16,40,65,.2)', '&&:hover, &&:active': { bgcolor: customerColors.navyPressed } }}>
+    <Glyph name="spark" />
+  </IconButton>;
+}
+
 export function CustomerBottomNav({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
-  return <Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
+  return <><CustomerAiFab page={page} onNavigate={onNavigate} /><Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
     <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
       {items.map((item, index) => {
         const selected = item.activeFor.includes(page);
@@ -36,7 +45,7 @@ export function CustomerBottomNav({ page, onNavigate }: { page: string; onNaviga
         </Button>;
       })}
     </Stack>
-  </Paper>;
+  </Paper></>;
 }
 
 export function CustomerMainHeader({ onNavigate, searchSlot }: { onNavigate: (page: string) => void; searchSlot?: React.ReactNode }) {
