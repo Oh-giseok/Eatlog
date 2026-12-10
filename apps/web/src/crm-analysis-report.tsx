@@ -7,8 +7,6 @@ import { settingsColors } from './crm-settings-theme';
 
 const lines = {
   sales: 'M3 6c0-4 18-4 18 0s-18 4-18 0Zm0 0v12c0 4 18 4 18 0V6M3 10c0 4 18 4 18 0M3 14c0 4 18 4 18 0',
-  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 5v7l5 3',
-  light: 'M9 19h6m-5 3h4m-5-6v-2a6 6 0 1 1 6 0v2M12 1v2M3 5l2 2m14 0 2-2M1 12h2m18 0h2',
   down: 'm6 9 6 6 6-6',
 };
 
@@ -96,25 +94,11 @@ export function CrmAnalysisReport({ report, summaryReport, noShowReport, loading
         {([{ label: '예약', count: noShowReport.reservation_count }, { label: '유예 만료', count: noShowReport.grace_expired_count }, { label: '확정 노쇼', count: noShowReport.no_show_count }, { label: '취소', count: noShowReport.cancelled_count }]).map(({ label, count }) => <Card key={label} variant="outlined" sx={{ p: 1.5 }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="h5" fontWeight={900}>{count.toLocaleString('ko-KR')}건</Typography></Card>)}
       </Box> : <Typography color="text.secondary">{loading ? '노쇼 현황을 불러오는 중입니다.' : '노쇼 현황을 확인할 수 없습니다.'}</Typography>}
     </ReportCard>
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'minmax(0, 1.85fr) minmax(0,1fr)' }, gap: 1.5 }}>
-      <ReportCard title="매출·방문 추이" trailing={<Stack direction="row" spacing={2}>
-        {[['순매출', '#2769CF'], ['방문', '#91B9F6']].map(([label, color]) => <Stack key={label} direction="row" spacing={.6} alignItems="center">
-          <Box aria-hidden sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: color }} /><Typography variant="caption">{label}</Typography>
-        </Stack>)}
-      </Stack>}>
+    <ReportCard title="매출·방문 추이">
         {report && hasActivity ? <CrmTrendBars report={report} showVisits /> : <Box sx={{ position: 'relative', display: 'flex', alignItems: 'stretch', minHeight: 224 }}>
           <Box aria-hidden sx={{ position: 'absolute', inset: '14% 2% 5% 4%', borderLeft: 1, borderBottom: 1, borderColor: 'divider', backgroundImage: 'linear-gradient(to bottom, #E8EDF5 1px, transparent 1px)', backgroundSize: '100% 25%', pointerEvents: 'none' }} />
           <PanelState icon={<CrmGlyph name="chart" size={36} />} title={loading ? '분석 데이터를 불러오는 중입니다.' : error ? '분석 데이터를 불러오지 못했습니다.' : '분석 데이터가 아직 없습니다.'} detail={report ? '선택한 기간의 방문 및 결제 기록이 없습니다.' : '위의 조회 상태를 확인해 주세요.'} />
         </Box>}
-      </ReportCard>
-      <ReportCard title="시간대 분석">
-        <Box sx={{ display: 'flex', minHeight: 224 }}>
-          <PanelState icon={<ReportIcon name="clock" size={38} />} title="시간대 분석이 연결되지 않았습니다." detail="시간대별 집계가 연결되면 매출과 방문 분포를 표시합니다." />
-        </Box>
-      </ReportCard>
-    </Box>
-    <ReportCard title="인사이트 요약">
-      <PanelState compact icon={<ReportIcon name="light" size={28} />} title="인사이트 생성이 연결되지 않았습니다." detail="분석 기능이 연결되면 매출과 고객 행동 변화에 대한 요약을 표시합니다." />
     </ReportCard>
     {report && <>
       <Card><CardContent><Typography variant="h6" fontWeight={900} gutterBottom>일별 방문·매출 기록</Typography>

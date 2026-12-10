@@ -37,6 +37,7 @@ from .domains.store_policies import router as store_policies_router
 from .domains.store_publication_readiness import router as store_publication_readiness_router
 from .domains.store_media import router as store_media_router
 from .domains.store_crm import router as store_crm_router
+from .domains.store_ai_conversation_categories import router as store_ai_conversation_categories_router
 from .social import router as social_router
 
 app = FastAPI(title="EatLog API", version="0.1.0")
@@ -91,6 +92,7 @@ app.include_router(store_policies_router)
 app.include_router(store_publication_readiness_router)
 app.include_router(store_media_router)
 app.include_router(store_crm_router)
+app.include_router(store_ai_conversation_categories_router)
 
 
 @app.middleware("http")

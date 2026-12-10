@@ -24,7 +24,6 @@ import { CustomerVisitHistory } from './customer-visit-history';
 import { CustomerEmptyState } from './customer-empty-state';
 import { AiChat } from './ai-chat';
 import { aiSessionKey, deleteAiSession, listAiSessions } from './ai-chat-client';
-import { CrmAiHistory } from './crm-ai-history';
 import { AiNewConversationMenu } from './ai-chat-parts';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 
@@ -155,9 +154,9 @@ function FormNotice({ text, onChange }: { text: string; onChange: (x: string) =>
 
 export function CustomerWorkPage({ page, onNavigate, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} onAiStoreNavigate={onAiStoreNavigate} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
-const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '리뷰', '분석 리포트', 'AI 어시스턴트', '매장 설정'];
+const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '리뷰', '분석 리포트', '매장 설정'];
 const reviewMenus = new Map([
-  ['waiting', '웨이팅'], ['customers', '고객 CRM'], ['campaigns', '이벤트·쿠폰'], ['complaints', '불편 접수'], ['reviews', '리뷰'], ['reports', '분석 리포트'], ['assistant', 'AI 어시스턴트'],
+  ['waiting', '웨이팅'], ['customers', '고객 CRM'], ['campaigns', '이벤트·쿠폰'], ['complaints', '불편 접수'], ['reviews', '리뷰'], ['reports', '분석 리포트'], ['assistant', '분석 리포트'],
 ]);
 const crmNavPaths = [
   'm2 11 10-9 10 9M5 10v11h5v-7h4v7h5V10', 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',
@@ -165,7 +164,7 @@ const crmNavPaths = [
   'M15 8a3 3 0 1 0-6 0 3 3 0 1 0 6 0ZM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M5 6a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6',
   'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4ZM9 9h6m-6 6h6', 'M3 4h18v13H9l-5 4v-4H3zM7 9h10m-10 4h7',
   'm12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
-  'M3 14h4v7H3zm7-5h4v12h-4zm7-6h4v18h-4z', 'm12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
+  'M3 14h4v7H3zm7-5h4v12h-4zm7-6h4v18h-4z',
   'M9 3h6l1 3 3 1 2 4-2 2v3l-3 3-3-1-3 3-4-2v-3l-3-2V9l3-2 2-1zM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0Z',
 ];
 export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: StoreAccess; accountId: string; onExit: () => void; onLogin: () => void }) {
@@ -202,15 +201,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const isReservations = active === '예약·좌석';
   const isWaiting = active === '웨이팅';
   const isReport = active === '분석 리포트';
-  const isAssistant = active === 'AI 어시스턴트';
   const isReviews = active === '리뷰';
-  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport && !isAssistant && !isReviews;
+  const hasSharedHeading = !isSettings && !isDashboard && !isReservations && !isWaiting && !isReport && !isReviews;
   React.useEffect(() => {
-    if (!hasSharedHeading && !isWaiting && !isAssistant && !isReviews) return;
+    if (!hasSharedHeading && !isWaiting && !isReviews) return;
     const previous = document.title;
     document.title = `${active} | EatLog Biz`;
     return () => { document.title = previous; };
-  }, [active, hasSharedHeading, isWaiting, isAssistant, isReviews]);
+  }, [active, hasSharedHeading, isWaiting, isReviews]);
   const [initialLayout, setInitialLayout] = React.useState(false);
   const [settingsStart, setSettingsStart] = React.useState<'1A' | '1B'>('1A');
   const settingsNavigation = React.useRef<((next: () => void) => void) | null>(null);
@@ -292,11 +290,9 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         ) : isReviews ? (
           <CrmReviews key={store.store_id} storeId={store.store_id} />
         ) : isReport ? (
-          <CrmReport storeId={store.store_id} />
+          <CrmReport storeId={store.store_id} accountId={accountId} canManageFolders={store.role_code === 'owner'} onLoadAi={loadChatHistory} onDeleteAi={forgetChatHistory} onOpenAi={() => setChatOpen(true)} />
         ) : active === '매장 설정' ? (
           <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
-        ) : isAssistant ? (
-          <CrmAiHistory key={accountId + ':' + store.store_id} storeId={store.store_id} accountId={accountId} onLoad={loadChatHistory} onDelete={forgetChatHistory} />
         ) : null}
         {toast && <Alert className="site-message-toast" sx={{ position: 'fixed', pointerEvents: 'none', ...(isWaiting ? { top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: '90vw' } : { bottom: 20, right: 20 }), zIndex: 20 }}>{toast}</Alert>}
       </Box>
