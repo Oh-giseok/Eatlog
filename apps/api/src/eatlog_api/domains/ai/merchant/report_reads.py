@@ -56,12 +56,12 @@ def operations_report(account_id, store_id, days=7, start_day=None, end_day=None
                GROUP BY status ORDER BY status""", (store_id, p["start_date"], p["end_date"])).fetchall()
         visits = conn.execute(
             """SELECT count(*) AS count,coalesce(sum(party_size),0) AS guests FROM visits
-               WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s""",
+               WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s""",
             (store_id, p["start"], p["end"])).fetchone()
         hourly = conn.execute(
             """SELECT extract(hour from arrived_at AT TIME ZONE %s)::integer AS hour,
                       count(*) AS visit_count,coalesce(sum(party_size),0) AS guest_count
-               FROM visits WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s
+               FROM visits WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s
                GROUP BY hour ORDER BY hour""", (p["timezone"], store_id, p["start"], p["end"])).fetchall()
         timing = conn.execute(
             """SELECT count(*) FILTER (WHERE admitted_at IS NOT NULL AND admitted_at >= registered_at) AS admitted_sample,
@@ -313,7 +313,7 @@ def repeat_visits(account_id, store_id, days=30, start_day=None, end_day=None):
                FROM (SELECT vc.store_customer_id,count(DISTINCT v.id) AS visit_count
                      FROM visit_customers vc JOIN visits v
                        ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
-                     WHERE vc.store_id=%s AND v.arrived_at >= %s AND v.arrived_at < %s
+                     WHERE vc.store_id=%s AND v.status<>'cancelled' AND v.arrived_at >= %s AND v.arrived_at < %s
                      GROUP BY vc.store_customer_id) x""", (store_id, p["start"], p["end"])).fetchone()
     return {"status": "ok", "period": {k: p[k] for k in ("start_date", "end_date", "timezone")},
             "identified_customers": int(row["customer_count"]), "returning_customers": int(row["returning_count"]),

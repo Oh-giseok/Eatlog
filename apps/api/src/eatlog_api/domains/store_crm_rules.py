@@ -78,13 +78,13 @@ def reservation_transition(
 
 def waitlist_transition(
     current: WaitlistStatus, target: WaitlistStatus, *,
-    seat_available: bool | None = None, newer_waitlist_exists: bool | None = None,
+    seat_available: bool | None = None,
     admission_confirmed: bool | None = None, grace_elapsed: bool | None = None,
     next_in_queue: bool | None = None,
 ) -> TransitionDecision:
     """Judge the agreed waitlist transitions without changing persistence."""
     current, target = WaitlistStatus(current), WaitlistStatus(target)
-    if current in {WaitlistStatus.ADMITTED, WaitlistStatus.CANCELLED, WaitlistStatus.NO_SHOW}:
+    if current in {WaitlistStatus.ADMITTED, WaitlistStatus.CANCELLED, WaitlistStatus.NO_SHOW, WaitlistStatus.CALL_EXPIRED}:
         return TransitionDecision(TransitionOutcome.DENIED)
     if current == WaitlistStatus.WAITING and target == WaitlistStatus.CALLED:
         if seat_available is False or next_in_queue is False:
@@ -92,18 +92,10 @@ def waitlist_transition(
         if seat_available is not True or next_in_queue is not True:
             return TransitionDecision(TransitionOutcome.UNDECIDED)
         return TransitionDecision(TransitionOutcome.ALLOWED, reset_call_time=True)
-    if current == WaitlistStatus.CALLED and target == WaitlistStatus.CALL_EXPIRED:
+    if current == WaitlistStatus.CALLED and target == WaitlistStatus.CANCELLED:
         if grace_elapsed is not True:
             return TransitionDecision(TransitionOutcome.DENIED if grace_elapsed is False else TransitionOutcome.UNDECIDED)
         return TransitionDecision(TransitionOutcome.ALLOWED, release_seat=True)
-    if current == WaitlistStatus.CALL_EXPIRED and target == WaitlistStatus.NO_SHOW:
-        return TransitionDecision(TransitionOutcome.ALLOWED)
-    if current == WaitlistStatus.CALL_EXPIRED and target == WaitlistStatus.CALLED:
-        if newer_waitlist_exists is True or seat_available is False:
-            return TransitionDecision(TransitionOutcome.DENIED)
-        if newer_waitlist_exists is not False or seat_available is not True:
-            return TransitionDecision(TransitionOutcome.UNDECIDED)
-        return TransitionDecision(TransitionOutcome.ALLOWED, reset_call_time=True)
     if current == WaitlistStatus.CALLED and target == WaitlistStatus.ADMITTED:
         if admission_confirmed is not True:
             return TransitionDecision(TransitionOutcome.DENIED if admission_confirmed is False else TransitionOutcome.UNDECIDED)

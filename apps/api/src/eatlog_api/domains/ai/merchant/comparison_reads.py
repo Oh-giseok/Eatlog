@@ -28,7 +28,7 @@ def store_visit_comparison(account_id, store_id, period_days: int):
                       count(*) FILTER (WHERE arrived_at < %s) AS previous_visits,
                       coalesce(sum(party_size) FILTER (WHERE arrived_at >= %s),0) AS current_guests,
                       coalesce(sum(party_size) FILTER (WHERE arrived_at < %s),0) AS previous_guests
-               FROM visits WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s""",
+               FROM visits WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s""",
             (current_start, current_start, current_start, current_start, store_id, previous_start, current_end),
         ).fetchone()
     current = int(row["current_guests"])
@@ -66,7 +66,7 @@ def store_today_operations(account_id, store_id):
         ).fetchone()
         visits = conn.execute(
             """SELECT count(*) AS visits, coalesce(sum(party_size),0) AS guests
-               FROM visits WHERE store_id=%s AND arrived_at >= %s AND arrived_at < %s""",
+               FROM visits WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s""",
             (store_id, start, end),
         ).fetchone()
     return {"status": "ok", "date": today.isoformat(), "timezone": "Asia/Seoul",

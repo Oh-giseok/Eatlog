@@ -42,7 +42,7 @@ def store_current_seats(account_id, store_id, offset=0):
                LEFT JOIN reservations r ON (r.id,r.store_id)=(a.reservation_id,a.store_id)
                LEFT JOIN waitlist_entries w ON (w.id,w.store_id)=(a.waitlist_entry_id,a.store_id)
                WHERE a.store_id=%s AND a.is_blocking AND a.starts_at<=%s
-                 AND (a.ends_at>%s OR v.status='arrived')""",
+                 AND (a.ends_at>%s OR a.status='called_hold' OR v.status='arrived')""",
             (store_id, now, now),
         ).fetchall()
         blocks = conn.execute(

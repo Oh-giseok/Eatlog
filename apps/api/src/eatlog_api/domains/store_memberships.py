@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 
 from eatlog_api import auth
+from eatlog_api.domains.membership_benefits import points_balance
 from eatlog_api.domains.store_visit_writes import operation
 
 router = APIRouter(prefix="/stores/{store_id}/memberships", tags=["store-memberships"])
@@ -38,6 +39,31 @@ class MemberLookup(BaseModel):
     phone: str = Field(min_length=10, max_length=20)
 
 
+class MembershipSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    earn_rate_bps: int = Field(ge=0, le=3000)
+
+
+@router.get("/settings", response_model=MembershipSettings)
+def get_membership_settings(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
+    with operation(store_id, account["id"], "stores.settings.manage") as (conn, _):
+        row = conn.execute(
+            "SELECT membership_earn_rate_bps AS earn_rate_bps FROM stores WHERE id=%s", (store_id,),
+        ).fetchone()
+        return row
+
+
+@router.patch("/settings", response_model=MembershipSettings)
+def update_membership_settings(store_id: UUID, request: MembershipSettings,
+                               account: Annotated[dict, Depends(auth.current_account)]):
+    with operation(store_id, account["id"], "stores.settings.manage") as (conn, _):
+        return conn.execute(
+            """UPDATE stores SET membership_earn_rate_bps=%s WHERE id=%s
+               RETURNING membership_earn_rate_bps AS earn_rate_bps""",
+            (request.earn_rate_bps, store_id),
+        ).fetchone()
+
+
 def normalized_phone(raw: str) -> str:
     phone = re.sub(r"[\s()-]", "", raw)
     if not re.fullmatch(r"01[016789]\d{7,8}", phone):
@@ -58,22 +84,24 @@ def phone_hash(phone: str) -> str:
 
 def public_member(conn, store_id: UUID, member_id: UUID) -> dict:
     row = conn.execute(
-        """SELECT m.id,m.store_customer_id,m.status,m.joined_at,c.display_name,
-                  coalesce(sum(l.points_delta),0) AS points_balance,
-                  count(DISTINCT ic.id) FILTER (WHERE ic.status='available' AND ic.expires_at>now()) AS available_coupons
+        """SELECT m.id,m.store_customer_id,m.status,m.joined_at,c.display_name
            FROM store_memberships m JOIN store_customers c
              ON (c.id,c.store_id)=(m.store_customer_id,m.store_id)
-           LEFT JOIN points_ledger l ON (l.membership_id,l.store_id)=(m.id,m.store_id)
-           LEFT JOIN issued_coupons ic ON (ic.membership_id,ic.store_id)=(m.id,m.store_id)
-           WHERE m.id=%s AND m.store_id=%s
-           GROUP BY m.id,c.id""", (member_id, store_id),
+           WHERE m.id=%s AND m.store_id=%s""", (member_id, store_id),
     ).fetchone()
     if row is None:
         raise HTTPException(404, detail={"code": "MEMBERSHIP_NOT_FOUND"})
+    coupons = conn.execute(
+        """SELECT id AS coupon_id,kind,expires_at FROM issued_coupons
+           WHERE store_id=%s AND membership_id=%s AND status='available'
+             AND expires_at>now() ORDER BY expires_at,id""", (store_id, member_id),
+    ).fetchall() if row["status"] == "active" else []
     return {"membership_id": row["id"], "store_customer_id": row["store_customer_id"],
             "name": row["display_name"], "status": row["status"],
-            "joined_at": row["joined_at"], "points_balance": row["points_balance"],
-            "available_coupons": row["available_coupons"]}
+            "joined_at": row["joined_at"], "points_balance": points_balance(conn, store_id, member_id),
+            "available_coupons": len(coupons),
+            "coupons": [{**coupon, "name": "가입 축하 쿠폰", "discount_amount": 1000,
+                         "minimum_payment_amount": 10000, "currency": "KRW"} for coupon in coupons]}
 
 
 @router.post("", status_code=201)

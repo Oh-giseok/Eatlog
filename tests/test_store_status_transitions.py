@@ -22,16 +22,11 @@ class StatusTransitionTest(unittest.TestCase):
         self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.ADMITTED, seat_available=False, admission_confirmed=True).outcome, O.DENIED)
         self.assertEqual(reservation_transition(R.GRACE_EXPIRED, R.ADMITTED, admission_confirmed=True).outcome, O.UNDECIDED)
 
-    def test_expired_waitlist_can_be_restored(self):
-        decision = waitlist_transition(W.CALL_EXPIRED, W.CALLED, seat_available=True, newer_waitlist_exists=False)
-        self.assertEqual(decision.outcome, O.ALLOWED)
-        self.assertTrue(decision.reset_call_time)
+    def test_legacy_expired_waitlist_cannot_be_restored(self):
+        decision = waitlist_transition(W.CALL_EXPIRED, W.CALLED, seat_available=True)
+        self.assertEqual(decision.outcome, O.DENIED)
+        self.assertFalse(decision.reset_call_time)
         self.assertFalse(decision.create_visit)
-
-    def test_new_waitlist_prevents_old_restoration(self):
-        self.assertEqual(waitlist_transition(W.CALL_EXPIRED, W.CALLED, seat_available=True, newer_waitlist_exists=True).outcome, O.DENIED)
-        self.assertEqual(waitlist_transition(W.CALL_EXPIRED, W.CALLED, seat_available=True).outcome, O.UNDECIDED)
-        self.assertEqual(waitlist_transition(W.CALL_EXPIRED, W.CALLED, seat_available=False, newer_waitlist_exists=False).outcome, O.DENIED)
 
     def test_renewed_call_time_and_grace(self):
         now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
@@ -45,7 +40,7 @@ class StatusTransitionTest(unittest.TestCase):
         for status in (R.ADMITTED, R.CANCELLED, R.NO_SHOW):
             self.assertEqual(reservation_transition(status, R.CONFIRMED).outcome, O.DENIED)
         for status in (W.ADMITTED, W.CANCELLED, W.NO_SHOW):
-            self.assertEqual(waitlist_transition(status, W.CALLED, seat_available=True, newer_waitlist_exists=False).outcome, O.DENIED)
+            self.assertEqual(waitlist_transition(status, W.CALLED, seat_available=True).outcome, O.DENIED)
 
     def test_visit_requires_confirmed_admission(self):
         for value, expected in ((False, O.DENIED), (None, O.UNDECIDED), (True, O.ALLOWED)):
@@ -57,7 +52,7 @@ class StatusTransitionTest(unittest.TestCase):
     def test_expiry_requires_elapsed_grace_and_releases_seat(self):
         for elapsed, outcome in ((False, O.DENIED), (None, O.UNDECIDED), (True, O.ALLOWED)):
             r = reservation_transition(R.CONFIRMED, R.GRACE_EXPIRED, grace_elapsed=elapsed)
-            w = waitlist_transition(W.CALLED, W.CALL_EXPIRED, grace_elapsed=elapsed)
+            w = waitlist_transition(W.CALLED, W.CANCELLED, grace_elapsed=elapsed)
             self.assertEqual((r.outcome, w.outcome), (outcome, outcome))
             self.assertEqual((r.release_seat, w.release_seat), (elapsed is True, elapsed is True))
 

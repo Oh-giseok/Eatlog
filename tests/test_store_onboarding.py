@@ -241,7 +241,8 @@ class StoreOnboardingTests(unittest.TestCase):
         walk_in_id = walk_in.json()["visit_id"]
         self.assertIn(walk_in_id, [item["id"] for item in owner.get(f"/stores/{store_id}/crm/visits").json()])
         self.assertEqual(owner.get(pos_path).json()[0]["current_party_size"], 2)
-        self.assertEqual(owner.post(f"/stores/{store_id}/visits/{walk_in_id}/depart").status_code, 200)
+        self.assertEqual(owner.post(f"/stores/{store_id}/visits/{walk_in_id}/cancel",
+                                    json={"reason": "Left without ordering"}).status_code, 200)
         self.assertEqual(owner.put(f"{root}/floor-plans/{plan_id}/placements", json={
             "placements": [],
         }).status_code, 409)

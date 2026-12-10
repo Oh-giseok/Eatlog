@@ -109,6 +109,55 @@ function buildWeekly(week: Day[]): WeeklyPeriod[] {
 type NavigationGuard = React.MutableRefObject<((next: () => void) => void) | null>;
 type Feedback = { title: string; message: string; retry?: () => void; onDismiss?: () => void };
 
+function MembershipEarnRate({ base }: { base: string }) {
+  const [draft, setDraft] = React.useState('');
+  const [busy, setBusy] = React.useState(Boolean(base));
+  const [feedback, setFeedback] = React.useState<{ text: string; failed: boolean }>();
+  const endpoint = `${base}/memberships/settings`;
+  const valid = /^\d{1,2}(?:\.\d{1,2})?$/.test(draft) && Number(draft) <= 30;
+
+  React.useEffect(() => {
+    if (!base) return;
+    const controller = new AbortController();
+    void settingsRequest<{ earn_rate_bps: number }>(endpoint, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setDraft(String(result.earn_rate_bps / 100)); })
+      .catch(() => { if (!controller.signal.aborted) setFeedback({ text: '적립률을 불러오지 못했습니다.', failed: true }); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => controller.abort();
+  }, [base, endpoint]);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!valid || busy || !base) return;
+    setBusy(true); setFeedback(undefined);
+    try {
+      const result = await settingsRequest<{ earn_rate_bps: number }>(endpoint, {
+        method: 'PATCH', body: JSON.stringify({ earn_rate_bps: Math.round(Number(draft) * 100) }),
+      });
+      setDraft(String(result.earn_rate_bps / 100));
+      setFeedback({ text: '포인트 적립률을 저장했습니다.', failed: false });
+    } catch (error) {
+      setFeedback({ text: error instanceof Error ? error.message : '적립률을 저장하지 못했습니다.', failed: true });
+    } finally { setBusy(false); }
+  };
+
+  return <Stack component="form" onSubmit={save} spacing={1.25}>
+    <Typography component="h2" variant="h6" fontWeight={800}>멤버십 포인트 적립률</Typography>
+    <TextField size="small" value={draft} placeholder="포인트 적립률" disabled={busy || !base}
+      onChange={event => {
+        const value = event.target.value.replace(',', '.');
+        if (/^\d{0,2}(?:\.\d{0,2})?$/.test(value)) { setDraft(value); setFeedback(undefined); }
+      }}
+      error={Boolean(draft) && !valid}
+      helperText={draft && !valid ? '0~30%를 소수점 둘째 자리까지 입력해 주세요.' : undefined}
+      inputProps={{ inputMode: 'decimal', 'aria-label': '포인트 적립률' }}
+      InputProps={{ endAdornment: draft ? <InputAdornment position="end">%</InputAdornment> : undefined }}
+      sx={{ maxWidth: 240, '& input': { textAlign: draft ? 'right' : 'left' } }} />
+    <Button type="submit" variant="outlined" disabled={busy || !base || !valid} sx={{ alignSelf: 'flex-start' }}>적립률 저장</Button>
+    {feedback && <Alert severity={feedback.failed ? 'error' : 'success'}>{feedback.text}</Alert>}
+  </Stack>;
+}
+
 export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A', onStoreNameChange, navigationGuard, onStart }: { store: StoreAccess | null; previewOnly?: boolean; initialStep?: '1A' | '1B'; onStoreNameChange?: (name: string) => void; navigationGuard?: NavigationGuard; onStart?: () => void }) {
   const [active, setActive] = React.useState<Step>(() => {
     const requested = new URLSearchParams(window.location.search).get('step');
@@ -116,7 +165,6 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   });
   const [loading, setLoading] = React.useState(!previewOnly);
   const [busy, setBusy] = React.useState(false);
-  const [pointsRateDraft, setPointsRateDraft] = React.useState('');
   const [menuToDelete, setMenuToDelete] = React.useState<MenuRow | null>(null);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
@@ -512,19 +560,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     </Box></CardContent></Card>
     {editing && <Stack direction="row" justifyContent="flex-end" gap={1}><Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button><Button variant="contained" disabled={!canWrite} onClick={saveBasic}>저장하기</Button></Stack>}
     <Card variant="outlined"><CardContent>
-      <Stack spacing={1.25}>
-        <Typography component="h2" variant="h6" fontWeight={800}>멤버십 포인트 적립률</Typography>
-        <TextField size="small" value={pointsRateDraft} placeholder="포인트 적립률"
-          onChange={event => {
-            const value = event.target.value;
-            if (/^\d{0,3}(?:\.\d{0,2})?$/.test(value) && Number(value || 0) <= 100) setPointsRateDraft(value);
-          }}
-          inputProps={{ inputMode: 'decimal', 'aria-label': '포인트 적립률' }}
-          InputProps={{ endAdornment: pointsRateDraft ? <InputAdornment position="end">%</InputAdornment> : undefined }}
-          sx={{ maxWidth: 240, '& input': { textAlign: pointsRateDraft ? 'right' : 'left' } }}
-          helperText="입력한 값은 아직 저장하거나 결제에 적용할 수 없습니다." />
-        <Button variant="outlined" disabled sx={{ alignSelf: 'flex-start' }}>적립률 저장</Button>
-      </Stack>
+      <MembershipEarnRate key={base} base={previewOnly ? '' : base} />
     </CardContent></Card></>}
 
     {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} elements={elements} setElements={setElements} editing={editing} onEdit={beginEditing} onCancel={cancel} onAdd={(width, height) => {

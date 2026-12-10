@@ -14,7 +14,7 @@ WAITLIST_FOR_ACCOUNT = """
                                   AND w.admitted_at IS NULL AND w.cancelled_at IS NULL
                         THEN 1 + queue.ahead END AS position,
                    coalesce(w.is_active AND w.admitted_at IS NULL AND w.cancelled_at IS NULL
-                     AND now() < w.called_at + p.waitlist_call_grace_minutes * interval '1 minute', false)
+                     AND now() < w.called_at + interval '10 minutes', false)
                      AS is_called,
                    queue.waiting_team_count
             FROM waitlist_entries AS w

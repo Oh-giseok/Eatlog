@@ -206,27 +206,36 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(early.json()["error"]["code"], "WAITLIST_TURN_NOT_READY")
         self.assertEqual(self.client.post(self.url(first, "call"), json={"table_id": str(self.table)}).status_code, 200)
 
-    def test_expiry_recovery_and_recall_keep_same_entry_without_visit(self):
+    def test_expiry_cancels_and_prevents_recall_without_visit(self):
         entry_id = self.add_entry(account_id=self.customer)
         self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
         self.assertEqual(self.client.post(self.url(entry_id, "call-expire")).status_code, 409)
         self.conn.execute("UPDATE waitlist_entries SET called_at=%s WHERE id=%s", (self.now - timedelta(minutes=20), entry_id))
+        self.conn.execute(
+            "UPDATE seat_allocations SET starts_at=%s,ends_at=%s WHERE waitlist_entry_id=%s",
+            (self.now - timedelta(minutes=31), self.now - timedelta(minutes=1), entry_id),
+        )
+        table = next(row for row in self.client.get(f"/stores/{self.store}/visits/tables").json()
+                     if row["table_id"] == str(self.table))
+        self.assertTrue(table["is_blocked"])
+        self.assertEqual(table["pos_state"], "held")
+        take_table = self.client.post(f"/stores/{self.store}/visits/walk-in", json={
+            "source_key": "expired-hold-still-blocks", "table_id": str(self.table), "party_size": 2,
+        })
+        self.assertEqual(take_table.status_code, 409)
         for _ in range(2):
             expired = self.client.post(self.url(entry_id, "call-expire"))
             self.assertEqual(expired.status_code, 200, expired.text)
-            self.assertEqual(expired.json()["status"], "call_expired")
+            self.assertEqual(expired.json()["status"], "cancelled")
         self.assertFalse(self.conn.execute("SELECT is_active FROM waitlist_entries WHERE id=%s", (entry_id,)).fetchone()["is_active"])
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking", (entry_id,)).fetchone()["n"], 0)
         recovery = self.client.get(f"/stores/{self.store}/waitlist/recovery")
         self.assertEqual(recovery.status_code, 200, recovery.text)
-        self.assertEqual([item["entry_id"] for item in recovery.json()], [str(entry_id)])
-        self.assertEqual(recovery.json()[0]["requested_by_account_id"], str(self.customer))
+        self.assertEqual(recovery.json(), [])
         recalled = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
-        self.assertEqual(recalled.status_code, 200, recalled.text)
-        self.assertEqual(recalled.json()["status"], "called")
-        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 2)
-        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking", (entry_id,)).fetchone()["n"], 1)
-        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM waitlist_events WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 3)
+        self.assertEqual(recalled.status_code, 409, recalled.text)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 1)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM waitlist_events WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 2)
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM visits WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 0)
 
     def test_admission_uses_existing_hold_and_creates_one_real_visit(self):
@@ -263,7 +272,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM waitlist_events WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 2)
         self.assertEqual(self.client.post(self.url(entry_id, "call-expire")).status_code, 409)
 
-    def test_expired_call_requires_recall_before_admission(self):
+    def test_expired_call_cannot_be_admitted_or_recalled(self):
         entry_id = self.add_entry(account_id=self.customer)
         self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
         self.conn.execute("UPDATE waitlist_entries SET called_at=%s WHERE id=%s", (self.now - timedelta(minutes=20), entry_id))
@@ -273,8 +282,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM visits WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 0)
         self.assertEqual(self.client.post(self.url(entry_id, "call-expire")).status_code, 200)
         self.assertEqual(self.client.post(self.url(entry_id, "admit")).status_code, 409)
-        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
-        self.assertEqual(self.client.post(self.url(entry_id, "admit")).status_code, 200)
+        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 409)
 
     def test_admission_links_only_matching_existing_store_customer(self):
         store_customer = uuid4()
@@ -329,7 +337,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/stores/{self.store}/waitlist/recovery").json(), [])
         refused = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
         self.assertEqual(refused.status_code, 409)
-        self.assertEqual(refused.json()["error"]["code"], "WAITLIST_RECOVERY_APP_ONLY")
+        self.assertEqual(refused.json()["error"]["code"], "WAITLIST_STATE_CONFLICT")
 
     def test_newer_active_entry_blocks_recall_and_foreign_store_is_denied(self):
         entry_id = self.add_entry(account_id=self.customer, status="call_expired", is_active=False,
@@ -337,7 +345,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.add_entry(account_id=self.customer, queue_number=2)
         refused = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
         self.assertEqual(refused.status_code, 409)
-        self.assertEqual(refused.json()["error"]["code"], "WAITLIST_NEWER_ACTIVE_ENTRY")
+        self.assertEqual(refused.json()["error"]["code"], "WAITLIST_STATE_CONFLICT")
         foreign = self.client.get(f"/stores/{self.other_store}/waitlist/recovery")
         self.assertEqual(foreign.status_code, 403)
 
@@ -377,7 +385,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT status FROM waitlist_entries WHERE id=%s", (entry_id,)).fetchone()["status"], "cancelled")
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking", (entry_id,)).fetchone()["n"], 0)
 
-    def test_concurrent_calls_for_one_table_save_only_one_hold(self):
+    def test_concurrent_calls_order_edits_checkout_and_refunds_are_serialized(self):
         schema = "waitlist_call_race_" + uuid4().hex
         identifier = sql.Identifier(schema)
         dsn = os.environ["EATLOG_TEST_DATABASE_URL"]
@@ -437,6 +445,64 @@ class StoreWaitlistCallTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE is_blocking").fetchone()["n"], 1)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM waitlist_entries WHERE status='called'").fetchone()["n"], 1)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM waitlist_events").fetchone()["n"], 1)
+            conn.execute("UPDATE waitlist_entries SET called_at=%s WHERE id=%s",
+                         (now - timedelta(minutes=12), first))
+            menu_id = uuid4()
+            conn.execute(
+                """INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active)
+                   VALUES (%s,%s,'Concurrent test',10000,'KRW',true)""", (menu_id, store),
+            )
+
+        def request(method, path, body=None):
+            with TestClient(app) as client:
+                client.cookies.set(auth.COOKIE, token)
+                return client.request(method, path, json=body)
+
+        def race(method, path, payloads):
+            start = Barrier(2)
+
+            def send_body(body):
+                start.wait(timeout=5)
+                return request(method, path, body)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                return list(pool.map(send_body, payloads))
+
+        with patch.object(auth, "connection", side_effect=connect):
+            self.assertEqual(request("POST", f"/stores/{store}/waitlist/{first}/call-expire").status_code, 200)
+            base = f"/stores/{store}/visits"
+            visit = request("POST", base + "/walk-in", {
+                "source_key": "race-visit", "table_id": str(table), "party_size": 2,
+            })
+            self.assertEqual(visit.status_code, 201, visit.text)
+            base += "/" + visit.json()["visit_id"]
+            placed = request("POST", base + "/orders", {
+                "source_key": "race-order", "items": [{"menu_item_id": str(menu_id), "quantity": 1}],
+            })
+            self.assertEqual(placed.status_code, 201, placed.text)
+            order_url = f"{base}/orders/{placed.json()['order_id']}"
+            edits = race("PATCH", order_url, [
+                {"source_key": f"race-edit-{n}", "expected_revision": 0,
+                 "items": [{"menu_item_id": str(menu_id), "quantity": n}]}
+                for n in (2, 3)
+            ])
+            self.assertCountEqual([row.status_code for row in edits], [200, 409])
+            rejected = next(row for row in edits if row.status_code == 409)
+            self.assertEqual(rejected.json()["error"]["code"], "ORDER_REVISION_CONFLICT")
+            checkout = {"source_key": "race-checkout", "mode": "full", "method_code": "card"}
+            payments = race("POST", base + "/checkout", [checkout, checkout])
+            self.assertEqual([row.status_code for row in payments], [201, 201])
+            self.assertEqual(payments[0].json(), payments[1].json())
+            item = request("GET", base).json()["orders"][0]["items"][0]
+            refunds = race("POST", f"{order_url}/items/{item['id']}/refunds", [
+                {"source_key": f"race-refund-{n}", "reason": "Concurrent refund"}
+                for n in (1, 2)
+            ])
+            self.assertCountEqual([row.status_code for row in refunds], [201, 409])
+        with connect() as conn:
+            for table in ("pos_checkouts", "payments", "pos_item_refund_requests", "payment_adjustments"):
+                count = conn.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(table))).fetchone()["n"]
+                self.assertEqual(count, 1, table)
 
 
 if __name__ == "__main__":

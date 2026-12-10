@@ -53,7 +53,9 @@ def public_waitlist_policy(store_id: UUID) -> dict:
             if exc.status_code == 409:
                 return {"status": "unavailable", "source": "customer_waitlist_policy", "store_id": str(store_id)}
             raise
-        row = conn.execute("""SELECT waitlist_enabled,waitlist_call_grace_minutes,statement_timestamp() AS requested_at
+        row = conn.execute("""SELECT waitlist_enabled,
+                                     CASE WHEN waitlist_enabled THEN 10 END AS waitlist_call_grace_minutes,
+                                     statement_timestamp() AS requested_at
                               FROM operating_policies WHERE id=%s AND store_id=%s
                                 AND effective_from <= statement_timestamp()
                                 AND (effective_to IS NULL OR statement_timestamp() < effective_to)""", (policy_id, store_id)).fetchone()
