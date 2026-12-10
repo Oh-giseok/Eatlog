@@ -3,7 +3,7 @@ import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogCont
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
-import { RecordCancelButton, RecordRow, RecordSection, RecordStatus, type RecordTone } from './customer-record-parts';
+import { DDayText, formatShortDateTime, RecordCancelButton, RecordRow, RecordSection, RecordStatus, type RecordTone } from './customer-record-parts';
 import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-search-parts';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
@@ -17,22 +17,9 @@ const reservationStatus: Record<string, { label: string; bg: string; fg: string 
   grace_expired: { label: '도착 확인 중', bg: '#FFF3E0', fg: '#C46A00' },
   admitted: { label: '방문 완료', bg: '#E6F6EF', fg: '#17825A' },
   cancelled: { label: '취소됨', bg: '#F1F3F5', fg: '#6B7684' },
-  no_show: { label: '노쇼', bg: '#FDECEE', fg: '#C8323F' },
+  no_show: { label: '미방문', bg: '#FDECEE', fg: '#C8323F' },
 };
 const reservationStatusOf = (status: string) => reservationStatus[status] ?? { label: '확인 중', bg: '#F1F3F5', fg: '#6B7684' };
-// 예약일까지 남은 날짜(기기 시간대 기준 달력 날짜 차이).
-const dDayLabel = (value: string) => {
-  const target = new Date(value); const today = new Date();
-  const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
-  return days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
-};
-// 예정된 예약의 D-day는 일시 줄 앞에 굵은 글씨로 둔다. 오늘·내일은 주황색.
-function DDayText({ value }: { value: string }) {
-  const label = dDayLabel(value);
-  const soon = label === '오늘' || label === '내일';
-  return <Box component="span" sx={{ fontWeight: 800, color: soon ? '#E8590C' : customerColors.navy }}>{label}</Box>;
-}
-const formatShortDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const formatDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
   const label = waitlistLabel(entry);

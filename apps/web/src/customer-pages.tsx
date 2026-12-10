@@ -27,6 +27,7 @@ import {
 
 import { CustomerWorkPage, WorkPage } from './work-pages';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
+import { HomeUpcoming } from './customer-home-upcoming';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
@@ -81,17 +82,76 @@ const HomeSearchBox = React.memo(function HomeSearchBox({ onSearch }: { onSearch
   </Paper>;
 });
 
+// 가격대별 매장은 스와이프할 때마다 상태가 바뀌므로 HomePage 전체가 다시 그려지지 않게 분리한다.
+const priceBandStores = priceRangeTabs.map((_, index) => demoRestaurants.filter((store) => store.priceBand === index));
+
+const PriceRangeSlide = React.memo(function PriceRangeSlide({ stores, expanded }: { stores: typeof demoRestaurants; expanded: boolean }) {
+  return <Stack spacing={0.5} sx={{ pr: 2, py: 1.5 }}>
+    {stores.slice(0, expanded ? undefined : 5).map((store) =>
+      <Box key={store.id} sx={{ minHeight: 62, display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="plate" size={19} /></Box>
+        <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{store.category} · 수원 {store.neighborhood} · {store.specialty}</Typography></Box>
+      </Box>)}
+  </Stack>;
+});
+
+const PriceRangeSection = React.memo(function PriceRangeSection() {
+  const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
+  // 펼친 가격대 번호. 슬라이드를 넘겨도 바로 접지 않고 전환이 끝난 뒤 접어 이동 중 높이 계산을 막는다.
+  const [expandedBand, setExpandedBand] = React.useState<number | null>(null);
+  const priceRangeSwiper = React.useRef<SwiperInstance | null>(null);
+  const expanded = expandedBand === priceRangeIndex;
+  React.useEffect(() => {
+    priceRangeSwiper.current?.updateAutoHeight(200);
+  }, [expandedBand]);
+
+  return (
+        <Box component="section" aria-labelledby="price-range-title" sx={{ mt: 6, pb: 1, overflow: 'hidden' }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pr: 2, mb: 0.5 }}>
+            <Typography id="price-range-title" variant="subtitle1" fontWeight={800}>가격대별 매장</Typography>
+          </Stack>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ pr: 2, mb: 0.75 }}>예상 1인 가격대로 매장을 둘러보세요.</Typography>
+
+          <Box role="tablist" aria-label="가격대 선택" sx={{ display: 'flex', mr: 2, borderBottom: `1px solid ${customerColors.border}` }}>
+            {priceRangeTabs.map((label, index) => {
+              const selected = priceRangeIndex === index;
+              return <Button key={label} role="tab" id={`price-range-tab-${index}`} aria-selected={selected} aria-controls={`price-range-panel-${index}`} onClick={() => priceRangeSwiper.current?.slideTo(index)} sx={{ flex: 1, minWidth: 0, px: 0.25, py: 1.1, borderRadius: 0, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, color: selected ? customerColors.navy : 'text.secondary', fontSize: 12, fontWeight: selected ? 800 : 500, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'transparent' } }}>
+                {label}
+              </Button>;
+            })}
+          </Box>
+
+          <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }}>
+            <Swiper
+              onSwiper={(swiper) => { priceRangeSwiper.current = swiper; }}
+              onSlideChange={(swiper) => setPriceRangeIndex(swiper.realIndex)}
+              onSlideChangeTransitionEnd={(swiper) => setExpandedBand((band) => (band === null || band === swiper.realIndex ? band : null))}
+              slidesPerView={1}
+              slidesPerGroup={1}
+              autoHeight
+              spaceBetween={0}
+              speed={350}
+              grabCursor
+              style={{ paddingRight: 16 }}
+              aria-label="가격대별 추천 매장"
+            >
+              {priceRangeTabs.map((label, index) => <SwiperSlide key={label} role="tabpanel" id={`price-range-panel-${index}`} aria-labelledby={`price-range-tab-${index}`}>
+                <PriceRangeSlide stores={priceBandStores[index]} expanded={expandedBand === index} />
+              </SwiperSlide>)}
+            </Swiper>
+          </Box>
+
+          <Button fullWidth variant="outlined" onClick={() => setExpandedBand(expanded ? null : priceRangeIndex)} sx={{ mr: 2, width: 'calc(100% - 16px)', minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontSize: 13, fontWeight: 700 }}>
+            {expanded ? '목록 접기' : `${priceRangeTabs[priceRangeIndex]} 매장 ${priceBandStores[priceRangeIndex].length}곳 전체보기`} <Box component="span" sx={{ ml: 0.75, fontSize: 18, lineHeight: 1 }}>›</Box>
+          </Button>
+        </Box>
+  );
+});
+
 function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const [foodCategory, setFoodCategory] = React.useState<DemoCategory | '전체'>('전체');
-  const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
-  const [showAllPriceStores, setShowAllPriceStores] = React.useState(false);
-  const priceRangeSwiper = React.useRef<SwiperInstance | null>(null);
   const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const categoryStores = demoRestaurantsByCategory(foodCategory);
-  const selectedPriceStores = demoRestaurants.filter((restaurant) => restaurant.priceBand === priceRangeIndex);
-  React.useEffect(() => {
-    priceRangeSwiper.current?.updateAutoHeight();
-  }, [showAllPriceStores, priceRangeIndex]);
   const homeSearch = <HomeSearchBox onSearch={onSearch} />;
 
   return (
@@ -144,9 +204,11 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
           </Box>
         </Box>
 
+        <HomeUpcoming enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('booking-list' as CustomerPage)} />
+
         <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
           <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>먹고 싶은 종류를 골라 매장을 둘러보세요.</Typography>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>종류별 인기 순위를 둘러보세요. <Box component="span" sx={{ color: customerColors.disabledText }}>(시연용 예시 순위)</Box></Typography>
           <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
             <Swiper slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor role="tablist" aria-label="음식 종류" style={{ paddingRight: 16 }}>
               {foodCategories.map((category) => {
@@ -166,13 +228,18 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
                 const isLastPage = pageIndex === pageCount - 1;
                 return <SwiperSlide key={`store-page-${pageIndex}`} style={{ width: isLastPage ? '100%' : 'calc(min(100vw, 480px) - 80px)', height: 'auto' }}>
                   <Stack spacing={0.5}>
-                    {pageStores.map((store) => <Box key={store.id} title={`${store.name} · ${store.specialty}`} sx={{ height: 68, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    {pageStores.map((store, index) => {
+                      // 순위는 시연 목록 순서다. 실제 방문·리뷰 기반 순위 API가 생기면 그 값으로 바꾼다.
+                      const rank = pageIndex * 5 + index + 1;
+                      return <Box key={store.id} title={`${rank}위 ${store.name} · ${store.specialty}`} sx={{ height: 68, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography aria-label={`${rank}위`} sx={{ width: 22, flexShrink: 0, textAlign: 'center', fontSize: rank <= 3 ? 18 : 16, fontWeight: 800, fontStyle: 'italic', letterSpacing: '-0.04em', color: rank <= 3 ? '#E5484D' : customerColors.text }}>{rank}</Typography>
                       <Box aria-hidden="true" sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="pin" size={19} /></Box>
                       <Box sx={{ flex: 1, minWidth: 0 }}>
                         <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
                         <Typography variant="caption" color="text.secondary" noWrap>수원 {store.neighborhood} · {store.specialty}</Typography>
                       </Box>
-                    </Box>)}
+                    </Box>;
+                    })}
                   </Stack>
                 </SwiperSlide>;
               })}
@@ -182,50 +249,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
 
         <NearbyRestaurants location={location} onStoreOpen={onStoreOpen} />
 
-        <Box component="section" aria-labelledby="price-range-title" sx={{ mt: 6, pb: 1, overflow: 'hidden' }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pr: 2, mb: 0.5 }}>
-            <Typography id="price-range-title" variant="subtitle1" fontWeight={800}>가격대별 매장</Typography>
-          </Stack>
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ pr: 2, mb: 0.75 }}>예상 1인 가격대로 매장을 둘러보세요.</Typography>
-
-          <Box role="tablist" aria-label="가격대 선택" sx={{ display: 'flex', mr: 2, borderBottom: `1px solid ${customerColors.border}` }}>
-            {priceRangeTabs.map((label, index) => {
-              const selected = priceRangeIndex === index;
-              return <Button key={label} role="tab" id={`price-range-tab-${index}`} aria-selected={selected} aria-controls={`price-range-panel-${index}`} onClick={() => priceRangeSwiper.current?.slideTo(index)} sx={{ flex: 1, minWidth: 0, px: 0.25, py: 1.1, borderRadius: 0, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, color: selected ? customerColors.navy : 'text.secondary', fontSize: 12, fontWeight: selected ? 800 : 500, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'transparent' } }}>
-                {label}
-              </Button>;
-            })}
-          </Box>
-
-          <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }}>
-            <Swiper
-              onSwiper={(swiper) => { priceRangeSwiper.current = swiper; }}
-              onSlideChange={(swiper) => { setPriceRangeIndex(swiper.realIndex); setShowAllPriceStores(false); }}
-              slidesPerView={1}
-              slidesPerGroup={1}
-              autoHeight
-              spaceBetween={0}
-              speed={350}
-              grabCursor
-              style={{ paddingRight: 16 }}
-              aria-label="가격대별 추천 매장"
-            >
-              {priceRangeTabs.map((label, index) => <SwiperSlide key={label} role="tabpanel" id={`price-range-panel-${index}`} aria-labelledby={`price-range-tab-${index}`}>
-                <Stack spacing={0.5} sx={{ pr: 2, py: 1.5 }}>
-                  {demoRestaurants.filter((store) => store.priceBand === index).slice(0, showAllPriceStores && priceRangeIndex === index ? undefined : 5).map((store) =>
-                    <Box key={store.id} sx={{ minHeight: 62, display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="plate" size={19} /></Box>
-                      <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{store.category} · 수원 {store.neighborhood} · {store.specialty}</Typography></Box>
-                    </Box>)}
-                </Stack>
-              </SwiperSlide>)}
-            </Swiper>
-          </Box>
-
-          <Button fullWidth variant="outlined" onClick={() => setShowAllPriceStores((value) => !value)} sx={{ mr: 2, width: 'calc(100% - 16px)', minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontSize: 13, fontWeight: 700 }}>
-            {showAllPriceStores ? '목록 접기' : `${priceRangeTabs[priceRangeIndex]} 매장 ${selectedPriceStores.length}곳 전체보기`} <Box component="span" sx={{ ml: 0.75, fontSize: 18, lineHeight: 1 }}>›</Box>
-          </Button>
-        </Box>
+        <PriceRangeSection />
       </Box>
 
       <CustomerBottomNav page="home" onNavigate={(next) => onPageChange((next === 'ai' && !user ? 'login' : next) as CustomerPage)} />
@@ -263,6 +287,21 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
   const [showLocationInfo, setShowLocationInfo] = React.useState(false);
+  const locationInfoButton = React.useRef<HTMLDivElement | null>(null);
+  // 안내 말풍선이 열려 있으면 ⓘ 아이콘 밖을 누르거나 Esc를 눌렀을 때 닫는다.
+  React.useEffect(() => {
+    if (!showLocationInfo) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!locationInfoButton.current?.contains(event.target as Node)) setShowLocationInfo(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setShowLocationInfo(false); };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [showLocationInfo]);
   const locationKey = location && ('region' in location ? `region:${location.region}` : `geo:${location.latitude},${location.longitude}`);
   React.useEffect(() => {
     if (!location) { setStores([]); setError(''); setLoading(false); return; }
@@ -288,7 +327,7 @@ function NearbyRestaurants({ location, onStoreOpen }: { location: CustomerDiscov
     {/* 말풍선 본체는 제목 줄(Stack) 기준으로 왼쪽을 맞춰 화면 밖으로 나가지 않게 하고, 꼬리만 ⓘ 아이콘 위에 둔다. */}
     <Stack direction="row" alignItems="center" gap={.25} sx={{ position: 'relative', pr: 2, mb: .5 }}>
       <Typography id="nearby-restaurants-title" variant="subtitle1" fontWeight={800}>{label} 지금 갈 수 있는 맛집</Typography>
-      <Box sx={{ position: 'relative', flexShrink: 0 }}>
+      <Box ref={locationInfoButton} sx={{ position: 'relative', flexShrink: 0 }}>
         <IconButton size="small" aria-label="위치별 매장 안내" aria-expanded={showLocationInfo} onClick={() => setShowLocationInfo((open) => !open)} sx={{ width: 26, height: 26, pl: 0, color: customerColors.secondaryText }}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></svg>
         </IconButton>
