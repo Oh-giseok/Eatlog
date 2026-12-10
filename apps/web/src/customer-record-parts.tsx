@@ -57,3 +57,17 @@ export function RecordAction({ children, onClick, disabled, danger }: { children
     sx={{ minHeight: 32, px: 1.5, minWidth: 0, whiteSpace: 'nowrap', borderRadius: 2, fontSize: 13, fontWeight: 700, borderColor: customerColors.border, color: danger ? customerColors.error : customerColors.navy,
       '&&:hover, &&:active': { bgcolor: 'transparent', borderColor: danger ? customerColors.error : customerColors.navy } }}>{children}</Button>;
 }
+
+// 예약일까지 남은 날짜(기기 시간대 기준 달력 날짜 차이).
+export const dDayLabel = (value: string) => {
+  const target = new Date(value); const today = new Date();
+  const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
+  return days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
+};
+// 예정된 예약의 D-day는 일시 줄 앞에 굵은 글씨로 둔다. 오늘·내일은 주황색.
+export function DDayText({ value }: { value: string }) {
+  const label = dDayLabel(value);
+  const soon = label === '오늘' || label === '내일';
+  return <Box component="span" sx={{ fontWeight: 800, color: soon ? '#E8590C' : customerColors.navy }}>{label}</Box>;
+}
+export const formatShortDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });

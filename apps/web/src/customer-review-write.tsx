@@ -96,10 +96,10 @@ function PhotoPicker({ label, help, photos, max, onAdd, onRemove, disabled }: { 
   </Box>;
 }
 
-export function CustomerReviewWriteDialog({ visit, onClose, onCreated }: { visit: { id: string; store_name: string; visited_at: string }; onClose: () => void; onCreated: (review: WrittenReview) => void }) {
+export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, onCreated }: { visit: { id: string; store_name: string; visited_at: string }; initialRating?: number; onClose: () => void; onCreated: (review: WrittenReview) => void }) {
   const fullScreen = useMediaQuery('(max-width:600px)');
   const requestKey = React.useRef(crypto.randomUUID());
-  const [rating, setRating] = React.useState(0);
+  const [rating, setRating] = React.useState(initialRating);
   const [body, setBody] = React.useState('');
   const receipt = usePhotoUploads(visit.id);
   const visitPhotos = usePhotoUploads(visit.id);
