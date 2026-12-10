@@ -17,7 +17,7 @@ const reservationStatus: Record<string, { label: string; bg: string; fg: string 
   grace_expired: { label: '도착 확인 중', bg: '#FFF3E0', fg: '#C46A00' },
   admitted: { label: '방문 완료', bg: '#E6F6EF', fg: '#17825A' },
   cancelled: { label: '취소됨', bg: '#F1F3F5', fg: '#6B7684' },
-  no_show: { label: '노쇼', bg: '#FDECEE', fg: '#C8323F' },
+  no_show: { label: '미방문', bg: '#FDECEE', fg: '#C8323F' },
 };
 const reservationStatusOf = (status: string) => reservationStatus[status] ?? { label: '확인 중', bg: '#F1F3F5', fg: '#6B7684' };
 const formatDateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
