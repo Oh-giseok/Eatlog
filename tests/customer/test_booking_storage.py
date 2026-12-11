@@ -238,7 +238,7 @@ class BookingStorageTests(unittest.TestCase):
             self.start, self.start + timedelta(minutes=30), self.start + timedelta(hours=1),
             self.start + timedelta(hours=3),
         ])
-        self.assertEqual([slot["available_table_count"] for slot in slots], [0, 0, 1, 1])
+        self.assertEqual([slot["available_table_count"] for slot in slots], [0, 0, 0, 1])
         oversized = client.get(url, params={**params, "party_size": 5})
         self.assertEqual([slot["available_table_count"] for slot in oversized.json()["slots"]], [0, 0, 0, 0])
 
@@ -461,7 +461,7 @@ class BookingStorageTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as conflict:
             store_reservation_application(account_id=self.other, **params)
         self.assertEqual(conflict.exception.status_code, 409)
-        params.update(request=request.model_copy(update={"scheduled_start": self.end}), event_type="x" * 121,
+        params.update(request=request.model_copy(update={"scheduled_start": self.end + timedelta(minutes=30)}), event_type="x" * 121,
                       validate_slot=lambda conn, selection, ends_at: None)
         with self.assertRaises(psycopg.errors.StringDataRightTruncation):
             store_reservation_application(account_id=self.other, **params)

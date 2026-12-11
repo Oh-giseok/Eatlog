@@ -270,6 +270,7 @@ class MerchantPrepareTests(unittest.TestCase):
             (reservation_service, 'admission_window_open', True),
             (waitlist_service, 'require_waiting_turn', None),
             (prepare.schedule, 'published_plan_id', uuid4()),
+            (prepare.storage, 'reservation_setup_reached', False),
             (prepare.storage, 'load_registered_floor_plan', SimpleNamespace(tables=[SimpleNamespace(table_id=self.table, is_available=True, label='T01', max_capacity=4)])),
         ]:
             p = patch.object(target, name, return_value=value)
@@ -325,6 +326,10 @@ class MerchantPrepareTests(unittest.TestCase):
 
     def test_call_table_unavailable(self):
         self.load_registered_floor_plan.return_value.tables[0].is_available = False
+        self.reject_action('call_waitlist', 'TABLE_UNAVAILABLE')
+
+    def test_call_at_reservation_setup_cutoff(self):
+        self.reservation_setup_reached.return_value = True
         self.reject_action('call_waitlist', 'TABLE_UNAVAILABLE')
 
     def test_call_queue_conflict(self):

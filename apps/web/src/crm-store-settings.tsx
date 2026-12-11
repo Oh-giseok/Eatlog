@@ -12,7 +12,7 @@ import { settingsRequest, StoreSettingsRequestError, uploadMenuImage, uploadStor
 import type { FloorPlan, HoursException, StoreHours, StoreMenu, StorePolicy, StorePolicyState, StorePublicationReadiness, StoreSettings, StoreTable, WeeklyPeriod } from './store-settings-client';
 
 type Step = '1A' | '1B' | '1C' | '1D' | '1E' | '1F';
-type PolicyDraft = { reservation_enabled: '' | 'enabled' | 'disabled'; waitlist_enabled: '' | 'enabled' | 'disabled'; slot_minutes: string; occupancy_minutes: string; no_show_grace_minutes: string; waitlist_call_grace_minutes: string; activation: 'now' | 'scheduled'; effective_from: string };
+type PolicyDraft = { reservation_enabled: '' | 'enabled' | 'disabled'; waitlist_enabled: '' | 'enabled' | 'disabled'; slot_minutes: string; occupancy_minutes: string; reservation_setup_minutes: string; no_show_grace_minutes: string; waitlist_call_grace_minutes: string; activation: 'now' | 'scheduled'; effective_from: string };
 type Day = { mode: 'unset' | 'open' | 'closed'; open: string; close: string; breakStart: string; breakEnd: string; overnight: boolean };
 type MenuRow = StoreMenu & { localId: string };
 type ExceptionRow = { localId: string; saved: boolean; date: string; is_closed: boolean; starts_at: string; ends_at: string; note: string };
@@ -30,8 +30,8 @@ const readinessLabels: Record<string, string> = {
   published_floor_plan: '발행된 배치도의 테이블', active_menu_items: '판매 중 메뉴',
   operating_hours: '주간 영업시간', effective_policy: '현재 적용 중인 운영 정책',
 };
-const blankPolicy = (): PolicyDraft => ({ reservation_enabled: '', waitlist_enabled: '', slot_minutes: '', occupancy_minutes: '', no_show_grace_minutes: '', waitlist_call_grace_minutes: '', activation: 'now', effective_from: '' });
-const draftFromPolicy = (value: StorePolicy): PolicyDraft => ({ reservation_enabled: value.reservation_enabled ? 'enabled' : 'disabled', waitlist_enabled: value.waitlist_enabled ? 'enabled' : 'disabled', slot_minutes: value.slot_minutes === null ? '' : String(value.slot_minutes), occupancy_minutes: value.occupancy_minutes === null ? '' : String(value.occupancy_minutes), no_show_grace_minutes: value.no_show_grace_minutes === null ? '' : String(value.no_show_grace_minutes), waitlist_call_grace_minutes: value.waitlist_call_grace_minutes === null ? '' : String(value.waitlist_call_grace_minutes), activation: 'now', effective_from: '' });
+const blankPolicy = (): PolicyDraft => ({ reservation_enabled: '', waitlist_enabled: '', slot_minutes: '', occupancy_minutes: '', reservation_setup_minutes: '30', no_show_grace_minutes: '', waitlist_call_grace_minutes: '', activation: 'now', effective_from: '' });
+const draftFromPolicy = (value: StorePolicy): PolicyDraft => ({ reservation_enabled: value.reservation_enabled ? 'enabled' : 'disabled', waitlist_enabled: value.waitlist_enabled ? 'enabled' : 'disabled', slot_minutes: value.slot_minutes === null ? '' : String(value.slot_minutes), occupancy_minutes: value.occupancy_minutes === null ? '' : String(value.occupancy_minutes), reservation_setup_minutes: String(value.reservation_setup_minutes), no_show_grace_minutes: value.no_show_grace_minutes === null ? '' : String(value.no_show_grace_minutes), waitlist_call_grace_minutes: value.waitlist_call_grace_minutes === null ? '' : String(value.waitlist_call_grace_minutes), activation: 'now', effective_from: '' });
 function zonedParts(date: Date, timezone: string) {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
   return Object.fromEntries(parts.map((part) => [part.type, part.value]));
@@ -57,6 +57,7 @@ function zonedWallTimeToIso(value: string, timezone: string) {
 const policyTimeText = (value: string, timezone: string) => new Date(value).toLocaleString('ko-KR', { timeZone: timezone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const policyMinuteOptions = {
   reservationInterval: [15, 30, 60],
+  reservationSetup: [15, 30, 45, 60],
   occupancyDuration: [60, 90, 120, 150, 180],
   reservationGrace: [5, 10, 15, 20, 30],
   waitlistCallGrace: [3, 5, 10, 15],
@@ -480,6 +481,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         confirmation_mode: 'instant', booking_unit: 'table',
         slot_minutes: policy.reservation_enabled === 'enabled' ? Number(policy.slot_minutes) : null,
         occupancy_minutes: policy.reservation_enabled === 'enabled' ? Number(policy.occupancy_minutes) : null,
+        reservation_setup_minutes: Number(policy.reservation_setup_minutes),
         no_show_grace_minutes: policy.reservation_enabled === 'enabled' ? Number(policy.no_show_grace_minutes) : null,
         waitlist_call_grace_minutes: policy.waitlist_enabled === 'enabled' ? Number(policy.waitlist_call_grace_minutes) : null,
       };
@@ -701,6 +703,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
           ['예약 사용', policyState?.current_policy ? policyState.current_policy.reservation_enabled ? '사용' : '사용 안 함' : '—'],
           ['예약 간격', minutesText(policyState?.current_policy?.slot_minutes)],
           ['예상 체류시간', minutesText(policyState?.current_policy?.occupancy_minutes)],
+          ['예약 전 좌석 확보', minutesText(policyState?.current_policy?.reservation_setup_minutes)],
           ['예약 입장 유예시간', minutesText(policyState?.current_policy?.no_show_grace_minutes)],
         ]} /></CardContent></Card>
         <Card><CardContent><PolicyDetails title="웨이팅 운영" rows={[
@@ -720,6 +723,9 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
               <MenuItem value="">체류시간 선택</MenuItem>{minuteChoices(policyMinuteOptions.occupancyDuration, policy.occupancy_minutes).map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
             </TextField>
           </Box>
+          <TextField select label="예약 전 좌석 확보 시간" value={policy.reservation_setup_minutes} onChange={(event) => setPolicy((value) => ({ ...value, reservation_setup_minutes: event.target.value }))} size="small" fullWidth disabled={policy.reservation_enabled !== 'enabled'} helperText="이 시간 전부터 새 착석을 막습니다. 빈 테이블은 예약자가 먼저 도착하면 즉시 입장할 수 있습니다.">
+            {policyMinuteOptions.reservationSetup.map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
+          </TextField>
           <TextField select label="예약 입장 유예시간" value={policy.no_show_grace_minutes} onChange={(event) => setPolicy((value) => ({ ...value, no_show_grace_minutes: event.target.value }))} size="small" fullWidth disabled={policy.reservation_enabled !== 'enabled'} helperText="유예 만료와 노쇼 확정은 별도 처리됩니다.">
             <MenuItem value="">유예시간 선택</MenuItem>{minuteChoices(policyMinuteOptions.reservationGrace, policy.no_show_grace_minutes).map((minutes) => <MenuItem key={minutes} value={String(minutes)}>{minutes}분</MenuItem>)}
           </TextField>
@@ -858,7 +864,7 @@ function policyComplete(policy: PolicyDraft) {
   const positive = (value: string) => /^\d+$/.test(value) && Number(value) > 0;
   const nonNegative = (value: string) => /^\d+$/.test(value);
   return policy.reservation_enabled !== '' && policy.waitlist_enabled !== ''
-    && (policy.reservation_enabled !== 'enabled' || (positive(policy.slot_minutes) && positive(policy.occupancy_minutes) && nonNegative(policy.no_show_grace_minutes)))
+    && (policy.reservation_enabled !== 'enabled' || (positive(policy.slot_minutes) && positive(policy.occupancy_minutes) && policyMinuteOptions.reservationSetup.includes(Number(policy.reservation_setup_minutes)) && nonNegative(policy.no_show_grace_minutes)))
     && (policy.waitlist_enabled !== 'enabled' || nonNegative(policy.waitlist_call_grace_minutes))
     && (policy.activation === 'now' || Boolean(policy.effective_from));
 }

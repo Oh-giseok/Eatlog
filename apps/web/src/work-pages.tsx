@@ -21,6 +21,7 @@ import { CrmReviews } from './crm-reviews';
 import { CrmGlyph } from './crm-review-ui';
 import { CustomerAccountPage } from './customer-account-page';
 import { CustomerNotifications } from './customer-notifications';
+import { CustomerBenefits } from './customer-benefits';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
@@ -97,13 +98,12 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
   const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
   const subtitle: Partial<Record<WorkPage, string>> = { history: '방문이 확인된 매장과 이용 내역을 모아봤어요.', account: '계정과 EatLog 이용 정보를 관리하세요.', notifications: '예약·웨이팅과 매장 소식을 모아 보여드려요.', coupons: '매장에서 받은 이벤트와 쿠폰을 확인하세요.', membership: '매장별 회원 혜택과 적립 내역을 확인하세요.', preferences: '관심 음식과 방문 시간을 고르면 맞춤 소식을 받을 수 있어요.', support: '매장 이용 중 불편했던 점을 알려주세요.' };
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
-  const formField = (label: string, placeholder: string, multiline = false) => <TextField fullWidth label={label} placeholder={placeholder} multiline={multiline} minRows={multiline ? 3 : undefined} size="small" sx={{ mb: 1.5 }} />;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
     <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: page === 'account' ? 1.5 : .6 }}>{title[page]}</Typography>{page !== 'account' && subtitle[page] && <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page]}</Typography>}
     {page === 'history' && <CustomerVisitHistory onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />}
     {page === 'notifications' && <CustomerNotifications onOpen={(target) => go(target)} />}
-    {page === 'coupons' && <Alert severity="info">이벤트·쿠폰 조회는 아직 연결되지 않았습니다.</Alert>}
-    {page === 'membership' && <>{formField('휴대폰 번호', '010-0000-0000')}<Button variant="contained" onClick={() => setNotice('인증 절차는 본인확인 API 연결 후 진행됩니다.')}>멤버십 조회·연결</Button>{notice && <Alert severity="info" sx={{ mt: 1.5 }}>{notice}</Alert>}</>}
+    {page === 'coupons' && <CustomerBenefits mode="coupons" />}
+    {page === 'membership' && <CustomerBenefits mode="membership" />}
     {page === 'preferences' && <CustomerPreferences />}
     {page === 'support' && <CustomerSupport />}
     {page === 'account' && <CustomerAccountPage user={user} stores={stores} go={go} onEnterStore={onEnterStore} onLogout={onLogout} />}

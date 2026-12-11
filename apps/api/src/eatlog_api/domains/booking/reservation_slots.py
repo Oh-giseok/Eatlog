@@ -55,7 +55,8 @@ def available_slots(conn, store_id, service_date, party_size, *, public_only):
         raise HTTPException(404, detail="Store not found")
     policy_id = schedule.active_policy_id(conn, store_id)
     policy = conn.execute(
-        """SELECT reservation_enabled,slot_minutes,occupancy_minutes,no_show_grace_minutes
+        """SELECT reservation_enabled,slot_minutes,occupancy_minutes,no_show_grace_minutes,
+                  reservation_setup_minutes
            FROM operating_policies WHERE id=%s AND store_id=%s""",
         (policy_id, store_id),
     ).fetchone()
@@ -85,7 +86,8 @@ def available_slots(conn, store_id, service_date, party_size, *, public_only):
                 plan_id = schedule.published_plan_id(conn, store_id, start)
                 plan = load_registered_floor_plan(
                     conn, store_id=store_id, floor_plan_id=plan_id,
-                    starts_at=start, ends_at=start + hold, party_size=party_size,
+                    starts_at=start - timedelta(minutes=policy["reservation_setup_minutes"]),
+                    ends_at=start + hold, party_size=party_size,
                 )
                 count = sum(table.is_available for table in plan.tables) if plan else 0
                 slots.append(ReservationSlot(

@@ -1,3 +1,7 @@
+**2026-12-11 C05/M04-M06-M08 setup and early arrival:** Keep current CRM policy, reservation list, and POS floor-plan layout. Add a store setting for setup minutes, show reservation time on POS and setup start on the reservation list, and label early occupied arrival as waiting. A free table admits the reserved guest early; an occupied table waits until setup starts and the seat is actually vacated. [Contract](../architecture/reservation-setup-window-2026-12-11.md), V82.
+
+**2026-12-11 C09-C10/M07-M10 event visibility screen decision:** Keep the current CRM event card and customer My page. Add a store-controlled app visibility button; show published store events and issued personal coupons in the customer coupon page, and point balance in the membership page. This supersedes the older blanket customer non-publication note for opted-in events only. [Contract](../architecture/customer-store-membership-events-2026-12-11.md), V81.
+
 # 와이어프레임 1·2 대조 및 개발 기준안
 
 2026-12-11 M02·M03·M04·M07·M11·M13·CX02 새로고침·내보내기 표시: CRM 대시보드·예약좌석·웨이팅의 새로고침 버튼에 같은 `CrmGlyph(refresh)` 회전 아이콘을 사용한다. 예약 목록 내부의 중복 새로고침은 유지하지 않고 화면 제목 오른쪽에 단일 버튼을 둔다. 예약 목록·배치도는 같은 버튼으로 다시 조회한다. 웨이팅·고객 CRM·이벤트 쿠폰·불편 접수·리뷰의 내보내기 버튼은 사용자 요청에 따라 제거한다. 기존 자동 갱신과 API 권한 규칙은 그대로 적용된다.

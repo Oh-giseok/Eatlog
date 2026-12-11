@@ -1,3 +1,7 @@
+**2026-12-11 C05/M04-M06-M08 reservation setup:** A store-versioned 15/30/45/60-minute setup interval (default 30) is snapshotted on each new reservation. Customer slot and floor-plan reads, booking writes, POS table state, walk-in admission, and early reserved-customer admission now share the protected interval. Existing reservations retain a zero-minute snapshot; post-start grace remains separate. Migration 0038, API integration V82. [Contract](../architecture/reservation-setup-window-2026-12-11.md).
+
+**2026-12-11 C09-C10/M07-M10 app-visible store events:** Existing customer Membership and Coupons pages now call customer-owned APIs; CRM owners can opt in active events for the app. Only an app account explicitly linked to an active membership at the same store can read that event. Coupons still require actual issue. Migration 0037 and V81. [Contract](../architecture/customer-store-membership-events-2026-12-11.md).
+
 # 유즈케이스 추적표
 
 **2026-12-11 M02·M03·M04·M07·M11·M13·CX02 화면 버튼:** CRM 대시보드(`crm-dashboard.tsx`), 예약·좌석(`crm-booking-pages.tsx`), 웨이팅(`crm-waiting.tsx`)에 같은 `CrmGlyph(refresh)` 아이콘을 사용한다. 예약·좌석에는 제목 영역의 단일 새로고침을 두고 목록·배치도 재조회를 연결한다. 웨이팅·고객 CRM·이벤트 쿠폰·불편 접수·리뷰의 내보내기 버튼을 제거한다(`work-pages.tsx`, `crm-reviews.tsx`). API·엔터티 변경은 없다. [V80](verification-scenarios.md).

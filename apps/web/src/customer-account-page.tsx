@@ -114,8 +114,8 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
     </Box>
 
     <MenuGroup title="혜택">
-      <MenuRow icon="membership" label="매장 멤버십" soon onClick={() => go('membership')} />
-      <MenuRow icon="coupon" label="이벤트 · 쿠폰" soon onClick={() => go('coupons')} />
+      <MenuRow icon="membership" label="매장 멤버십" onClick={() => go('membership')} />
+      <MenuRow icon="coupon" label="이벤트 · 쿠폰" onClick={() => go('coupons')} />
     </MenuGroup>
 
     <MenuGroup title="설정">

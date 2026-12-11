@@ -65,8 +65,7 @@ def load_registered_floor_plan(
                    WHERE a.store_id = r.store_id AND a.is_blocking
                      AND a.id IS DISTINCT FROM %s::uuid
                      AND a.starts_at < %s
-                     AND (a.ends_at > %s OR
-                          (a.status IN ('called_hold','occupied') AND %s <= statement_timestamp()))
+                     AND (a.ends_at > %s OR a.status IN ('called_hold','occupied'))
                      AND (t.id = r.id OR t.parent_resource_id = r.id OR r.parent_resource_id = t.id)
                ) AND NOT EXISTS (
                    SELECT 1 FROM seating_blocks b LEFT JOIN seating_resources t ON t.id = b.resource_id
@@ -79,9 +78,28 @@ def load_registered_floor_plan(
         WHERE p.store_id = %s AND p.floor_plan_id = %s AND r.is_active AND r.resource_kind = 'table'
         ORDER BY r.label, r.id
         """,
-        (party_size, ignore_allocation_id, ends_at, starts_at, starts_at, ends_at, starts_at, store_id, floor_plan_id),
+        (party_size, ignore_allocation_id, ends_at, starts_at, ends_at, starts_at, store_id, floor_plan_id),
     ).fetchall()
     return ReservationFloorPlan.model_validate({**plan, "tables": tables})
+
+
+def reservation_setup_reached(
+    conn: Connection, *, store_id: UUID, table_id: UUID, now: datetime, expected_end: datetime,
+) -> bool:
+    """Block new guests when their expected stay reaches a confirmed booking's setup window."""
+    return conn.execute(
+        """SELECT 1 FROM seat_allocations a
+           JOIN reservations booking ON (booking.id,booking.store_id)=(a.reservation_id,a.store_id)
+           JOIN seating_resources assigned ON (assigned.id,assigned.store_id)=(a.resource_id,a.store_id)
+           JOIN seating_resources target ON target.id=%s AND target.store_id=%s
+           WHERE a.store_id=%s AND a.is_blocking AND booking.status='confirmed'
+             AND a.ends_at>%s
+             AND (assigned.id=target.id OR assigned.parent_resource_id=target.id
+                  OR target.parent_resource_id=assigned.id)
+             AND booking.scheduled_start - booking.reservation_setup_minutes * interval '1 minute' <= %s
+           LIMIT 1""",
+        (table_id, store_id, store_id, now, expected_end),
+    ).fetchone() is not None
 
 
 @contextmanager
@@ -102,6 +120,7 @@ def customer_booking_transaction(store_id: UUID) -> Iterator[Connection]:
 def load_application_policy(conn: Connection, store_id: UUID, policy_id: UUID):
     policy = conn.execute(
         """SELECT p.reservation_enabled, p.waitlist_enabled, p.occupancy_minutes,
+                  p.reservation_setup_minutes,
                   p.no_show_grace_minutes,
                   t.requested_at
            FROM operating_policies p JOIN stores s ON s.id = p.store_id
@@ -133,10 +152,11 @@ def store_reservation_application(
         allocation_end = request.scheduled_start + timedelta(
             minutes=max(policy["occupancy_minutes"], policy["no_show_grace_minutes"] or 0),
         )
+        allocation_start = request.scheduled_start - timedelta(minutes=policy["reservation_setup_minutes"])
         validate_slot(conn, request, ends_at)
         plan = load_registered_floor_plan(
             conn, store_id=request.store_id, floor_plan_id=floor_plan_id,
-            starts_at=request.scheduled_start, ends_at=allocation_end, party_size=request.party_size,
+            starts_at=allocation_start, ends_at=allocation_end, party_size=request.party_size,
         )
         if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
             raise HTTPException(409, detail="Table unavailable")
@@ -144,15 +164,16 @@ def store_reservation_application(
         reservation_id = uuid4()
         conn.execute(
             """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,
-                   scheduled_start,scheduled_end,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                   scheduled_start,scheduled_end,status,reservation_setup_minutes)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (reservation_id, request.store_id, account_id, policy_id, request.party_size,
-             request.scheduled_start, ends_at, confirmed_status),
+             request.scheduled_start, ends_at, confirmed_status, policy["reservation_setup_minutes"]),
         )
         conn.execute(
             """INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,
                    starts_at,ends_at,status) VALUES (gen_random_uuid(),%s,%s,%s,%s,%s,%s,%s)""",
             (request.store_id, request.table_id, floor_plan_id, reservation_id,
-             request.scheduled_start, allocation_end, allocation_status),
+             allocation_start, allocation_end, allocation_status),
         )
         conn.execute(
             """INSERT INTO reservation_events(id,reservation_id,actor_account_id,event_type,to_status,occurred_at)

@@ -36,6 +36,11 @@ class CampaignIssue(BaseModel):
     member_ids: list[UUID] = Field(min_length=1, max_length=100)
 
 
+class CampaignAppVisibility(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    app_visible: bool
+
+
 def checked_terms(coupon: CouponTerms | None, members: list[UUID]) -> tuple[str | None, int | None, int | None]:
     if len(members) != len(set(members)):
         raise HTTPException(422, detail={"code": "DUPLICATE_CAMPAIGN_MEMBER"})
@@ -53,6 +58,7 @@ def public_campaign(conn, store_id: UUID, campaign_id: UUID) -> dict:
     return conn.execute(
         """SELECT c.id,c.store_id,c.title,c.description,c.audience,c.starts_at,c.ends_at,
                   c.status,c.coupon_name,c.discount_amount,c.minimum_payment_amount,c.created_at,
+                  c.app_visible,c.app_published_at,
                   (SELECT count(*) FROM issued_coupons i
                    WHERE i.campaign_id=c.id AND i.store_id=c.store_id AND i.status<>'revoked') AS issued_count
            FROM store_campaigns c WHERE c.id=%s AND c.store_id=%s""",
@@ -101,6 +107,7 @@ def list_campaigns(store_id: UUID, account: Annotated[dict, Depends(auth.current
         rows = conn.execute(
             """SELECT c.id,c.store_id,c.title,c.description,c.audience,c.starts_at,c.ends_at,
                       c.status,c.coupon_name,c.discount_amount,c.minimum_payment_amount,c.created_at,
+                      c.app_visible,c.app_published_at,
                       (SELECT count(*) FROM issued_coupons i
                        WHERE i.campaign_id=c.id AND i.store_id=c.store_id AND i.status<>'revoked') AS issued_count
                FROM store_campaigns c WHERE c.store_id=%s AND c.status<>'cancelled'
@@ -178,6 +185,33 @@ def issue_campaign(store_id: UUID, campaign_id: UUID, request: CampaignIssue,
         return public_campaign(conn, store_id, campaign_id)
 
 
+@router.patch("/{campaign_id}/app-visibility")
+def change_app_visibility(store_id: UUID, campaign_id: UUID,
+                          request: CampaignAppVisibility,
+                          account: Annotated[dict, Depends(auth.current_account)]) -> dict:
+    with operation(store_id, account["id"], "crm.campaigns.write") as (conn, now):
+        campaign = conn.execute(
+            "SELECT status,ends_at,app_visible FROM store_campaigns WHERE id=%s AND store_id=%s FOR UPDATE",
+            (campaign_id, store_id),
+        ).fetchone()
+        if campaign is None:
+            raise HTTPException(404, detail={"code": "CAMPAIGN_NOT_FOUND"})
+        if request.app_visible and (campaign["status"] != "active" or campaign["ends_at"] <= now):
+            raise HTTPException(409, detail={"code": "CAMPAIGN_NOT_PUBLISHABLE"})
+        if campaign["status"] == "cancelled":
+            raise HTTPException(409, detail={"code": "CAMPAIGN_CANCELLED"})
+        if campaign["app_visible"] != request.app_visible:
+            conn.execute(
+                """UPDATE store_campaigns SET app_visible=%s,
+                     app_published_at=CASE WHEN %s THEN %s ELSE NULL END,
+                     app_published_by_account_id=CASE WHEN %s THEN %s ELSE NULL END,
+                     updated_at=%s WHERE id=%s AND store_id=%s""",
+                (request.app_visible, request.app_visible, now,
+                 request.app_visible, account["id"], now, campaign_id, store_id),
+            )
+        return public_campaign(conn, store_id, campaign_id)
+
+
 @router.delete("/{campaign_id}", status_code=204)
 def delete_campaign(store_id: UUID, campaign_id: UUID,
                     account: Annotated[dict, Depends(auth.current_account)]) -> None:
@@ -195,7 +229,8 @@ def delete_campaign(store_id: UUID, campaign_id: UUID,
         )
         conn.execute(
             """UPDATE store_campaigns SET status='cancelled',cancelled_at=%s,
-                      cancelled_by_account_id=%s,updated_at=%s
+                      cancelled_by_account_id=%s,updated_at=%s,app_visible=false,
+                      app_published_at=NULL,app_published_by_account_id=NULL
                WHERE id=%s AND store_id=%s""",
             (now, account["id"], now, campaign_id, store_id),
         )

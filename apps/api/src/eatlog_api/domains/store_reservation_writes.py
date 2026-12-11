@@ -75,14 +75,18 @@ def list_store_reservations(
     with transaction(store_id, account["id"]) as (conn, _):
         rows = conn.execute(
             """SELECT r.id AS reservation_id,r.store_id,r.status,r.party_size,
-                      r.scheduled_start,r.scheduled_end,r.booked_by_account_id,
+                      r.scheduled_start,r.scheduled_end,r.reservation_setup_minutes,
+                      r.scheduled_start - r.reservation_setup_minutes * interval '1 minute' AS setup_starts_at,
+                      r.booked_by_account_id,
                       r.contact_name_snapshot,r.contact_phone_snapshot,
                       r.scheduled_start + p.no_show_grace_minutes * interval '1 minute' AS grace_deadline,
-                      a.display_name AS account_name,seat.resource_id AS table_id,
+                      a.display_name AS account_name,arrival.early_occupied_at,
+                      seat.resource_id AS table_id,
                       resource.label AS table_label,v.id AS visit_id
                FROM reservations r
                JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
                LEFT JOIN accounts a ON a.id=r.booked_by_account_id
+               LEFT JOIN pos_arrivals arrival ON (arrival.reservation_id,arrival.store_id)=(r.id,r.store_id)
                LEFT JOIN LATERAL (
                    SELECT resource_id FROM seat_allocations
                    WHERE store_id=r.store_id AND reservation_id=r.id
@@ -123,7 +127,8 @@ def create_phone_reservation(
             return response(conn, old)
         policy_id = booking_schedule.active_policy_id(conn, store_id)
         policy = conn.execute(
-            """SELECT reservation_enabled,occupancy_minutes,no_show_grace_minutes
+            """SELECT reservation_enabled,occupancy_minutes,no_show_grace_minutes,
+                      reservation_setup_minutes
                FROM operating_policies WHERE id=%s AND store_id=%s""", (policy_id, store_id),
         ).fetchone()
         if not policy["reservation_enabled"] or not policy["occupancy_minutes"]:
@@ -134,30 +139,33 @@ def create_phone_reservation(
         hold_end = request.scheduled_start + timedelta(
             minutes=max(policy["occupancy_minutes"], policy["no_show_grace_minutes"] or 0),
         )
+        hold_start = request.scheduled_start - timedelta(minutes=policy["reservation_setup_minutes"])
         plan_id = booking_schedule.published_plan_id(conn, store_id, request.scheduled_start)
         booking_schedule.validate_reservation_slot(
             conn, store_id, policy_id, plan_id, request.scheduled_start, end,
         )
         plan = booking_storage.load_registered_floor_plan(
             conn, store_id=store_id, floor_plan_id=plan_id,
-            starts_at=request.scheduled_start, ends_at=hold_end, party_size=request.party_size,
+            starts_at=hold_start, ends_at=hold_end, party_size=request.party_size,
         )
         if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
             raise conflict("TABLE_UNAVAILABLE")
         conn.execute(
             """INSERT INTO reservations
                (id,store_id,recorded_by_account_id,policy_id,party_size,scheduled_start,
-                scheduled_end,contact_name_snapshot,contact_phone_snapshot,status)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'confirmed')""",
+                   scheduled_end,contact_name_snapshot,contact_phone_snapshot,status,
+                   reservation_setup_minutes)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'confirmed',%s)""",
             (reservation_id, store_id, account["id"], policy_id, request.party_size,
-             request.scheduled_start, end, request.contact_name.strip(), request.contact_phone.strip()),
+             request.scheduled_start, end, request.contact_name.strip(), request.contact_phone.strip(),
+             policy["reservation_setup_minutes"]),
         )
         conn.execute(
             """INSERT INTO seat_allocations
                (id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
                VALUES (%s,%s,%s,%s,%s,%s,%s,'allocated')""",
             (uuid4(), store_id, request.table_id, plan_id, reservation_id,
-             request.scheduled_start, hold_end),
+             hold_start, hold_end),
         )
         conn.execute(
             """INSERT INTO reservation_events
@@ -389,6 +397,26 @@ def admit_reservation(
         if (row["status"] == ReservationStatus.CONFIRMED.value and row["grace_deadline"] is not None
                 and now >= row["grace_deadline"] and not reservation_pos_call(conn, store_id, reservation_id)):
             expire_confirmed(conn, row, account["id"], now)
+        if (row["status"] == ReservationStatus.CONFIRMED.value
+                and row["reservation_setup_minutes"] > 0
+                and now < row["scheduled_start"] - timedelta(minutes=row["reservation_setup_minutes"])):
+            occupied = conn.execute(
+                """SELECT 1 FROM seat_allocations own
+                   JOIN seating_resources target ON (target.id,target.store_id)=(own.resource_id,own.store_id)
+                   JOIN seat_allocations live ON live.store_id=own.store_id AND live.id<>own.id
+                   JOIN seating_resources assigned ON (assigned.id,assigned.store_id)=(live.resource_id,live.store_id)
+                   WHERE own.store_id=%s AND own.reservation_id=%s AND own.is_blocking
+                     AND live.is_blocking AND live.status='occupied'
+                     AND (assigned.id=target.id OR assigned.parent_resource_id=target.id
+                          OR target.parent_resource_id=assigned.id) LIMIT 1""",
+                (store_id, reservation_id),
+            ).fetchone()
+            if occupied:
+                conn.execute(
+                    """UPDATE pos_arrivals SET early_occupied_at=coalesce(early_occupied_at,%s)
+                       WHERE store_id=%s AND reservation_id=%s""",
+                    (now, store_id, reservation_id),
+                )
     with transaction(store_id, account["id"]) as (conn, now):
         row = lock_reservation(conn, store_id, reservation_id)
         if row["status"] == ReservationStatus.ADMITTED.value:
@@ -397,7 +425,13 @@ def admit_reservation(
         if pos_call and now >= pos_call["call_expires_at"]:
             raise conflict("ARRIVAL_CALL_EXPIRED_PENDING")
         if row["status"] == ReservationStatus.CONFIRMED.value and not pos_call:
-            if now < row["scheduled_start"]:
+            setup_start = row["scheduled_start"] - timedelta(minutes=row["reservation_setup_minutes"])
+            if now < row["scheduled_start"] and row["reservation_setup_minutes"] == 0:
+                raise conflict("RESERVATION_NOT_STARTED")
+            if now < setup_start and conn.execute(
+                """SELECT 1 FROM pos_arrivals WHERE store_id=%s AND reservation_id=%s
+                   AND early_occupied_at IS NOT NULL""", (store_id, reservation_id),
+            ).fetchone():
                 raise conflict("RESERVATION_NOT_STARTED")
             if row["grace_deadline"] is None:
                 raise conflict("RESERVATION_GRACE_NOT_CONFIGURED")
@@ -428,14 +462,14 @@ def admit_reservation(
             )
         else:
             allocations = conn.execute(
-                """SELECT id,resource_id,starts_at,ends_at FROM seat_allocations
+                """SELECT id,resource_id,floor_plan_id,starts_at,ends_at FROM seat_allocations
                    WHERE store_id=%s AND reservation_id=%s AND visit_id IS NULL AND is_blocking FOR UPDATE""",
                 (store_id, reservation_id),
             ).fetchall()
             if len(allocations) != 1:
                 raise conflict("RESERVATION_ALLOCATION_MISSING")
             allocated = allocations[0]
-            if not allocated["starts_at"] <= now < allocated["ends_at"]:
+            if not now < allocated["ends_at"]:
                 raise conflict("RESERVATION_SEAT_WINDOW_ENDED")
             if request.table_id is not None and request.table_id != allocated["resource_id"]:
                 raise conflict("RESERVATION_TABLE_MISMATCH")
@@ -451,6 +485,17 @@ def admit_reservation(
                 (allocated["resource_id"], store_id, allocated["id"]),
             ).fetchone():
                 raise conflict("TABLE_UNAVAILABLE")
+            if now < allocated["starts_at"]:
+                if not admission_window_open(conn, store_id, now, row["scheduled_end"]):
+                    raise conflict("STORE_NOT_OPEN_FOR_ADMISSION")
+                plan = booking_storage.load_registered_floor_plan(
+                    conn, store_id=store_id, floor_plan_id=allocated["floor_plan_id"],
+                    starts_at=now, ends_at=allocated["ends_at"],
+                    party_size=row["party_size"], ignore_allocation_id=allocated["id"],
+                )
+                if plan is None or not any(t.table_id == allocated["resource_id"] and t.is_available for t in plan.tables):
+                    raise conflict("TABLE_UNAVAILABLE")
+                conn.execute("UPDATE seat_allocations SET starts_at=%s WHERE id=%s", (now, allocated["id"]))
             decision = reservation_transition(
                 ReservationStatus(row["status"]), ReservationStatus.ADMITTED,
                 admission_confirmed=True, seat_available=True,

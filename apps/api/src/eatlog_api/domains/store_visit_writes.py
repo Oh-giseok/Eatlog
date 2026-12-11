@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -19,7 +19,6 @@ from eatlog_api.domains.store_reservation_writes import admission_window_open, a
 
 
 router = APIRouter(prefix="/stores/{store_id}/visits", tags=["store-visits-pos"])
-MAX_OCCUPANCY_END = datetime(9999, 12, 31, 0, 0, tzinfo=UTC)
 
 
 class WalkInRequest(BaseModel):
@@ -297,6 +296,8 @@ def list_pos_tables(
                       p.x,p.y,p.width,p.height,p.rotation,p.shape_code,
                       current_visit.visit_id,current_visit.party_size AS current_party_size,
                       called_visit.waitlist_entry_id,called_visit.pos_arrival_id,
+                      next_reservation.scheduled_start AS next_reservation_at,
+                      next_reservation.setup_starts_at AS reservation_setup_starts_at,
                       CASE WHEN current_visit.visit_id IS NOT NULL THEN
                          CASE WHEN EXISTS (
                              SELECT 1 FROM sales_orders o JOIN payments p ON (p.order_id,p.store_id)=(o.id,o.store_id)
@@ -308,13 +309,16 @@ def list_pos_tables(
                                AND o.visit_id=current_visit.visit_id AND o.status NOT IN ('paid','cancelled')
                            ) THEN 'paid' ELSE 'occupied' END
                            WHEN called_visit.waitlist_entry_id IS NOT NULL OR called_visit.pos_arrival_id IS NOT NULL THEN 'held'
+                           WHEN next_reservation.setup_starts_at <= statement_timestamp() +
+                                coalesce(current_policy.occupancy_minutes,60) * interval '1 minute' THEN 'reserved'
                            ELSE 'empty' END AS pos_state,
                       EXISTS(
                         SELECT 1 FROM seat_allocations a
                         WHERE a.store_id=r.store_id AND a.resource_id=r.id
                           AND a.is_blocking AND a.starts_at<=statement_timestamp()
                           AND (a.ends_at>statement_timestamp() OR a.status IN ('called_hold','occupied'))
-                      ) AS is_blocked,
+                      ) OR (next_reservation.setup_starts_at <= statement_timestamp() +
+                            coalesce(current_policy.occupancy_minutes,60) * interval '1 minute') AS is_blocked,
                       current_visit.visit_id IS NOT NULL AS is_occupied
                FROM floor_plan_versions f
                JOIN floor_plan_placements p ON (p.floor_plan_id,p.store_id)=(f.id,f.store_id)
@@ -334,6 +338,21 @@ def list_pos_tables(
                    AND a.is_blocking AND a.status='called_hold'
                  ORDER BY a.starts_at DESC LIMIT 1
                ) called_visit ON true
+               LEFT JOIN LATERAL (
+                 SELECT p.occupancy_minutes FROM operating_policies p
+                 WHERE p.store_id=r.store_id AND p.effective_from<=statement_timestamp()
+                   AND (p.effective_to IS NULL OR p.effective_to>statement_timestamp())
+                 ORDER BY p.effective_from DESC LIMIT 1
+               ) current_policy ON true
+               LEFT JOIN LATERAL (
+                 SELECT booking.scheduled_start,
+                        booking.scheduled_start - booking.reservation_setup_minutes * interval '1 minute' AS setup_starts_at
+                 FROM seat_allocations a JOIN reservations booking
+                   ON (booking.id,booking.store_id)=(a.reservation_id,a.store_id)
+                 WHERE a.store_id=r.store_id AND a.resource_id=r.id AND a.is_blocking
+                   AND booking.status='confirmed' AND a.ends_at>statement_timestamp()
+                 ORDER BY booking.scheduled_start LIMIT 1
+               ) next_reservation ON true
                WHERE f.store_id=%s AND f.status='published'
                  AND f.effective_from<=statement_timestamp()
                  AND (f.effective_to IS NULL OR f.effective_to>statement_timestamp())
@@ -370,10 +389,22 @@ def seat_walk_in(
             for _, opened, closed, breaks in booking_schedule.operating_windows(conn, store_id, now)
         ):
             raise conflict("STORE_NOT_OPEN_FOR_SEATING")
+        current_policy = conn.execute(
+            """SELECT occupancy_minutes FROM operating_policies
+               WHERE store_id=%s AND effective_from<=%s
+                 AND (effective_to IS NULL OR effective_to>%s)
+               ORDER BY effective_from DESC LIMIT 1""", (store_id, now, now),
+        ).fetchone()
+        occupancy = current_policy["occupancy_minutes"] if current_policy and current_policy["occupancy_minutes"] else 60
+        expected_end = now + timedelta(minutes=occupancy)
+        if booking_storage.reservation_setup_reached(
+            conn, store_id=store_id, table_id=request.table_id, now=now, expected_end=expected_end,
+        ):
+            raise conflict("TABLE_UNAVAILABLE")
         plan_id = booking_schedule.published_plan_id(conn, store_id, now)
         plan = booking_storage.load_registered_floor_plan(
             conn, store_id=store_id, floor_plan_id=plan_id,
-            starts_at=now, ends_at=MAX_OCCUPANCY_END, party_size=request.party_size,
+            starts_at=now, ends_at=expected_end, party_size=request.party_size,
         )
         if plan is None or not any(t.table_id == request.table_id and t.is_available for t in plan.tables):
             raise conflict("TABLE_UNAVAILABLE")
@@ -394,8 +425,8 @@ def seat_walk_in(
         conn.execute(
             """INSERT INTO seat_allocations
                (id,store_id,resource_id,floor_plan_id,visit_id,starts_at,ends_at,occupied_at,status)
-               VALUES (%s,%s,%s,%s,%s,%s,'infinity',%s,'occupied')""",
-            (uuid4(), store_id, request.table_id, plan_id, visit_id, now, now),
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'occupied')""",
+            (uuid4(), store_id, request.table_id, plan_id, visit_id, now, expected_end, now),
         )
         if request.verified_store_customer_id:
             conn.execute(
@@ -476,7 +507,9 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                    SELECT a.id AS arrival_id,a.kind,a.business_date,a.receipt_number,a.kind_number,
                           coalesce(v.party_size,r.party_size,w.party_size,a.party_size) AS party_size,
                           coalesce(customer.display_name,a.display_name,r.contact_name_snapshot,w.contact_snapshot) AS display_name,
-                          a.reservation_id,a.waitlist_entry_id,a.registered_at,r.scheduled_start,v.id AS visit_id,
+                          a.reservation_id,a.waitlist_entry_id,a.registered_at,
+                          r.scheduled_start,r.reservation_setup_minutes,pa.early_occupied_at,
+                          v.id AS visit_id,
                           v.arrived_at,v.completed_at,
                           coalesce(a.called_at,w.called_at) AS called_at,
                           coalesce(a.call_expires_at,
@@ -494,6 +527,7 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                           coalesce(payable.has_open,false) AS has_open,
                           coalesce(payable.has_retained_payment,false) AS has_retained_payment
                    FROM receipts a
+                   LEFT JOIN pos_arrivals pa ON pa.id=a.id AND pa.store_id=a.store_id
                    LEFT JOIN reservations r ON (r.id,r.store_id)=(a.reservation_id,a.store_id)
                    LEFT JOIN waitlist_entries w ON (w.id,w.store_id)=(a.waitlist_entry_id,a.store_id)
                    LEFT JOIN operating_policies p ON (p.id,p.store_id)=(w.policy_id,w.store_id)
@@ -536,7 +570,10 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                       CASE WHEN receipt_number IS NOT NULL THEN concat(receipt_number,' | ',
                           CASE kind WHEN 'walk_in' THEN '현장' WHEN 'reservation' THEN '예약' ELSE '웨이팅' END,
                           ' ',CASE WHEN kind_number<10 THEN '0' END,kind_number) END AS receipt_label,
-                      status='waiting' AND (scheduled_start IS NULL OR scheduled_start<=%(now)s) AS can_call,
+                      status='waiting' AND (scheduled_start IS NULL OR scheduled_start<=%(now)s
+                        OR (reservation_setup_minutes>0 AND
+                          (early_occupied_at IS NULL OR
+                           scheduled_start-reservation_setup_minutes*interval '1 minute'<=%(now)s))) AS can_call,
                       coalesce(status='called' AND call_expires_at>%(now)s,false) AS can_admit,
                       coalesce(status='called' AND call_expires_at<=%(now)s,false) AS can_expire,
                       status='arrived' AND has_open AS can_pay,status='paid' AS can_depart,
@@ -594,18 +631,41 @@ def call_pos_arrival(store_id: UUID, arrival_id: UUID, request: PosArrivalCallRe
         previous = None
         if row["reservation_id"]:
             reservation = conn.execute(
-                """SELECT r.status,r.party_size,r.scheduled_start,p.occupancy_minutes
+                """SELECT r.status,r.party_size,r.scheduled_start,r.reservation_setup_minutes,
+                          p.occupancy_minutes
                    FROM reservations r JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
                    WHERE r.id=%s AND r.store_id=%s FOR UPDATE OF r""",
                 (row["reservation_id"], store_id),
             ).fetchone()
-            if reservation["status"] not in ("confirmed", "grace_expired") or now < reservation["scheduled_start"]:
+            setup_start = reservation["scheduled_start"] - timedelta(minutes=reservation["reservation_setup_minutes"])
+            if reservation["status"] not in ("confirmed", "grace_expired"):
                 raise conflict("RESERVATION_STATE_CONFLICT")
             previous = conn.execute(
-                """SELECT id FROM seat_allocations WHERE store_id=%s AND reservation_id=%s
+                """SELECT id,resource_id FROM seat_allocations WHERE store_id=%s AND reservation_id=%s
                    AND visit_id IS NULL AND is_blocking FOR UPDATE""",
                 (store_id, row["reservation_id"]),
             ).fetchone()
+            if now < setup_start:
+                if (reservation["reservation_setup_minutes"] == 0 or previous is None
+                        or request.table_id != previous["resource_id"]):
+                    raise conflict("RESERVATION_NOT_STARTED")
+                if row["early_occupied_at"] is not None:
+                    raise conflict("RESERVATION_NOT_STARTED")
+                occupied = conn.execute(
+                    """SELECT 1 FROM seat_allocations a
+                       JOIN seating_resources assigned ON (assigned.id,assigned.store_id)=(a.resource_id,a.store_id)
+                       JOIN seating_resources target ON target.id=%s AND target.store_id=%s
+                       WHERE a.store_id=%s AND a.is_blocking AND a.status='occupied'
+                         AND (assigned.id=target.id OR assigned.parent_resource_id=target.id
+                              OR target.parent_resource_id=assigned.id) LIMIT 1""",
+                    (request.table_id, store_id, store_id),
+                ).fetchone()
+                if occupied:
+                    deferred = conn.execute(
+                        """UPDATE pos_arrivals SET early_occupied_at=coalesce(early_occupied_at,%s)
+                           WHERE id=%s RETURNING *""", (now, row["id"]),
+                    ).fetchone()
+                    return {**deferred, "deferred": True, "table_id": request.table_id}
             party_size = reservation["party_size"]
             occupancy = reservation["occupancy_minutes"] or 10
         else:
@@ -618,6 +678,12 @@ def call_pos_arrival(store_id: UUID, arrival_id: UUID, request: PosArrivalCallRe
             occupancy = (policy["occupancy_minutes"] or 10) if policy else 10
         expires = now + timedelta(minutes=10)
         end = now + timedelta(minutes=max(occupancy, 10))
+        if row["reservation_id"]:
+            end = max(end, reservation["scheduled_start"] + timedelta(minutes=occupancy))
+        elif booking_storage.reservation_setup_reached(
+            conn, store_id=store_id, table_id=request.table_id, now=now, expected_end=end,
+        ):
+            raise conflict("TABLE_UNAVAILABLE")
         if not admission_window_open(conn, store_id, now, end):
             raise conflict("STORE_NOT_OPEN_FOR_CALL")
         plan_id = booking_schedule.published_plan_id(conn, store_id, now)

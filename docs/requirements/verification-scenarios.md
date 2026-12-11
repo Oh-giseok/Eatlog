@@ -1,3 +1,13 @@
+## V82 Reservation setup and early arrival (2026-12-11)
+
+C05/M04-M06-M08: A new reservation blocks its table from scheduled start minus the store setup minutes. Customer slots and floor plan match the write check. The cutoff for seating or calling another guest is `reservation start - (current expected occupancy + booked setup minutes)`, inclusive: an expected stay ending exactly when setup begins is refused. The same rule applies to direct walk-ins, POS walk-in calls and store waitlist calls; POS shows the table as reserved at that boundary. A free booked table permits staff to admit the booked guest early; an occupied booked table records early waiting and cannot be retried until setup begins and the table is free. Existing reservations retain zero setup. Tests: `tests.test_reservation_setup_window`, `tests.test_store_reservation_writes`, `tests.test_seat_lifecycle_flow`, `tests.customer.test_booking_storage`. Browser interaction remains to be checked.
+
+
+## V81 Store membership event publication (2026-12-11)
+
+C09-C10/M07-M10: Draft cannot be published; active event is private by default. Owner publishes, and only the same-store app-linked member sees it. Other account and unlinked membership see nothing. Unpublishing hides the event while an already issued personal coupon remains visible. Test: `tests.test_customer_membership_benefits` against migration 0037. Browser interaction remains to be checked.
+
+
 # 구현 시 검증 시나리오
 
 ## V80 CRM 새로고침 아이콘 통일 (2026-12-11)

@@ -1,3 +1,7 @@
+**2026-12-11 reservation setup decision:** Per-store, versioned setup time is 15/30/45/60 minutes, default 30. New bookings snapshot the policy; older bookings keep their original zero-minute setup. A booked guest may enter earlier if the assigned table is free. If it is occupied at early arrival, retain that waiting state and admit only after setup begins and the table is vacated. Expected walk-in stay must finish by setup start. [Contract](../architecture/reservation-setup-window-2026-12-11.md), V82.
+
+**2026-12-11 M10/C09-C10 decision:** Store membership events remain private by default. An authorized store worker may publish an active event to the app. It is visible only to a logged-in app account explicitly linked to an active membership at that same store. Phone/name matching never links accounts automatically; publication never auto-issues coupons. This supersedes the earlier blanket no-app-exposure decision for explicitly published events. [Contract](../architecture/customer-store-membership-events-2026-12-11.md), V81.
+
 # 결정·검토 사항
 
 **2026-12-11 M13 대시보드 배치 변경:** 사용자 시안 승인 후 실제 CRM 디자인을 유지하면서 첫 줄을 테이블 현황·웨이팅 현황·오늘 방문 순서로 구성한다. 둘째 줄은 오늘 예약 현황을 왼쪽, 매출·방문 추이를 오른쪽에 둔다. 별도 오늘 예약·현재 웨이팅·오늘 매출 지표 카드는 제거하고, 오늘 순매출은 추이 카드 안에 표시한다. 기존 조회 API와 집계 기준은 유지한다.

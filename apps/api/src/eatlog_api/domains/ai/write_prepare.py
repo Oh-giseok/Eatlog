@@ -60,7 +60,8 @@ def prepare_customer_write(account_id: UUID, session_id: UUID, arguments: dict) 
             schedule.validate_reservation_slot(conn, request.store_id, policy_id, plan_id, request.scheduled_start, end)
             plan = storage.load_registered_floor_plan(
                 conn, store_id=request.store_id, floor_plan_id=plan_id,
-                starts_at=request.scheduled_start, ends_at=allocation_end, party_size=request.party_size,
+                starts_at=request.scheduled_start - timedelta(minutes=policy.get("reservation_setup_minutes", 0)),
+                ends_at=allocation_end, party_size=request.party_size,
             )
             table = next((item for item in plan.tables if item.table_id == request.table_id and item.is_available), None) if plan else None
             if table is None:
@@ -247,6 +248,10 @@ def merchant_table(conn, store_id, table_id, party_size, now, end):
 
     if not admission_window_open(conn, store_id, now, end):
         reject('STORE_NOT_OPEN_FOR_CALL')
+    if storage.reservation_setup_reached(
+        conn, store_id=store_id, table_id=table_id, now=now, expected_end=end,
+    ):
+        reject('TABLE_UNAVAILABLE')
     plan_id = schedule.published_plan_id(conn, store_id, now)
     plan = storage.load_registered_floor_plan(
         conn, store_id=store_id, floor_plan_id=plan_id,

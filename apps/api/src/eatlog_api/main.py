@@ -23,6 +23,7 @@ from .domains.review_media import router as review_media_router
 from .domains.pos_refunds import router as pos_refunds_router
 from .domains.store_memberships import router as store_memberships_router
 from .domains.store_campaigns import router as store_campaigns_router
+from .domains.customer_membership_benefits import router as customer_membership_benefits_router
 from .domains.notifications import router as notifications_router
 from .domains.discovery.store_reads import router as customer_stores_router
 from .domains.discovery.kakao_places import router as customer_places_router
@@ -75,6 +76,7 @@ app.include_router(store_visit_writes_router)
 app.include_router(pos_refunds_router)
 app.include_router(store_memberships_router)
 app.include_router(store_campaigns_router)
+app.include_router(customer_membership_benefits_router)
 app.include_router(notifications_router)
 app.include_router(create_store_operations_router(
     lambda role, permissions, action: (

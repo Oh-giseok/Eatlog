@@ -29,6 +29,7 @@ class PublishPolicy(BaseModel):
     booking_unit: Literal["table"]
     slot_minutes: int | None = Field(default=None, ge=1, le=1440)
     occupancy_minutes: int | None = Field(default=None, ge=1, le=1440)
+    reservation_setup_minutes: Literal[15, 30, 45, 60] = 30
     no_show_grace_minutes: int | None = Field(default=None, ge=0, le=1440)
     waitlist_call_grace_minutes: int | None = Field(default=None, ge=0, le=1440)
 
@@ -46,7 +47,7 @@ class PublishPolicy(BaseModel):
 
 
 POLICY_COLUMNS = """id,store_id,version,reservation_enabled,waitlist_enabled,
-    confirmation_mode,booking_unit,slot_minutes,occupancy_minutes,
+    confirmation_mode,booking_unit,slot_minutes,occupancy_minutes,reservation_setup_minutes,
     no_show_grace_minutes,waitlist_call_grace_minutes,cancellation_rule,
     effective_from,effective_to,created_at,publish_request_key"""
 
@@ -120,13 +121,14 @@ def publish_policy(
             conn.execute(
                 """INSERT INTO operating_policies
                    (id,store_id,version,reservation_enabled,waitlist_enabled,
-                    confirmation_mode,booking_unit,slot_minutes,occupancy_minutes,
+                    confirmation_mode,booking_unit,slot_minutes,occupancy_minutes,reservation_setup_minutes,
                     no_show_grace_minutes,waitlist_call_grace_minutes,cancellation_rule,
                     effective_from,publish_request_key,publish_request_digest)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (uuid4(), store_id, version, request.reservation_enabled, request.waitlist_enabled,
                  request.confirmation_mode, request.booking_unit,
-                 request.slot_minutes, request.occupancy_minutes, request.no_show_grace_minutes,
+                 request.slot_minutes, request.occupancy_minutes, request.reservation_setup_minutes,
+                 request.no_show_grace_minutes,
                  request.waitlist_call_grace_minutes,
                  current["cancellation_rule"] if current else None,
                  effective_from, request.request_key, digest),

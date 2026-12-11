@@ -4,6 +4,7 @@ export type Reservation = {
   contact_name_snapshot: string | null; contact_phone_snapshot: string | null;
   table_id: string | null; table_label: string | null; visit_id: string | null;
   grace_deadline: string | null;
+  setup_starts_at: string; reservation_setup_minutes: number; early_occupied_at: string | null;
 };
 
 export type Waiting = {

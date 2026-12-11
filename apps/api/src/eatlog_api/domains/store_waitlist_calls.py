@@ -352,6 +352,10 @@ def call_waitlist_entry(
             end = now + timedelta(minutes=max(grace, occupancy))
             if not admission_window_open(conn, store_id, now, end):
                 raise conflict("STORE_NOT_OPEN_FOR_CALL")
+            if booking_storage.reservation_setup_reached(
+                conn, store_id=store_id, table_id=request.table_id, now=now, expected_end=end,
+            ):
+                raise conflict("TABLE_UNAVAILABLE")
             plan_id = booking_schedule.published_plan_id(conn, store_id, now)
             plan = booking_storage.load_registered_floor_plan(
                 conn, store_id=store_id, floor_plan_id=plan_id,

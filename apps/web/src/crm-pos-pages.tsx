@@ -17,6 +17,7 @@ type PosArrival = { id: string; type: 'waitlist' | 'reservation' | 'walk_in'; st
 type ArrivalRow = { arrival_id: string; kind: PosArrival['type']; status: string; party_size: number; display_name?: string; receipt_label?: string; receipt_number?: number; registered_at: string; scheduled_start?: string; arrived_at?: string; visit_id?: string; waitlist_entry_id?: string; table_id?: string; server_now: string; call_expires_at?: string; can_call: boolean; can_pay: boolean; can_depart: boolean; can_cancel: boolean };
 const tableStates = {
   empty: { label: '빈자리', color: '#fff' }, held: { label: '호출·입장 대기', color: '#FFF0CB' },
+  reserved: { label: '예약 예정', color: '#FCE2CD' },
   occupied: { label: '이용 중', color: '#D7E7FF' }, paid: { label: '결제 완료', color: '#DCF2E3' },
 };
 const posClock = (value: string) => new Date(value).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -48,7 +49,8 @@ type PosTable = {
   canvas_width: number; canvas_height: number;
   x: number | string; y: number | string; width: number | string; height: number | string; rotation?: number | string;
   is_blocked: boolean; is_occupied: boolean; visit_id: string | null; current_party_size: number | null;
-  pos_state?: 'paid' | 'occupied' | 'held' | 'empty';
+  pos_state?: 'paid' | 'occupied' | 'held' | 'reserved' | 'empty';
+  next_reservation_at?: string | null; reservation_setup_starts_at?: string | null;
 };
 type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null };
 type PosHours = StoreHours & { timezone: string; local_date: string; current_status: 'open' | 'break' | 'closed' | 'unset' };
@@ -81,7 +83,7 @@ function describeError(status: number, code: string) {
   if (status === 401) return '로그인 세션이 만료됐습니다. 다시 로그인해 주세요.';
   if (status === 403) return `이 작업을 수행할 매장 권한이 없습니다. (${code})`;
   const known: Record<string, string> = {
-    RESERVATION_NOT_STARTED: '예약 시간이 아직 시작되지 않았습니다.',
+    RESERVATION_NOT_STARTED: '예약 테이블이 이용 중이면 좌석 확보 시작 시각 이후, 자리가 비었을 때 입장할 수 있습니다.',
     RESERVATION_GRACE_ELAPSED: '예약 입장 가능 시간이 지났습니다. 좌석을 확인해 주세요.',
     RESERVATION_GRACE_ELAPSED_RETRY: '입장 가능 시간이 지났습니다. 다시 조회해 주세요.',
     RESERVATION_STATE_CONFLICT: '현재 예약 상태에서는 입장을 처리할 수 없습니다.',
@@ -346,10 +348,11 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     setBusy(true); setError(''); setNotice('');
     try {
       const collection = arrival.type === 'waitlist' ? 'waitlist' : 'visits/arrivals';
-      const result = await api<{ visit_id?: string }>(`/stores/${pathId(store.store_id)}/${collection}/${pathId(arrival.id)}/${action}`, {
+      const result = await api<{ visit_id?: string; deferred?: boolean }>(`/stores/${pathId(store.store_id)}/${collection}/${pathId(arrival.id)}/${action}`, {
         method: 'POST', ...(action === 'call' || arrival.type === 'reservation' ? { body: JSON.stringify(action === 'call' ? { table_id: tableId } : {}) } : {}),
       });
       setCallTargetId('');
+      if (result.deferred) setNotice('예약 테이블이 이용 중입니다. 확보 시간이 시작되고 자리가 비면 입장 처리할 수 있습니다.');
       if (result.visit_id) setSelectedVisitId(result.visit_id);
       await Promise.all([loadVisits(true), loadPosTables(), loadTodayTotals()]);
     } catch (cause) { setError(errorText(cause, 'seating.manage')); }
@@ -860,15 +863,15 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               const held = table.is_blocked && !occupied;
               const selected = walkInTable === table.table_id;
               const angle = Number(table.rotation) || 0;
-              const ownReservation = callTarget?.type === 'reservation' && table.table_id === callTarget.tableId && table.pos_state === 'empty';
-              const blocked = Boolean(callTarget && (occupied || (held && !ownReservation) || callTarget.party < table.min_capacity || callTarget.party > table.max_capacity));
+              const ownReservation = callTarget?.type === 'reservation' && table.table_id === callTarget.tableId;
+              const blocked = Boolean(callTarget && ((occupied && !ownReservation) || (held && !ownReservation) || callTarget.party < table.min_capacity || callTarget.party > table.max_capacity));
               const status = tableStates[table.pos_state ?? (occupied ? 'occupied' : held ? 'held' : 'empty')];
               const customer = table.visit_id ? visitNames[table.visit_id] || visitReferences[table.visit_id]
                 : held ? arrivals.find(item => item.tableId === table.table_id && (item.status === 'called' || Date.parse(item.time) <= Date.now()))?.name : undefined;
               return <Box key={table.table_id} sx={{ position: 'absolute', left: `${Number(table.x) / planWidth * 100}%`, top: `${Number(table.y) / planHeight * 100}%`, width: `${Number(table.width) / planWidth * 100}%`, height: `${Number(table.height) / planHeight * 100}%`, display: 'grid', placeItems: 'center', zIndex: selected ? 2 : 1 }}>
               <Box sx={{ position: 'relative', width: `min(100%, ${seatWidth(table.max_capacity) * zoom / 100}px)`, height: `min(100%, ${seatHeight(table.max_capacity) * zoom / 100}px)`, containerType: 'inline-size', transform: `rotate(${angle}deg)` }}>
               <FloorTableChairs capacity={table.max_capacity} />
-              <Button aria-pressed={selected} disabled={blocked || busy} title={[table.label, status.label, customer].filter(Boolean).join(' · ')} variant="outlined" onClick={() => {
+              <Button aria-pressed={selected} disabled={blocked || busy} title={[table.label, status.label, table.next_reservation_at ? `예약 ${posClock(table.next_reservation_at)}` : '', customer].filter(Boolean).join(' · ')} variant="outlined" onClick={() => {
                 if (busy) return;
                 if (callTarget) { void handleArrival(callTarget, 'call', table.table_id); return; }
                 if (held) return;
@@ -886,6 +889,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                   textAlign: 'center', overflowWrap: 'anywhere', transform: `rotate(${-angle}deg)` }}>
                   <Typography fontWeight={900} fontSize={`clamp(6px, ${Math.min(20, 140 / Math.max(6, table.label.length))}cqw, 18px)`} lineHeight={1.1}>{table.label}</Typography>
                   <Typography fontWeight={750} fontSize="clamp(9px, 15cqw, 14px)" lineHeight={1.1}>{status.label}</Typography>
+                  {table.next_reservation_at && !occupied && <Typography noWrap fontWeight={700} fontSize="clamp(8px, 12cqw, 12px)" lineHeight={1.1}>{posClock(table.next_reservation_at)} {Date.now() >= Date.parse(table.next_reservation_at) ? '입장 대기' : '예약'}</Typography>}
                   {customer && <Typography noWrap fontWeight={650} fontSize="clamp(8px, 13cqw, 13px)" lineHeight={1.1} sx={{ maxWidth: '100%' }}>{customer}</Typography>}
                 </Stack>
               </Button></Box></Box>;

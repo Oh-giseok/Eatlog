@@ -17,6 +17,8 @@ export function CrmCampaigns({ storeId }: { storeId: string }) {
   const [deleteTarget, setDeleteTarget] = React.useState<{ kind: 'campaign' | 'coupon'; id: string; label: string; active?: boolean } | null>(null);
   const [deleteBusy, setDeleteBusy] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState('');
+  const [visibilityBusy, setVisibilityBusy] = React.useState<string | null>(null);
+  const [visibilityError, setVisibilityError] = React.useState('');
   const [selectedCampaign, setSelectedCampaign] = React.useState<StoreCampaign | null>(null);
   const [members, setMembers] = React.useState<StoreMember[]>([]);
   const [memberIds, setMemberIds] = React.useState<string[]>([]);
@@ -117,6 +119,17 @@ export function CrmCampaigns({ storeId }: { storeId: string }) {
     } catch (cause) { setDeleteError(cause instanceof Error ? `삭제하지 못했습니다. (${cause.message})` : '삭제하지 못했습니다.'); }
     finally { setDeleteBusy(false); }
   };
+  const changeVisibility = async (campaign: StoreCampaign) => {
+    setVisibilityBusy(campaign.id); setVisibilityError('');
+    try {
+      await bookingRequest(`/stores/${encodeURIComponent(storeId)}/campaigns/${encodeURIComponent(campaign.id)}/app-visibility`, {
+        method: 'PATCH', body: JSON.stringify({ app_visible: !campaign.app_visible }),
+      });
+      setRefresh(value => value + 1);
+    } catch (cause) {
+      setVisibilityError(cause instanceof Error ? cause.message : '앱 공개 상태를 변경하지 못했습니다.');
+    } finally { setVisibilityBusy(null); }
+  };
   return <Stack spacing={2}>
     <CrmMetricCards items={[
       { label: '등록 이벤트', value: loading || error ? '—' : campaignData?.total ?? 0, detail: '매장 멤버십 전용', icon: 'event' },
@@ -131,18 +144,20 @@ export function CrmCampaigns({ storeId }: { storeId: string }) {
       <Button variant="outlined" disabled={loading} onClick={() => setRefresh(value => value + 1)} startIcon={<CrmGlyph name="refresh" />}>새로고침</Button>
     </Stack>
     {error && <Alert severity="error">이벤트·쿠폰 내역을 불러오지 못했습니다. 조회 권한과 서버 상태를 확인해 주세요.</Alert>}
+    {visibilityError && <Alert severity="error">{visibilityError}</Alert>}
     {data?.has_more && <Typography variant="caption" color="text.secondary">최근 발급한 쿠폰 100건만 목록에 표시합니다. 위 집계는 전체 발급 건수입니다.</Typography>}
     {campaignData?.has_more && <Typography variant="caption" color="text.secondary">최근 등록한 이벤트 100건만 목록에 표시합니다. 위 집계는 전체 등록 건수입니다.</Typography>}
     <Box sx={{ ...crmReviewColumns, gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'minmax(0, 1.85fr) minmax(0, 1fr)' } }}>
       <CrmReviewCard title="매장 이벤트·쿠폰" stretch>
         <Typography fontWeight={800}>매장 멤버십 이벤트 ({visibleCampaigns.length}{campaignData?.has_more ? '+' : ''})</Typography>
         {pageCampaigns.map(campaign => <Box key={campaign.id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography fontWeight={800}>{campaign.title}</Typography><Chip size="small" label={campaign.status === 'active' ? `발행 ${campaign.issued_count}건` : '초안'} /></Stack>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography fontWeight={800}>{campaign.title}</Typography><Stack direction="row" gap={0.5}><Chip size="small" label={campaign.status === 'active' ? `발행 ${campaign.issued_count}건` : '초안'} />{campaign.app_visible && <Chip size="small" color="success" label="앱 공개" />}</Stack></Stack>
           {campaign.description && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{campaign.description}</Typography>}
           {campaign.coupon_name && <Typography variant="body2">{campaign.coupon_name} · {campaign.discount_amount?.toLocaleString('ko-KR')}원 할인 · {campaign.minimum_payment_amount?.toLocaleString('ko-KR')}원 이상 결제</Typography>}
-          <Typography variant="caption" color="text.secondary">{new Date(campaign.starts_at).toLocaleString('ko-KR')} ~ {new Date(campaign.ends_at).toLocaleString('ko-KR')} · 고객 앱 미노출</Typography>
+          <Typography variant="caption" color="text.secondary">{new Date(campaign.starts_at).toLocaleString('ko-KR')} ~ {new Date(campaign.ends_at).toLocaleString('ko-KR')} · {campaign.app_visible ? '연결된 매장 회원에게 공개' : '고객 앱 비공개'}</Typography>
           {campaignData?.can_create && <Stack direction="row" gap={1}>
             {new Date(campaign.ends_at).getTime() > Date.now() && <Button size="small" onClick={() => void openCampaign(campaign)}>대상 회원에게 쿠폰 발행</Button>}
+            {campaign.status === 'active' && <Button size="small" variant="outlined" disabled={visibilityBusy === campaign.id} onClick={() => void changeVisibility(campaign)}>{campaign.app_visible ? '앱 공개 해제' : '앱에 공개'}</Button>}
             <Button size="small" color="error" onClick={() => { setDeleteError(''); setDeleteTarget({ kind: 'campaign', id: campaign.id, label: campaign.title, active: campaign.status === 'active' }); }}>{campaign.status === 'draft' ? '초안 삭제' : '이벤트 삭제'}</Button>
           </Stack>}
         </Box>)}
@@ -160,13 +175,13 @@ export function CrmCampaigns({ storeId }: { storeId: string }) {
       </CrmReviewCard>
       <CrmReviewCard title="빠른 작업">
         <Button variant="outlined" disabled={loading || !campaignData?.can_create} onClick={() => void openCampaign()} startIcon={<CrmGlyph name="event" />} sx={{ justifyContent: 'flex-start', py: 1.5 }}>이벤트 작성·쿠폰 발행</Button>
-        <CrmNoticeBanner noticeId="campaigns-availability" severity="info">이벤트를 작성하면서 매장 멤버십 회원에게 쿠폰을 발행하거나 초안으로 저장할 수 있습니다. 고객 앱에는 표시되지 않습니다.</CrmNoticeBanner>
+        <CrmNoticeBanner noticeId="campaigns-availability" severity="info">이벤트를 작성하고 대상 회원에게 쿠폰을 발행할 수 있습니다. 발행한 이벤트는 앱 공개 버튼을 눌러 연결된 매장 회원에게만 보여줄 수 있습니다.</CrmNoticeBanner>
       </CrmReviewCard>
     </Box>
     <Dialog open={createOpen} onClose={() => !createBusy && setCreateOpen(false)} fullWidth maxWidth="sm">
       <DialogTitle>{selectedCampaign ? `${selectedCampaign.title} · 쿠폰 발행` : '매장 멤버십 이벤트 작성·쿠폰 발행'}</DialogTitle>
       <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
-        <Typography variant="body2" color="text.secondary">이벤트 기간이 쿠폰 사용 기간입니다. 선택한 매장 회원에게만 발행되고 고객 앱에는 표시되지 않습니다.</Typography>
+        <Typography variant="body2" color="text.secondary">이벤트 기간이 쿠폰 사용 기간입니다. 쿠폰은 선택한 회원에게만 발행됩니다. 이벤트의 앱 공개는 발행 후 별도로 선택합니다.</Typography>
         <TextField autoFocus fullWidth label="이벤트명" value={title} disabled={!!selectedCampaign} onChange={event => { setTitle(event.target.value); createKey.current = crypto.randomUUID(); }} inputProps={{ maxLength: 120 }} />
         <TextField fullWidth multiline minRows={3} label="내용" value={description} disabled={!!selectedCampaign} onChange={event => { setDescription(event.target.value); createKey.current = crypto.randomUUID(); }} inputProps={{ maxLength: 2000 }} />
         <TextField fullWidth type="datetime-local" label="시작 시각" value={startsAt} disabled={!!selectedCampaign} onChange={event => { setStartsAt(event.target.value); createKey.current = crypto.randomUUID(); }} InputLabelProps={{ shrink: true }} />
@@ -205,7 +220,7 @@ function toLocalDateTime(value: string) {
   const date = new Date(value);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
-type StoreCampaign = { id: string; title: string; description: string; starts_at: string; ends_at: string; status: 'draft' | 'active'; coupon_name: string | null; discount_amount: number | null; minimum_payment_amount: number | null; issued_count: number };
+type StoreCampaign = { id: string; title: string; description: string; starts_at: string; ends_at: string; status: 'draft' | 'active'; app_visible: boolean; coupon_name: string | null; discount_amount: number | null; minimum_payment_amount: number | null; issued_count: number };
 type StoreCampaigns = { total: number; campaigns: StoreCampaign[]; has_more: boolean; can_create: boolean };
 type StoreCoupon = { coupon_id: string; kind: string; name: string; discount_amount: number; minimum_payment_amount: number; campaign_id: string | null; campaign_title: string | null; customer_name: string | null; display_status: 'available' | 'upcoming' | 'used' | 'expired' | 'member_inactive'; valid_from: string; issued_at: string; expires_at: string; used_at: string | null };
 type StoreCoupons = { issued_total: number; available_total: number; used_total: number; used_today: number; has_more: boolean; coupons: StoreCoupon[] };

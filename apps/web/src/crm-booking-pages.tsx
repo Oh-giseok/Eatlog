@@ -137,7 +137,9 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
         <TableCell sx={{ whiteSpace: 'nowrap' }}>{new Date(r.scheduled_start).toLocaleString('ko-KR', { timeZone: timezone })}</TableCell>
         <TableCell component="th" scope="row">{reservationName(r)}<Typography variant="caption" display="block" color="text.secondary">{r.booked_by_account_id ? '앱 예약' : '전화 예약'}</Typography></TableCell>
         <TableCell>{r.contact_phone_snapshot || '—'}</TableCell><TableCell>{r.party_size}명</TableCell><TableCell>{r.table_label || '미배정'}</TableCell>
-        <TableCell><Chip label={reservationStatus(r.status)} size="small" /></TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>
+        <TableCell><Chip label={r.status === 'confirmed' && r.early_occupied_at && Date.now() < Date.parse(r.setup_starts_at) ? '조기 도착 · 확보 시간 대기' : r.status === 'confirmed' && Date.now() >= Date.parse(r.setup_starts_at) && Date.now() < Date.parse(r.scheduled_start) ? '예약 좌석 확보 중' : reservationStatus(r.status)} size="small" />
+          {r.status === 'confirmed' && r.reservation_setup_minutes > 0 && <Typography variant="caption" display="block" color="text.secondary">확보 시작 {new Date(r.setup_starts_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</Typography>}
+        </TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>
         {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
           <Stack direction="row" spacing={1} alignItems="center">
             {r.status === 'grace_expired' && selectTable(r.reservation_id, r.party_size)}

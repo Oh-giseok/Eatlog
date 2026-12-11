@@ -1,3 +1,7 @@
+`0038_reservation_setup_window.sql` adds a versioned store setup interval (default 30 minutes), a per-reservation snapshot (zero for existing bookings), and an occupied early-arrival marker in POS. [Contract](../../docs/architecture/reservation-setup-window-2026-12-11.md).
+
+`0037_campaign_app_visibility.sql` adds default-private app publication metadata for store events. Only an authorized store action can publish an active event; customer reads require the same-store explicit app membership link. [Contract](../../docs/architecture/customer-store-membership-events-2026-12-11.md).
+
 # 물리 마이그레이션
 
 `0036_feedback_notifications.sql`은 리뷰·불편 접수의 직원별 읽음 기록을 매장과 원본 항목에 묶어 저장한다. 공개 불편 접수 답변과 리뷰 답변 생성·재공개 시 기존 고객 `notifications`에 원본 항목 ID를 담은 알림을 같은 트랜잭션에서 생성한다. 내부 메모와 리뷰 답변 수정·삭제는 새 알림을 만들지 않는다. 고객 알림 조회·읽음 API는 기존 경로를 사용한다.

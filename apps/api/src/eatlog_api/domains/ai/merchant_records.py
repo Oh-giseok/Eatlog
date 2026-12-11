@@ -162,9 +162,20 @@ def prepare(conn, store, account, request):
         after.update(body=crm.clean_body(p.body),visibility_label="매장 내부")
     elif isinstance(p,SeatWalkIn):
         now=row["now"]
+        policy=conn.execute(
+            """SELECT occupancy_minutes FROM operating_policies
+               WHERE store_id=%s AND effective_from<=%s
+                 AND (effective_to IS NULL OR effective_to>%s)
+               ORDER BY effective_from DESC LIMIT 1""",(store,now,now),
+        ).fetchone()
+        occupancy=policy["occupancy_minutes"] if policy and policy["occupancy_minutes"] else 60
+        expected_end=now+timedelta(minutes=occupancy)
+        if visits.booking_storage.reservation_setup_reached(
+            conn,store_id=store,table_id=p.table_id,now=now,expected_end=expected_end,
+        ): conflict()
         plan_id=visits.booking_schedule.published_plan_id(conn,store,now)
         plan=visits.booking_storage.load_registered_floor_plan(conn,store_id=store,floor_plan_id=plan_id,
-                    starts_at=now,ends_at=visits.MAX_OCCUPANCY_END,party_size=p.party_size)
+                    starts_at=now,ends_at=expected_end,party_size=p.party_size)
         table=next((t for t in plan.tables if t.table_id==p.table_id and t.is_available),None) if plan else None
         if table is None: conflict()
         after.update(table_label=table.label,party_size=p.party_size)

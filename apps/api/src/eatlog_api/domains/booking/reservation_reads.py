@@ -87,7 +87,7 @@ def available_floor_plan(conn, store_id, start, party_size, *, public_only):
         raise HTTPException(409, detail="Reservation time has passed")
     policy_id = schedule.active_policy_id(conn, store_id)
     policy = conn.execute(
-        "SELECT occupancy_minutes, no_show_grace_minutes, reservation_enabled FROM operating_policies WHERE store_id=%s AND id=%s",
+        "SELECT occupancy_minutes, no_show_grace_minutes, reservation_setup_minutes, reservation_enabled FROM operating_policies WHERE store_id=%s AND id=%s",
         (store_id, policy_id),
     ).fetchone()
     if not policy or not policy["reservation_enabled"] or policy["occupancy_minutes"] is None:
@@ -99,7 +99,8 @@ def available_floor_plan(conn, store_id, start, party_size, *, public_only):
     ))
     schedule.validate_reservation_slot(conn, store_id, policy_id, plan_id, start, end)
     return load_registered_floor_plan(conn, store_id=store_id, floor_plan_id=plan_id,
-                                      starts_at=start, ends_at=allocation_end, party_size=party_size)
+                                      starts_at=start - timedelta(minutes=policy["reservation_setup_minutes"]),
+                                      ends_at=allocation_end, party_size=party_size)
 
 
 def get_reservation_floor_plan_lookup() -> FloorPlanLookup:

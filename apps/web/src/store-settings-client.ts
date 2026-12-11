@@ -33,6 +33,7 @@ export type StoreHours = { store_id: string; periods: WeeklyPeriod[]; exceptions
 export type StorePolicy = {
   id: string; version: number; reservation_enabled: boolean; waitlist_enabled: boolean;
   slot_minutes: number | null; occupancy_minutes: number | null;
+  reservation_setup_minutes: number;
   no_show_grace_minutes: number | null; waitlist_call_grace_minutes: number | null;
   effective_from: string; effective_to: string | null;
 };
