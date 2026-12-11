@@ -73,7 +73,7 @@ const merchantCardPage: Record<string, MerchantPage> = {
 };
 const merchantPageLabels: Record<MerchantPage, string> = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약 관리', crm_waitlist: '웨이팅 관리', crm_visits: '방문 관리', crm_sales: '분석 리포트', crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰' };
 
-export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onTurnComplete, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; onTurnComplete?: () => void; externalBusy?: boolean }) {
+export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onTurnComplete, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; storeId: string | null; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; onTurnComplete?: () => void; externalBusy?: boolean }) {
   const [session, setSession] = React.useState<AiSession | null>(null);
   const [messages, setMessages] = React.useState<AiMessage[]>([]);
   const [input, setInput] = React.useState('');
@@ -99,8 +99,8 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   const [selection, setSelection] = React.useState<{ scope: string; mode: MerchantMode }>();
   const [modeAnchor, setModeAnchor] = React.useState<HTMLButtonElement | null>(null);
   const selectedMode = mode === 'merchant' && selection?.scope === storageKey ? selection.mode : 'auto';
-  const currentTitle = session?.title || messages.find(message => message.role === 'user')?.content || null;
-  React.useEffect(() => { onSessionStateChange?.({ accountId, id: session?.id ?? null, title: currentTitle, messageCount: messages.length, busy, loading }); }, [accountId, session?.id, currentTitle, messages.length, busy, loading, onSessionStateChange]);
+  const currentTitle = mode === 'merchant' ? session?.custom_title || null : session?.title || messages.find(message => message.role === 'user')?.content || null;
+  React.useEffect(() => { onSessionStateChange?.({ accountId, storeId, id: session?.id ?? null, title: currentTitle, messageCount: messages.length, busy, loading }); }, [accountId, storeId, session?.id, currentTitle, messages.length, busy, loading, onSessionStateChange]);
 
   React.useEffect(() => {
     const currentGeneration = ++generation.current;
@@ -138,7 +138,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             if (generation.current !== currentGeneration) return;
             if (history.session.mode !== mode || history.session.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
             sessionStorage.setItem(storageKey, selected.id);
-            setSession(selected); setMessages(history.messages);
+            setSession(history.session); setMessages(history.messages);
             const prior = [...history.messages].reverse().flatMap(item => item.read_views ?? []).find(view =>
               ['store_customer_visit_analysis', 'store_customer_booking_analysis', 'store_customer_payment_menu_analysis'].includes(view.kind) && typeof (view as unknown as { customer_ref?: unknown }).customer_ref === 'string');
             if (prior) setSelectedCustomerRef(String((prior as unknown as { customer_ref: string }).customer_ref));

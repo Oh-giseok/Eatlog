@@ -43,18 +43,18 @@ class ReportFiles(TestCase):
         self.assertEqual(data["sources"][0]["url"],"https://example.org/event")
         pdf = PdfReader(BytesIO(report_files.render(report,"pdf")))
         extracted = "\n".join(p.extract_text() for p in pdf.pages)
-        for term in ["검수 매장","방문 분석","37 명","2026-12-07","행사 안내"]:
+        for term in ["검수 매장","방문 분석","37명","2026-12-07","행사 안내"]:
             self.assertIn(term,extracted)
         fonts = [font.get_object() for page in pdf.pages for font in page["/Resources"]["/Font"].get_object().values()]
         self.assertTrue(any("/FontFile2" in f["/FontDescriptor"] and "/ToUnicode" in f
                             for f in fonts if "/FontDescriptor" in f))
         blob = report_files.render(report,"docx")
         doc = Document(BytesIO(blob))
-        self.assertEqual(doc.tables[0].rows[2].cells[2].text,"37 명")
-        doc.tables[0].rows[2].cells[2].text = "편집 확인"
+        self.assertEqual(doc.tables[1].rows[2].cells[2].text,"37명")
+        doc.tables[1].rows[2].cells[2].text = "편집 확인"
         edited = BytesIO()
         doc.save(edited)
-        self.assertEqual(Document(edited).tables[0].rows[2].cells[2].text,"편집 확인")
+        self.assertEqual(Document(edited).tables[1].rows[2].cells[2].text,"편집 확인")
         with ZipFile(BytesIO(blob)) as z:
             self.assertIn(b"https://example.org/event",z.read("word/_rels/document.xml.rels"))
 
@@ -89,3 +89,78 @@ class ReportFiles(TestCase):
         m = reports.evidence(rows)["metrics"][0]
         self.assertEqual((m["value"],m["unit"],m["name"]),("0","개","차 판매량"))
         self.assertEqual(report_files.period_text(m["period"]),"2026-12-01 ~ 2026-12-07")
+
+    def test_observation_conflict_and_latest(self):
+        def row(n, at, basis):
+            return {"role":"assistant","content":"집계","created_at":at,
+                    "read_views":[{"kind":"store_today_operations","date":"2026-12-01","guest_count":n,"basis":basis}]}
+        rows = [row(8,"2026-12-01T12:00:00+09:00","입장"), row(3,"2026-12-01T09:00:00+09:00","입장"),
+                row(2,"2026-12-01T10:00:00+09:00","결제")]
+        result = reports.evidence(rows)["metrics"]
+        self.assertEqual([m["value"] for m in result], [8,2])
+        self.assertEqual([o["value"] for o in result[0]["observations"]], [3,8])
+        result = reports.evidence([*rows,row(9,"2026-12-01T03:00:00+00:00","입장")])["metrics"]
+        self.assertEqual([m["value"] for m in result if m["conflict"]], [8,9])
+
+    def test_period_graph_and_format(self):
+        material, outline = sample()
+        metrics = reports.consolidate(material["metrics"] * 2)
+        with patch.object(reports, "compose", return_value=outline):
+            report = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",{**material,"metrics":metrics})
+        parts = list(report_files.blocks(report))
+        self.assertEqual(sum(kind=="chart" for _,kind,_ in parts),1)
+        self.assertEqual(len(parts),len({heading for heading,_,_ in parts}))
+        self.assertEqual(report_files.quantity({"value":"1230000.00","unit":"KRW"}),"1,230,000원")
+        self.assertEqual(report_files.quantity({"value":"18.0","unit":"개"}),"18개")
+        self.assertIn("비교 기간", " ".join(report_files.cover_lines(report)))
+
+    def test_small_report_has_no_cover_only_page(self):
+        material, outline = sample()
+        outline.analysis_sections *= 2
+        with patch.object(reports, "compose", return_value=outline):
+            report = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",{**material,"metrics":[],"sources":[]})
+        self.assertEqual(len(report["analysis_sections"]), 1)
+        self.assertTrue(report["limitations"])
+        self.assertEqual(len(PdfReader(BytesIO(report_files.render(report,"pdf"))).pages), 1)
+
+    def test_unverified_numeric_sentence_does_not_discard_saved_snapshot(self):
+        material, outline = sample()
+        outline.summary = "방문 현황을 확인했습니다. 매출은 999원입니다."
+        with patch.object(reports, "compose", return_value=outline) as model:
+            report = reports.get_report(uuid4(), uuid4(), uuid4(), "검수", material)
+        self.assertEqual(report["summary"], "방문 현황을 확인했습니다.")
+        self.assertEqual(report["metrics"], material["metrics"])
+        self.assertEqual(model.call_count, 1)
+
+    def test_invalid_editorial_json_keeps_only_recorded_evidence(self):
+        material, _ = sample()
+        invalid = {"output": [{"content": [{"type": "output_text", "text": "{}"}]}]}
+        outline = reports.parse_outline(invalid, material)
+        self.assertTrue(all(plan.messages == [2] for plan in outline.strategies))
+        self.assertEqual(outline.analysis_sections[0].messages, [material["metrics"][0]["message"]])
+        self.assertTrue(any("저장된 근거" in section.body for section in outline.analysis_sections))
+        with self.assertRaises(ValueError):
+            reports.parse_outline(invalid, {**material, "metrics": []})
+
+    def test_saved_evidence_retry_downloads_all_formats_without_model(self):
+        material, _ = sample()
+        args = (uuid4(), uuid4(), uuid4(), "검수", material)
+        with patch.object(reports, "compose", side_effect=AssertionError("unexpected call")):
+            saved = reports.get_report(*args, use_saved_evidence=True)
+            self.assertTrue(saved["strategies"])
+            for fmt in ("pdf", "docx", "json"):
+                self.assertIs(reports.get_report(*args), saved)
+                self.assertTrue(report_files.render(saved, fmt))
+
+    def test_generation_revision_invalidates_only_the_matching_snapshot(self):
+        material, outline = sample()
+        key = (uuid4(), uuid4(), uuid4(), "검수 매장", material)
+        with patch.object(reports, "compose", return_value=outline) as model:
+            before = reports.get_report(*key)
+            with patch.object(reports, "REPORT_REVISION", "next-template"):
+                updated = reports.get_report(*key)
+                for fmt in ("pdf","docx","json"):
+                    self.assertTrue(report_files.render(reports.get_report(*key), fmt))
+                self.assertEqual(updated["generation_revision"], "next-template")
+            self.assertIs(reports.get_report(*key), before)
+            self.assertEqual(model.call_count, 2)

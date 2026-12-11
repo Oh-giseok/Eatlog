@@ -95,7 +95,7 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
     { label: '내 리뷰', value: summary.reviews, page: 'history' },
   ];
 
-  return <Box sx={{ pb: 2 }}>
+  return <Box sx={{ pb: 7 }}>
     {/* 프로필 + 활동 요약 */}
     <Box sx={{ mx: -2, px: 2, pt: 2.5, pb: 2.5, bgcolor: '#fff', borderBottomLeftRadius: 20, borderBottomRightRadius: 20 }}>
       <Stack direction="row" alignItems="center" gap={1.5}>

@@ -256,6 +256,7 @@ M16에서 M04 예약 고객, M05 현장 웨이팅 고객, M06 현재 체류 고�
 | C04·C13 / M16 웨이팅 가능 여부 및 조회 카드 | 고객·매장 챗봇 → 기존 READ → 답변과 표시 카드 선택. 세션 복원에도 같은 선택 적용 | 영업 정책·좌석 배치·대화 턴. 웨이팅은 DB 시각에서 기존 접수 서비스의 인원별 판정을 재사용 | tests/test_ai_read_presentation.py. 접수 가능·불가·확인 불가·조회 실패와 실행 지원 여부 구분, 복합 조회 카드 및 이전 대화 호환 확인 |
 | C04·C13 / M16 이용 조건과 영업시간 | 고객 주간 영업시간·메뉴 상세, 웨이팅 접수 판정과 호출 후 도착 기한. 매장 직원은 기존 운영 정책 카드 사용 | 영업시간·공개 메뉴·영업 정책·좌석 배치. 고객 Tool은 접수 판정을 전달하고 호출 안내에만 기한을 포함. 대화 복원 시 이전 고객용 정책 카드도 제외 | tests/test_ai_stage05_reads.py, tests/test_ai_read_presentation.py, tests/ai-store-results.test.mjs. 요일 강조, 휴게 구간, 메뉴 설명, 고객·매장별 공개 범위 검증 |
 | C13 / M16 카드·답변 모드 | 고객 및 매장 챗봇 → READ 응답 → CRM 미리보기·복원 | AI 턴의 response_json 및 기존 조회 결과 | [Luna·카드·모드 검증](../architecture/ai-read-cards-and-answer-modes-2026-12-10.md), test_ai_sessions_db.py, ai-store-results.test.mjs |
+| M16 매장 대화 보고서 및 플로팅 챗봇 | 분석 리포트 대화 기록 또는 플로팅 대화 메뉴 → PDF·Word·JSON 저장 | 기존 세션 보고서 API, ai_messages의 저장된 조회 카드 및 출처 | 같은 조건의 최신값·동시각 충돌·기간 비교·파일 권한·캐시·드래그 중 요청 없음·모바일 위치 검증. [보고서 계약](../architecture/ai-conversation-report.md) |
 | M16 매장 AI 대화 기록 | 분석 리포트의 AI 대화 기록 검색·미리보기 → 대화 선택 → 플로팅 챗봇에서 이어서 대화 | ai_sessions·ai_turns·ai_messages, 기존 스트림 및 기록 API | 브라우저에서 메인 입력창 0개, 플로팅 입력창 1개, 동일 세션으로 1회 전송 확인 |
 | M16 대화 보고서 | 대화 기록·플로팅 메뉴 → 파일로 저장 → PDF·Word·JSON | 기존 세션·메시지·턴, POST /ai/sessions/{session_id}/report/{fmt}. [보고서 계약](../architecture/ai-conversation-report.md) | test_ai_conversation_reports 및 test_ai_sessions_db에서 생성·한글·동시성·매장 범위·권한 회수 확인 |
 | C13 / M16 READ 카드 레이아웃 | 고객·매장 채팅과 CRM 이력 → 현황·비교·목록 → 기존 열기·더 보기·접기 | 기존 read_views·store_cards, 세션·집계 계약 유지 | 로그인 매장 기록과 320·768·1200px 폭의 Chromium 비교 렌더링, tests/ai-store-results.test.mjs |
@@ -281,3 +282,7 @@ M16 외부 검색은 자동·데이터·분석·전략·현실·균형·창의 �
 고객·매장 채팅 시간은 기존 ai_turns의 created_at과 completed_at을 사용한다. 실제 승인 발급 뒤 안내 문구와 저장 메시지를 일치시키고, 매장 영업시간 변경 완료 카드에는 같은 업무 트랜잭션에서 읽은 최신 설정을 담는다. 저장된 설정 카드는 복원 시 매장 설정 조회 권한을 다시 확인한다. 검증 위치는 tests/test_ai_customer_decisions_db.py, tests/test_ai_external_search.py, tests/ai-gallery-browser.test.mjs다.
 
 매장 CRM AI 외부 검색은 해당 턴의 공개 근거를 참고한 외부 자료 카드로 저장한다. 출처별 인용 연결이 없는 응답에는 검색된 자료임을 명시한다. 기존 ai_turns.response_json 및 세션 메시지 API를 사용하며 메인·플로팅·이력은 MerchantReadView를 공유한다. 검증은 test_ai_external_search.py, test_ai_sessions_db.py 및 ai-gallery-browser.test.mjs를 참조한다.
+
+M16 매장 플로팅 헤더는 기존 대화를 불러와도 `EatLog 매장 AI`로 표시한다. 제목·카테고리는 분석 리포트의 대화 기록에서 관리한다. `tests/ai-gallery-browser.test.mjs`에서 기록 제목 변경, 세션 복원 및 플로팅 메뉴 순서를 검증한다.
+
+M16 매장 플로팅 창은 네이비 헤더를 클릭하여 대화 본문을 접거나 펼친다. 헤더 드래그는 위치만 이동하며 기본 크기 복원은 접힌 창도 펼친다. 활성 대화와 승인 카드는 마운트 상태를 유지한다. 기존 브라우저 회귀에서 메뉴 분리와 입력창 보존을 확인한다.

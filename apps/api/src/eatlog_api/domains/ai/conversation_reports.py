@@ -1,11 +1,12 @@
 """Create a merchant report from the authorized, stored conversation snapshot."""
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
 import re
+from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
@@ -17,6 +18,11 @@ from .external_search import public_source
 from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN
 
 KST = timezone(timedelta(hours=9))
+# Capture the revision at import time so one worker uses one consistent generation.
+# Bump the contract marker for changes outside these two modules (e.g. report assets).
+REPORT_REVISION = hashlib.sha256(
+    b"eatlog-report-v2" + Path(__file__).read_bytes() + Path(__file__).with_name("report_files.py").read_bytes()
+).hexdigest()[:16]
 CACHE = OrderedDict()
 CACHE_LOCK = Lock()
 LOCKS = [Lock() for _ in range(32)]
@@ -70,6 +76,42 @@ def private_labels(value):
                 yield from private_labels(item)
 
 
+def period_bounds(period):
+    start = period.get("date") or period.get("start") or period.get("start_date") or period.get("period_start")
+    end = period.get("date") or period.get("end") or period.get("end_date") or period.get("period_end")
+    boundary = period.get("end_exclusive")
+    if boundary and len(boundary) == 10:
+        end = (date.fromisoformat(boundary) - timedelta(days=1)).isoformat()
+        boundary = None
+    return {"start":start, "end":end, "end_exclusive":boundary}
+
+
+def consolidate(metrics):
+    groups = {}
+    for metric in metrics:
+        key = (metric["source"], metric["field"], metric["name"], metric["unit"], metric["basis"],
+               metric["timezone"], tuple(metric["period_bounds"].values()), metric["period_role"])
+        if not metric["period"] and metric["source"] != GROUPS["store_current_visits"]:
+            key += (metric["message"],)
+        groups.setdefault(key, []).append(metric)
+    result = []
+    for rows in groups.values():
+        def instant(metric):
+            at = datetime.fromisoformat(metric["recorded_at"])
+            return at if at.tzinfo else at.replace(tzinfo=KST)
+        rows.sort(key=lambda m: (instant(m), m["message"]))
+        latest = rows[-1]
+        observations = [{"recorded_at":m["recorded_at"], "message":m["message"], "value":m["value"]} for m in rows]
+        conflicting = {Decimal(str(m["value"])) for m in rows if instant(m) == instant(latest)}
+        if len(conflicting) > 1:
+            for value in sorted(conflicting):
+                item = next(m for m in reversed(rows) if Decimal(str(m["value"])) == value and instant(m) == instant(latest))
+                result.append({**item, "observations":observations, "conflict":True})
+        else:
+            result.append({**latest, "observations":observations, "conflict":False})
+    return result
+
+
 def evidence(messages):
     excerpts, metrics, sources = [], [], {}
     labels = sorted(set(private_labels(messages)), key=len, reverse=True)
@@ -94,10 +136,11 @@ def evidence(messages):
             if kind == "external_references":
                 for item in view.get("data") or []:
                     src = public_source({**item, "content": item.get("excerpt")})
-                    if src and src.get("link_available", True):
+                    if src and item.get("link_available", True) and src.get("link_available", True):
                         sources[src["url"]] = {"title": clean(src["title"]), "url": src["url"],
                                                "publisher": urlsplit(src["url"]).hostname,
                                                "excerpt": clean(src["excerpt"]),
+                                               "recorded_at": str(msg["created_at"]),
                                                "published_date": src.get("published_date")}
             if kind not in GROUPS:
                 continue
@@ -111,11 +154,11 @@ def evidence(messages):
                          "paid_totals_by_currency":view["previous"]}]
             else:
                 rows = [view]
-            for row in rows:
+            for index, row in enumerate(rows):
                 raw_period = row.get("period") or row
                 period = {k: str(raw_period[k]) for k in ("date", "start", "end", "end_exclusive",
                           "period_start", "period_end", "start_date", "end_date") if raw_period.get(k)}
-                def metric(label, value, unit):
+                def metric(label, value, unit, field):
                     if isinstance(value, bool) or value is None:
                         return
                     try:
@@ -126,16 +169,18 @@ def evidence(messages):
                         return
                     metrics.append({"name": label, "value": value, "unit": unit, "period": period,
                                     "recorded_at": str(msg["created_at"]), "source": GROUPS[kind],
-                                    "basis": ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report"
-                                              else "저장된 조회 카드"), "classification": "actual", "message": len(excerpts)})
+                                    "basis": clean(view.get("basis")) or ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report" else GROUPS[kind]),
+                                    "period_bounds":period_bounds(period), "field":field, "timezone":raw_period.get("timezone") or (view.get("period") or {}).get("timezone") or view.get("timezone"),
+                                    "period_role": ("comparison" if index == (0 if kind != "store_recorded_payments" else 1)
+                                                    else "primary") if len(rows) == 2 else "primary", "classification": "actual", "message": len(excerpts)})
                 for key, (label, unit) in FIELDS.items():
-                    metric(label, row.get(key), unit)
+                    metric(label, row.get(key), unit, key)
                 for menu in row.get("popular_menu", []):
-                    metric(clean(menu["name"]) + " 판매량", menu.get("quantity"), "개")
-                for amount in row.get("paid_totals_by_currency", []):
+                    metric(clean(menu["name"]) + " 판매량", menu.get("quantity"), "개", "menu_quantity:" + str(menu.get("currency") or ""))
+                for amount in [*row.get("paid_totals_by_currency", []), *row.get("refund_totals_by_currency", []), *row.get("net_totals_by_currency", [])]:
                     for key, label in [("paid_amount","결제액"),("refund_amount","환불액"),("net_amount","순결제액")]:
-                        metric(label, amount.get(key), amount["currency"])
-    return {"conversation": excerpts, "metrics": metrics, "sources": list(sources.values())}
+                        metric(label, amount.get(key), amount["currency"], key)
+    return {"conversation": excerpts, "metrics": consolidate(metrics), "sources": list(sources.values())}
 
 
 class Section(BaseModel):
@@ -146,11 +191,23 @@ class Section(BaseModel):
     messages: list[int] = Field(min_length=1)
 
 
+class Strategy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    priority: Literal["우선", "후속", "중장기"]
+    rationale: str
+    action: str
+    expected_effect: str
+    indicator: str
+    messages: list[int] = Field(min_length=1)
+
+
 class Outline(BaseModel):
     model_config = ConfigDict(extra="forbid")
     report_title: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=1500)
     analysis_sections: list[Section] = Field(min_length=1, max_length=30)
+
+    strategies: list[Strategy] = Field(default_factory=list)
 
 
 def compose(material):
@@ -163,22 +220,81 @@ def compose(material):
                     "근거가 있는 섹션만 작성한다. messages에는 각 섹션의 대화 순번(1부터)을 쓴다. "
                     "사실과 가정, AI 제안을 구별한다. 숫자나 날짜는 지표 표에만 표시하므로 산문에는 "
                     "숫자를 쓰지 않는다. 기간을 합산하거나 새로운 사실·자료·개인정보를 추가하지 않는다.")
-    response = httpx.post("https://api.openai.com/v1/responses", timeout=httpx.Timeout(75, connect=5),
+    schema = Outline.model_json_schema()
+    schema["required"] = list(schema["properties"])
+    instructions += (" 목차는 작성하지 않는다. 저장 지표의 대표값과 비교 기간을 기준으로 경영 판단에 필요한 변화와 한계를 설명한다."
+                     " 전략이 필요한 경우에만 strategies에 근거, 실행 방법, 우선순위, 기대 효과(가설), 확인 지표를 구분한다."
+                     " 같은 제안을 analysis_sections에서 반복하지 않는다. 외부 사례의 적용 범위를 구체적으로 밝힌다.")
+    instructions += (" 문장에는 기간 길이, 금액, 수량, 목록 번호 등 아라비아 숫자를 넣지 않는다. "
+                     "분석은 핵심 주제 위주로 간결하게 작성하고, 각 근거 번호는 conversation의 sequence에서 고른다.")
+    model_input = {**material, "conversation": [
+        {**message, "sequence": index} for index, message in enumerate(material["conversation"], 1)
+    ]}
+    response = httpx.post("https://api.openai.com/v1/responses", timeout=httpx.Timeout(120, connect=5),
                           headers={"Authorization": f"Bearer {key}"},
                           json={"model": model, "store": False, "instructions": instructions,
-                                "input": json.dumps(material, ensure_ascii=False),
+                                "reasoning": {"effort": "none"}, "input": json.dumps(model_input, ensure_ascii=False),
                                 "text": {"format": {"type": "json_schema", "name": "merchant_report",
-                                                    "schema": Outline.model_json_schema(), "strict": True}}})
+                                                    "schema": schema, "strict": True}}})
     response.raise_for_status()
     data = response.json()
     if data.get("status") != "completed":
         raise ValueError("incomplete report")
-    return Outline.model_validate_json("".join(part["text"] for item in data["output"]
-        for part in item.get("content", []) if part.get("type") == "output_text"))
+    return parse_outline(data, material)
 
 
-def get_report(account, session, store, name, material):
-    digest = hashlib.sha256(json.dumps([name, material], ensure_ascii=False, sort_keys=True).encode()).digest()
+def parse_outline(data, material):
+    raw = "".join(part["text"] for item in data["output"]
+                  for part in item.get("content", []) if part.get("type") == "output_text")
+    try:
+        return Outline.model_validate_json(raw)
+    except ValueError:
+        # Keep validated store evidence exportable if the returned editorial
+        # JSON is unusable. Do not retry the model or reuse unvalidated prose.
+        if not material["metrics"]:
+            raise
+        return saved_evidence_outline(material)
+
+
+def saved_evidence_outline(material):
+    """Build an offline edition from comparable observations in this snapshot."""
+    metrics = material["metrics"]
+    sections = []
+    strategies = []
+    pairs = {}
+    for m in metrics:
+        if m.get("field") == "guest_count" and m["source"] == "방문 기간 비교" and not m.get("conflict"):
+            pairs.setdefault(m["message"], {})[m["period_role"]] = m
+    for message, pair in sorted(pairs.items(), reverse=True):
+        if set(pair) != {"primary", "comparison"}:
+            continue
+        current, previous = (Decimal(str(pair[k]["value"])) for k in ("primary", "comparison"))
+        direction = "늘었습니다" if current > previous else "줄었습니다" if current < previous else "같았습니다"
+        sections.append(Section(category="AI 분석", heading="방문 인원 변화",
+            body=f"마지막으로 조회한 비교에서 방문 인원은 직전 동기간보다 {direction}." if current != previous
+                 else "마지막으로 조회한 두 기간의 방문 인원은 같았습니다.",
+            messages=[message]))
+        strategies.append(Strategy(priority="우선", rationale="기간 합계만으로 혼잡한 시간대를 특정하기 어렵습니다.",
+            action="다음 근무표를 정하기 전에 요일별 입장 기록과 예약 시간대를 대조해 혼잡이 반복되는 구간을 확인하세요.",
+            expected_effect="혼잡 구간이 반복된다면 해당 시간에 응대 인력을 집중할 수 있습니다.",
+            indicator="같은 요일의 방문 인원과 호출 후 입장까지 걸린 시간", messages=[message]))
+        break
+    sales = [m for m in metrics if m.get("field", "").startswith("menu_quantity:") and not m.get("conflict")]
+    if sales:
+        latest = max(m["message"] for m in sales)
+        strategies.append(Strategy(priority="후속", rationale="저장된 메뉴 판매량만으로 재료 폐기량이나 품절 여부는 알 수 없습니다.",
+            action="판매 수량 표를 기준으로 자주 팔린 메뉴의 준비량과 마감 시 남은 재료를 함께 기록하세요.",
+            expected_effect="판매량과 잔량이 함께 쌓이면 메뉴별 준비량을 조정할 근거가 생깁니다.",
+            indicator="동일 집계 기간의 메뉴별 판매 수량과 마감 잔량", messages=[latest]))
+    sections.append(Section(category="분석 한계", heading="해석 범위",
+        body="새로운 모델 분석 문안을 확인할 수 없어 저장된 근거를 사용했습니다. 실행 제안의 효과는 아직 검증되지 않았습니다.",
+        messages=[metrics[0]["message"] if metrics else len(material["conversation"])]))
+    return Outline(report_title="매장 운영 분석 보고서", summary="저장된 방문 기록을 비교했습니다. 시간대별 차이는 추가 확인이 필요합니다." if len(sections)>1 else
+                   "대화에 보존된 자료를 정리했습니다.", analysis_sections=sections, strategies=strategies)
+
+
+def get_report(account, session, store, name, material, *, use_saved_evidence=False):
+    digest = hashlib.sha256(json.dumps([REPORT_REVISION, name, material], ensure_ascii=False, sort_keys=True).encode()).digest()
     key = (str(account), str(session), str(store), digest)
     with LOCKS[digest[0] % len(LOCKS)]:
         with CACHE_LOCK:
@@ -187,22 +303,71 @@ def get_report(account, session, store, name, material):
                 return CACHE[key]
         if not material["conversation"]:
             raise ValueError("empty conversation")
-        outline = compose(material)
-        prose = [outline.report_title, outline.summary]
-        for section in outline.analysis_sections:
-            if any(i < 1 or i > len(material["conversation"]) for i in section.messages):
+        if use_saved_evidence:
+            outline = saved_evidence_outline(material)
+        else:
+            try:
+                outline = compose(material)
+            except httpx.HTTPError:
+                if not material["metrics"]:
+                    raise
+                outline = saved_evidence_outline(material)
+        for entry in [*outline.analysis_sections, *outline.strategies]:
+            if any(i < 1 or i > len(material["conversation"]) for i in entry.messages):
                 raise ValueError("missing evidence")
-            prose.extend([section.heading, section.body])
-        if any(NUMBERS.search(s) or clean(s) != s for s in prose):
-            raise ValueError("invalid report prose")
+        # A single unsupported number in model prose must not discard the saved
+        # evidence. Drop the entire sentence; never edit a number into a new claim.
+        def verified_prose(value):
+            sentences = re.split(r"(?<=[.!?。])\s+|[\r\n]+", value.strip())
+            return " ".join(part for part in sentences if part and not NUMBERS.search(part) and clean(part) == part)
+
+        outline.report_title = verified_prose(outline.report_title) or "매장 운영 분석 보고서"
+        outline.summary = verified_prose(outline.summary) or "저장된 대화와 확인 가능한 근거를 항목별로 정리했습니다."
+        for section in outline.analysis_sections:
+            section.heading = verified_prose(section.heading) or section.category
+            section.body = verified_prose(section.body)
+        outline.analysis_sections = [section for section in outline.analysis_sections if section.body]
+        if not outline.analysis_sections:
+            outline.analysis_sections = [Section(category="분석 한계", heading="해석 범위",
+                body="확인할 수 있는 원본 근거만 제공합니다.", messages=[len(material["conversation"])])]
+        outline.strategies = [s for s in outline.strategies
+                              if all(value.strip() and verified_prose(value) == value.strip()
+                                     for value in (s.rationale, s.action, s.expected_effect, s.indicator))]
         periods = []
+        seen_periods = set()
         for metric in material["metrics"]:
-            if metric["period"] and metric["period"] not in periods:
+            boundary = tuple(period_bounds(metric["period"]).values())
+            if metric["period"] and boundary not in seen_periods:
                 periods.append(metric["period"])
-        report = {"schema_version":"1.0", "report_type":"merchant_conversation",
+                seen_periods.add(boundary)
+        report = {"schema_version":"1.0", "report_type":"merchant_conversation", "generation_revision":REPORT_REVISION,
                   "store_id":str(store), "store_name":name, "created_at":datetime.now(KST).isoformat(),
                   **outline.model_dump(), "analysis_periods":periods,
                   "metrics":material["metrics"], "sources":material["sources"]}
+        # Merge the same narrative once for all three formats, retaining its evidence.
+        sections = {}
+        for section in report["analysis_sections"]:
+            identity = (section["category"], " ".join(section["heading"].split()))
+            if section["body"].strip() == report["summary"].strip():
+                continue
+            if identity not in sections:
+                sections[identity] = {**section, "paragraphs":[], "messages":[]}
+            merged = sections[identity]
+            if section["body"] not in merged["paragraphs"]:
+                merged["paragraphs"].append(section["body"])
+            merged["messages"] = sorted(set(merged["messages"]).union(section["messages"]))
+        report["analysis_sections"] = list(sections.values())
+        for section in report["analysis_sections"]:
+            section["body"] = "\n".join(section.pop("paragraphs"))
+        report["limitations"] = []
+        if not report["sources"]:
+            report["limitations"].append("이 대화에 저장된 외부 자료 원문 링크가 없습니다. 외부 시장 동향은 확인할 수 없습니다.")
+        if not report["metrics"]:
+            report["limitations"].append("대화에 저장된 매장 집계 지표가 없어 수치로 성과를 판단하기 어렵습니다.")
+        if any(m.get("conflict") for m in report["metrics"]):
+            report["limitations"].append("동일 시각에 다른 값이 기록된 지표는 각각 표시했습니다. 원본 조회 확인이 필요합니다.")
+        if any(len({Decimal(str(o["value"])) for o in m["observations"]}) > 1 and not m["conflict"] for m in report["metrics"]):
+            report["limitations"].append("조회 시점에 따라 값이 달라진 지표는 최신 저장값을 사용했습니다. 변경 사유는 기록되지 않았습니다.")
         with CACHE_LOCK:
             CACHE[key] = report
             if len(CACHE) > 64:
