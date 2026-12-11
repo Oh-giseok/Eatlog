@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {createRequire} from 'node:module';
@@ -28,7 +28,10 @@ function appFixture(path,method) {
    return [];
  }
  if(path==='/api/auth/me')return {account:{id:'staff',display_name:'검수 직원',preferred_mode:'store',status:'active'},available_stores:[store]};
- if(path.endsWith('/ai-conversations/records'))return [{...session,conversation_available:true,has_messages:true}];
+ if(path.endsWith('/ai-conversations/records'))return [{...session,conversation_available:true,has_messages:true},
+   {...session,id:'expired',title:'만료 기록',created_at:'2030-11-01T00:00:00Z',conversation_available:false,has_messages:true}];
+ if(path.endsWith('/records/expired/artifacts'))return ['pdf','docx','json'].map(format=>({
+   report_id:'fixture-report',format,filename:'장기운영분석보고서'.repeat(12)+'.'+format,created_at:session.created_at}));
  if(path.endsWith('/records/test-session/title') && method==='PATCH'){renames++;session.title=session.custom_title='검수 제목';return {id:session.id,title:session.custom_title}}
  if(path==='/api/ai/sessions/test-session' && method==='DELETE'){deletes++;return {}}
  if(path.includes('/access'))return store;
@@ -105,6 +108,24 @@ const appProbe=async()=>{
  await wait(()=>doc.body.innerText.includes('AI 분석 인사이트'),'integrated report history');
  if(doc.querySelector('.eatlog-ai-send'))throw Error('duplicate main composer');
  (await wait(()=>doc.querySelector('li button[aria-pressed]'),'stored conversation')).click();
+ await wait(()=>doc.body.textContent.includes('이 대화에 저장된 산출물이 없습니다'),'empty active card');
+ doc.getElementById('history-actions-expired').closest('li').querySelector('button[aria-pressed]').click();
+ const artifacts=await wait(()=>doc.querySelector('[aria-label="저장된 분석 산출물"] a[href$="/docx"]'),'expired files');
+ const fileList=artifacts.closest('[aria-label="저장된 분석 산출물"]');
+ if(fileList.scrollWidth>fileList.clientWidth+1)throw Error('long filename overflow');
+ if(!doc.querySelector('article[aria-label="분석 산출물"]').textContent.includes('대화 내용 열람 불가'))throw Error('expired card');
+ for(const format of ['pdf','docx','json']){
+   const link=artifacts.closest('[aria-label="저장된 분석 산출물"]').querySelector('a[href$="/'+format+'"]');
+   link.parentElement.querySelector('button').click();
+   const dialog=await wait(()=>doc.querySelector('[role="dialog"][aria-label$="미리보기"]'),'report preview dialog');
+   if(format==='pdf')await wait(()=>dialog.querySelector('iframe[src^="blob:"]'),'actual PDF bytes');
+   if(format==='json')await wait(()=>dialog.querySelector('pre')?.textContent.includes('  "report_title"'),'formatted JSON');
+   if(format==='docx')await wait(()=>dialog.textContent.includes('Word 미리보기') && dialog.querySelector('article h2')?.textContent,'document preview');
+   if(dialog.querySelector('a[download]').href!==link.href)throw Error('original download link');
+   [...dialog.querySelectorAll('button')].find(b=>b.textContent==='닫기').click();
+   await wait(()=>!doc.querySelector('[role="dialog"][aria-label$="미리보기"]'),'closed preview');
+ }
+ doc.getElementById('history-actions-test-session').closest('li').querySelector('button[aria-pressed]').click();
  (await wait(()=>button('불러오기'),'load into floating chat')).click();
  const card=await wait(()=>[...doc.querySelectorAll('.eatlog-ai-write-preview')].find(c=>c.querySelector('button:not(:disabled)')),'floating confirmation');
  const confirm=card.querySelectorAll('button');
@@ -288,6 +309,12 @@ const vite=await createServer({root,server:{port:18420,strictPort:false,host:'12
  }
  if(req.url==='/__app_test'){appScenario=true;res.setHeader('Content-Type','text/html');res.end(resultPage.replace('/dev/ai-card-gallery','/?mode=crm&amp;store_id=fixture-store&amp;crm_menu=reports').replace(probe.toString(),()=>appProbe.toString()));return}
  if(appScenario && /\/crm\/(daily-report|no-show-report)/.test(req.url)){res.statusCode=503;res.end();return}
+ const preview=/\/artifacts\/fixture-report\/(pdf|docx|json)\?preview=true$/.exec(req.url||'');
+ if(appScenario && preview){
+   const ext=preview[1]==='pdf'?'pdf':'json';
+   res.setHeader('Content-Type',ext==='pdf'?'application/pdf':'application/json');
+   readFile(join(root,'src/dev/report-fixtures/sample.'+ext)).then(data=>res.end(data),next);return;
+ }
  if(appScenario && req.url?.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(appFixture(req.url.split('?')[0],req.method)));return}
  if(req.url==='/__test'){res.setHeader('Content-Type','text/html');res.end(resultPage);return}
  if(req.url?.startsWith('/api/')){apiRequests++;res.statusCode=503;res.end();return}

@@ -293,8 +293,12 @@ def saved_evidence_outline(material):
                    "대화에 보존된 자료를 정리했습니다.", analysis_sections=sections, strategies=strategies)
 
 
+def snapshot_digest(name, material):
+    return hashlib.sha256(json.dumps([REPORT_REVISION, name, material], ensure_ascii=False, sort_keys=True).encode()).digest()
+
+
 def get_report(account, session, store, name, material, *, use_saved_evidence=False):
-    digest = hashlib.sha256(json.dumps([REPORT_REVISION, name, material], ensure_ascii=False, sort_keys=True).encode()).digest()
+    digest = snapshot_digest(name, material)
     key = (str(account), str(session), str(store), digest)
     with LOCKS[digest[0] % len(LOCKS)]:
         with CACHE_LOCK:

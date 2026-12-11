@@ -97,6 +97,91 @@ class AISessionDBTests(unittest.TestCase):
             self.assertEqual(export(owner).status_code,403)
             self.assertEqual(model.call_count,1)
 
+    def test_saved_artifacts_are_atomic_versioned_and_survive_source_removal(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from eatlog_api.domains.ai import conversation_reports as reports, report_files
+        from test_ai_conversation_reports import sample
+
+        owner = self.client(self.owner)
+        for removal in ("manual", "expiry"):
+            with self.subTest(removal=removal):
+                sid = owner.post("/ai/sessions", json={"mode": "merchant", "store_id": str(self.store),
+                                                       "request_key": str(uuid4())}).json()["id"]
+                source = f"/ai/sessions/{sid}"
+                listing = f"/stores/{self.store}/crm/ai-conversations/records/{sid}/artifacts"
+                def add_turn(confirmations=()):
+                    with patch("eatlog_api.domains.ai.sessions.respond", return_value={
+                        "answer": "방문 분석", "tools_used": ["store_today_operations"], "confirmations": list(confirmations)}):
+                        response = owner.post(source + "/messages", json={"message": "방문 분석", "request_key": str(uuid4())})
+                        self.assertEqual(response.status_code, 201, response.text)
+                def save(fmt):
+                    return self.client(self.owner).post(source + "/report/" + fmt, params={"store_id": str(self.store)})
+
+                self.assertEqual(owner.get(listing).json(), [])
+                add_turn()
+                with patch.object(reports, "compose", return_value=sample()[1]):
+                    with patch.object(report_files, "render", side_effect=ValueError("test render failure")):
+                        self.assertEqual(save("pdf").status_code, 503)
+                    with psycopg.connect(self.dsn) as conn:
+                        self.assertEqual(conn.execute("SELECT count(*) FROM crm_ai_saved_reports WHERE conversation_record_id=%s", (sid,)).fetchone()[0], 0)
+                    with ThreadPoolExecutor(2) as pool:
+                        first, retry = pool.map(save, ("pdf", "pdf"))
+                    self.assertEqual(first.status_code, 200)
+                    self.assertEqual(first.content, retry.content)
+                    with patch.object(reports, "get_report", side_effect=AssertionError("regenerated saved report")):
+                        originals = {"pdf": first.content}
+                        for fmt in ("json", "docx"):
+                            response = save(fmt)
+                            self.assertEqual(response.status_code, 200)
+                            originals[fmt] = response.content
+                    files = owner.get(listing).json()
+                    self.assertEqual(len(files), 3)
+                    report_ids = {row["report_id"] for row in files}
+                    self.assertEqual(len(report_ids), 1)
+                    report_id = report_ids.pop()
+                    self.assertTrue(all("content" not in row for row in files))
+                    add_turn([{"action": "publish_policy", "execution_available": False}])
+                    self.assertEqual(save("pdf").status_code, 200)
+                    self.assertEqual(len(owner.get(listing).json()), 4)
+                if removal == "manual":
+                    self.assertEqual(owner.delete(source).status_code, 204)
+                else:
+                    with psycopg.connect(self.dsn) as conn:
+                        conn.execute("""UPDATE ai_sessions SET created_at=now()-interval '31 days',
+                            expires_at=now()-interval '1 day' WHERE id=%s""", (sid,))
+                    owner.get("/ai/sessions")
+                with psycopg.connect(self.dsn) as conn:
+                    for table, column in (("ai_sessions", "id"), ("ai_messages", "session_id")):
+                        self.assertEqual(conn.execute(f"SELECT count(*) FROM {table} WHERE {column}=%s", (sid,)).fetchone()[0], 0)
+                with patch.object(reports, "get_report", side_effect=AssertionError("read generated report")):
+                    self.assertEqual(len(owner.get(listing).json()), 4)
+                    for fmt, content in originals.items():
+                        path = f"{listing}/{report_id}/{fmt}"
+                        self.assertEqual(owner.get(path).content, content)
+                        preview = owner.get(path, params={"preview": True})
+                        if fmt == "docx":
+                            self.assertEqual(preview.json(), json.loads(originals["json"]))
+                        else:
+                            self.assertEqual(preview.content, content)
+                        self.assertEqual(self.client(self.other).get(path).status_code, 404)
+                        self.assertEqual(owner.get(path.replace(str(self.store), str(uuid4()))).status_code, 404)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("""UPDATE store_staff SET role_code='staff', permissions='{"reports.read":true}'
+                        WHERE store_id=%s AND account_id=%s""", (self.store, self.owner))
+                for suffix in ("", f"/{report_id}/pdf", f"/{report_id}/json?preview=true"):
+                    self.assertEqual(owner.get(listing + suffix).status_code, 403)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("""UPDATE store_staff SET permissions=
+                        '{"reports.read":true,"reservations.manage":true,"visits.read":true,"stores.settings.read":true}'
+                        WHERE store_id=%s AND account_id=%s""", (self.store, self.owner))
+                    restricted = conn.execute("""SELECT id FROM crm_ai_saved_reports WHERE conversation_record_id=%s
+                        AND required_actions=ARRAY['publish_policy']""", (sid,)).fetchone()[0]
+                self.assertEqual(owner.get(listing).json(), files)
+                self.assertEqual(owner.get(f"{listing}/{restricted}/pdf?preview=true").status_code, 403)
+                self.assertEqual(owner.get(f"{listing}/{restricted}/pdf").status_code, 403)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("UPDATE store_staff SET role_code='owner' WHERE store_id=%s AND account_id=%s", (self.store,self.owner))
+
     def test_customer_history_is_server_owned_and_retry_is_idempotent(self):
         owner, other = self.client(self.owner), self.client(self.other)
         creation = {"request_key": str(uuid4()), "mode": "customer"}

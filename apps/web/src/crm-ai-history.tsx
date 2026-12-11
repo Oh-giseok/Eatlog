@@ -1,3 +1,4 @@
+import { ReportArtifacts } from './crm-report-artifacts';
 import { ReportFileMenu } from './ai-report-menu';
 import React from 'react';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, Menu, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -290,19 +291,13 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
                 <MenuItem value="">미분류</MenuItem>{folders.map(item => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
               </TextField>
               {selected.conversation_available && <Button variant="outlined" disabled={busy} onClick={() => onLoad(selected.id)}>불러오기</Button>}
-              {selected.conversation_available && <Button variant="outlined" color="error" disabled={busy} onClick={() => openDialog(selected.id, 'delete')}>삭제</Button>}
+              {selected.conversation_available && <Button variant="outlined" color="error" disabled={busy} onClick={() => openDialog(selected.id, 'delete')}>대화 삭제</Button>}
             </Stack>
           </Stack>
           <Divider />
           <Stack spacing={2} sx={{ pt: 2, flex: 1, minHeight: 0 }}>
             {!selected.conversation_available && <Alert severity="warning" sx={{ bgcolor: '#FFF8E8', color: '#805500' }}>대화 내용 열람 불가 · 보관 기간이 지났거나 대화가 삭제되었습니다.</Alert>}
-            <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', textAlign: 'center', px: 2 }}>
-              <Stack spacing={1} alignItems="center">
-                <CrmGlyph name="chart" size={30} />
-                <Typography fontWeight={800}>연결된 분석 산출물 표시 준비 중</Typography>
-                <Typography variant="body2" color="text.secondary">산출물 저장·조회 API가 연결되면 이 대화의 파일을 여기에서 열 수 있습니다.</Typography>
-              </Stack>
-            </Box>
+            <ReportArtifacts key={accountId + storeId + selected.id} storeId={storeId} recordId={selected.id} />
           </Stack>
         </> : <Box sx={centeredEmpty}><CrmEmptyState
           title={!listLoading && !listError && !checkingPreviews && !conversations.length ? '저장된 대화 기록이 없습니다.' : '산출물을 확인할 대화를 선택해 주세요.'}

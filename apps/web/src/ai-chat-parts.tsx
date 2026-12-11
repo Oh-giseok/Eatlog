@@ -880,7 +880,6 @@ export function AiNewConversationMenu({ onConfirm, onLoad, onDeleteCurrent, acco
       }}
       onPointerUp={clearMenuPress} onPointerCancel={clearMenuPress} onPointerLeave={clearMenuPress}>
       <button type="button" role="menuitem" className="eatlog-ai-menu-delete" disabled={!currentSessionId || currentSessionBusy || deleteBusy || !onDeleteCurrent} onClick={() => { if (!currentSessionId) return; const target = sessions.find(item => item.id === currentSessionId); setDeleteError(''); setDeleteTarget({ id: currentSessionId, title: target?.title ? titleFor(target) : historyTitle(currentSessionTitle || titles[currentSessionId]) }); setOpen(false); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7Zm3-4h6l1 2h4v2H4V5h4l1-2Zm1 6v9h2V9h-2Zm4 0v9h2V9h-2Z" /></SvgIcon><span>현재 대화 삭제</span></button>
-      {mode === 'merchant' && <hr />}
       <button type="button" role="menuitem" disabled={currentSessionBusy} onClick={() => { setOpen(false); setConfirm(true); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h10v2H5v14h14v-9h2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm14.7-2.7 4 4-9.8 9.8-4.5.5.5-4.5 9.8-9.8Z" /></SvgIcon><span>새 대화 시작</span></button>
       {mode === 'merchant' && <>
         <ReportFileMenu floating key={currentSessionId} sessionId={currentSessionId} storeId={storeId} menuOpen={open} />

@@ -463,26 +463,7 @@ def stream_message(session_id: UUID, data: NewMessage,
 @router.post("/{session_id}/report/{fmt}")
 def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx", "json"],
                     account: Annotated[dict, Depends(auth.current_account)], use_saved_evidence: bool = False):
-    from urllib.parse import quote
-    import re
-    from . import conversation_reports as reports, report_files
-
-    def verify(conn):
-        session = load_session(conn, session_id, account["id"])
-        if session["mode"] != "merchant" or session["store_id"] != store_id:
-            raise not_found()
-        # History can hide a card after a role change. Export also includes prose
-        # from its turn, so reject the whole export if that permission was lost.
-        from ..store_visit_writes import authorize
-        from .customer_decisions import authorize_action
-        turns = conn.execute("""SELECT response_json->'confirmations' AS confirmations,
-                    response_json->'read_views' AS views FROM ai_turns WHERE session_id=%s""",
-                    (session_id,)).fetchall()
-        for turn in turns:
-            for card in turn["confirmations"] or []:
-                authorize_action(conn, account["id"], store_id, card["action"])
-            if any(v.get("kind") == "get_own_store_operations" for v in turn["views"] or []):
-                authorize(conn, account["id"], store_id, "stores.settings.read")
+    from . import conversation_reports as reports, report_artifacts
 
     # The shared authorization service uses PostgreSQL row locks. Keep that
     # transaction separate from the strictly read-only report data snapshot.
@@ -490,13 +471,19 @@ def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx"
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         # Establish the snapshot before checking permissions for its turns.
         conn.execute("SELECT pg_current_snapshot()")
-        verify(permissions)
+        session = load_session(conn, session_id, account["id"], require_store=False)
+        if session["mode"] != "merchant" or session["store_id"] != store_id:
+            raise not_found()
+        required, actions = report_artifacts.snapshot_scope(conn, session_id)
+        report_artifacts.check_scope(permissions, account["id"], store_id, required, actions)
         history = visible_history(conn, session_id, account, permissions=permissions)
         name = conn.execute("SELECT name FROM stores WHERE id=%s",(store_id,)).fetchone()["name"]
     try:
-        report = reports.get_report(account["id"], session_id, store_id, name,
-                                    reports.evidence(history["messages"]), use_saved_evidence=use_saved_evidence)
-        payload = report_files.render(report, fmt)
+        with auth.connection() as conn, conn.transaction():
+            return report_artifacts.save(conn, session_id, account["id"], store_id, name,
+                                         reports.evidence(history["messages"]), required, actions, fmt, use_saved_evidence)
+    except HTTPException:
+        raise
     except Exception as exc:
         # Log only the failure category. Upstream bodies can contain private material.
         import logging
@@ -506,12 +493,3 @@ def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx"
         } else type(exc).__name__
         logging.getLogger("uvicorn.error").warning("Merchant report generation failed (%s)", detail)
         raise HTTPException(503, detail={"code":"AI_REPORT_UNAVAILABLE"}) from None
-    with auth.connection() as conn:
-        verify(conn)
-    title = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["report_title"]).strip(" .")[:70]
-    store = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", name).strip(" .")[:50]
-    day = report["created_at"][:10].replace("-", "")
-    filename = f"EatLog_{store}_{title}_{day}.{fmt}"
-    return Response(payload, media_type=report_files.MIME[fmt], headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
-        "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})

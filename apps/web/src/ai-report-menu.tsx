@@ -42,6 +42,7 @@ export function ReportFileMenu({ sessionId, storeId, preview, menuOpen = true, f
         link.download = decodeURIComponent(name);
         document.body.appendChild(link);
         link.click();
+        window.dispatchEvent(new CustomEvent('eatlog:report-saved', { detail: sessionId }));
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
       }

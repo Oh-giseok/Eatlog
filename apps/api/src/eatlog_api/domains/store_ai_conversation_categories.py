@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from psycopg.errors import UniqueViolation
 
 from eatlog_api import auth
+from .ai import report_artifacts as artifacts
 from eatlog_api.domains.store_visit_writes import authorize
 
 
@@ -201,3 +202,48 @@ def remove_category(store_id: UUID, session_id: UUID,
             (session_id, account["id"], store_id),
         )
     return Response(status_code=204)
+
+
+@router.get("/records/{record_id}/artifacts")
+def list_artifacts(store_id: UUID, record_id: UUID, account: Annotated[dict, Depends(auth.current_account)], response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    with auth.connection() as conn, conn.transaction():
+        require_record(conn, record_id, account["id"], store_id)
+        authorize(conn, account["id"], store_id, "reports.read")
+        rows = conn.execute("""SELECT r.id AS report_id, f.format, f.filename, f.created_at,
+            r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
+            JOIN crm_ai_saved_report_files f ON f.report_id=r.id WHERE r.conversation_record_id=%s
+            ORDER BY f.created_at DESC,r.id DESC,f.format""",(record_id,)).fetchall()
+        visible = []
+        for row in rows:
+            try:
+                artifacts.check_scope(conn, account["id"], store_id, row.pop("required_permissions"), row.pop("required_actions"))
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+            else:
+                visible.append(row)
+        if rows and not visible:
+            raise HTTPException(403, detail={"code":"STORE_ACCESS_DENIED"})
+        return visible
+
+
+@router.get("/records/{record_id}/artifacts/{report_id}/{fmt}")
+def get_artifact(store_id: UUID, record_id: UUID, report_id: UUID, fmt: artifacts.Format,
+                 account: Annotated[dict, Depends(auth.current_account)], preview: bool = False):
+    with auth.connection() as conn, conn.transaction():
+        require_record(conn, record_id, account["id"], store_id)
+        authorize(conn, account["id"], store_id, "reports.read")
+        row = conn.execute("""SELECT r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
+            JOIN crm_ai_saved_report_files f ON r.id=f.report_id
+            WHERE r.conversation_record_id=%s AND r.id=%s AND f.format=%s""",(record_id,report_id,fmt)).fetchone()
+        if row is None:
+            raise HTTPException(404, detail={"code":"AI_ARTIFACT_NOT_FOUND"})
+        artifacts.check_scope(conn, account["id"], store_id, row["required_permissions"], row["required_actions"])
+        if preview and fmt == "docx":
+            from fastapi.responses import JSONResponse
+            report = conn.execute("SELECT report_payload FROM crm_ai_saved_reports WHERE id=%s",(report_id,)).fetchone()
+            return JSONResponse(report["report_payload"], headers={"Cache-Control":"private, no-store"})
+        file = conn.execute("SELECT filename,content FROM crm_ai_saved_report_files WHERE report_id=%s AND format=%s",
+                            (report_id,fmt)).fetchone()
+        return artifacts.file_response(file, fmt, inline=preview)
