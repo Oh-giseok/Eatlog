@@ -11,7 +11,7 @@ import {pathToFileURL} from 'node:url';
 const root=resolve('apps/web');
 const require=createRequire(join(root,'package.json'));
 const {createServer}=await import(pathToFileURL(require.resolve('vite')));
-let apiRequests=0,decisions=0,historyLoads=0;
+let apiRequests=0,decisions=0,historyLoads=0,renames=0,deletes=0;
 let appScenario=false, customerScenario=false;
 const session={id:'test-session',mode:'merchant',store_id:'fixture-store',created_at:'2030-12-10T00:00:00Z',title:'정책 검수'};
 const approval={action:'publish_policy',confirmation_id:'fixture-approval',execution_available:true,state:'pending',
@@ -29,6 +29,8 @@ function appFixture(path,method) {
  }
  if(path==='/api/auth/me')return {account:{id:'staff',display_name:'검수 직원',preferred_mode:'store',status:'active'},available_stores:[store]};
  if(path.endsWith('/ai-conversations/records'))return [{...session,conversation_available:true,has_messages:true}];
+ if(path.endsWith('/records/test-session/title') && method==='PATCH'){renames++;session.title=session.custom_title='검수 제목';return {id:session.id,title:session.custom_title}}
+ if(path==='/api/ai/sessions/test-session' && method==='DELETE'){deletes++;return {}}
  if(path.includes('/access'))return store;
  if(path==='/api/ai/sessions')return [session];
  if(path.endsWith('/messages')){
@@ -94,7 +96,8 @@ const probe=async()=>{
  document.querySelector('output').textContent='GALLERY_BROWSER_PASS '+navButtons.length;
 };
 const appProbe=async()=>{
- const frame=document.querySelector('iframe'), doc=frame.contentDocument;
+ const frame=document.querySelector('iframe');
+ let doc=frame.contentDocument;
  const delay=()=>new Promise(r=>setTimeout(r,100));
  async function wait(fn,label){for(let i=0;i<140;i++){const item=fn();if(item)return item;await delay()}throw Error(label+': '+doc.body.innerText.slice(-200))}
  const findCard=()=>doc.querySelector('.eatlog-ai-write-preview');
@@ -156,6 +159,97 @@ const appProbe=async()=>{
    throw Error('source card order in chat');
  const times=[...doc.querySelectorAll('time.eatlog-ai-message-time')].map(t=>t.textContent);
  if(!times.includes('오전 9:05') || !times.includes('오후 3:42'))throw Error('KST chat timestamps '+times);
+ const header = ()=>doc.querySelector('section[aria-label="EatLog 매장 챗봇"] [title]')?.title;
+ const panel=doc.querySelector('section[aria-label="EatLog 매장 챗봇"]');
+ const toggle=panel.querySelector('[role="button"][aria-expanded]');
+ const composer=panel.querySelector('textarea');
+ const log=panel.querySelector('[role="log"]');
+ const draftBefore='전송 전 작성 중';
+ Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set.call(composer,draftBefore);
+ composer.dispatchEvent(new win.Event('input',{bubbles:true}));await delay();
+ log.scrollTo({top:Math.floor((log.scrollHeight-log.clientHeight)/2),behavior:'instant'});
+ const scrollBefore=log.scrollTop;
+ if(scrollBefore<=0)throw Error('expected scrollable conversation');
+ toggle.click();await delay();
+ if(toggle.getAttribute('aria-expanded')!=='false'||composer.getClientRects().length)throw Error('minimize chat');
+ panel.querySelector('[aria-label="AI 대화 메뉴"]').click();await delay();
+ if(toggle.getAttribute('aria-expanded')!=='false'||!panel.querySelector('[role="menu"]'))throw Error('menu toggled collapsed chat');
+ panel.querySelector('[aria-label="AI 대화 메뉴"]').click();await delay();
+ panel.querySelector('[aria-label="기본 크기와 위치로 복원"]').click();await delay();
+ if(toggle.getAttribute('aria-expanded')!=='true'||panel.querySelector('textarea')!==composer||!composer.getClientRects().length)throw Error('restore minimized chat');
+ if(composer.value!==draftBefore||Math.abs(log.scrollTop-scrollBefore)>1)throw Error('draft preserved='+String(composer.value===draftBefore)+'; scroll before='+scrollBefore+' after='+log.scrollTop+' max='+(log.scrollHeight-log.clientHeight));
+ if(header()!=='EatLog 매장 AI')throw Error('automatic title in header');
+ const menuButton = doc.querySelector('[aria-label="AI 대화 메뉴"]');
+ menuButton.click();
+ const menu = await wait(()=>doc.querySelector('.eatlog-ai-menu-popover'), 'merchant menu');
+ const labels = ()=>[...menu.querySelectorAll('button')].map(b=>b.textContent.trim());
+ if(labels().join('|')!=='현재 대화 삭제|새 대화 시작|파일로 저장')throw Error('menu order');
+ if(win.getComputedStyle(menu.querySelector('button')).color!=='rgb(180, 35, 24)')throw Error('delete color');
+ button('파일로 저장').click();await delay();
+ const formats = [...menu.querySelectorAll('button')].slice(3);
+ const rows=[...menu.querySelectorAll('button')];
+ const columns=rows.map(row=>{
+   const label=[...row.childNodes].find(n=>n.nodeType===3 && n.textContent.trim()) || row.querySelector('span');
+   const range=doc.createRange();range.selectNodeContents(label);
+   const bounds=row.getBoundingClientRect(), icon=row.querySelector('svg').getBoundingClientRect();
+   return [bounds.height,icon.left,Math.round(range.getBoundingClientRect().left),win.getComputedStyle(row).fontSize];
+ });
+ if(columns.some(row=>JSON.stringify(row)!==JSON.stringify(columns[0])))throw Error('file menu alignment '+JSON.stringify(columns));
+ if(rows.some(row=>win.getComputedStyle(row).backgroundColor!=='rgb(255, 255, 255)'))throw Error('file menu idle background');
+ const trailing=rows.slice(2).map(row=>row.querySelectorAll('svg')[1]?.getBoundingClientRect().left);
+ if(trailing.some(x=>x===undefined||x!==trailing[0]))throw Error('file menu download icon column');
+ const colors = formats.map(b=>win.getComputedStyle(b.querySelector('svg')).color);
+ if(colors.join('|')!=='rgb(180, 35, 24)|rgb(23, 94, 166)|rgb(38, 115, 72)')throw Error('file icons');
+ button('파일로 저장').click();await delay();
+ if(labels().length!==3)throw Error('collapse formats');
+ const isOpen=()=>menuButton.getAttribute('aria-expanded')==='true';
+ button('파일로 저장').click();await delay();
+ doc.body.click();await delay();
+ if(isOpen())throw Error('outside click');
+ menuButton.click();await delay();
+ if(labels().length!==3)throw Error('submenu stayed open');
+ doc.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await delay();
+ if(isOpen() || doc.activeElement!==menuButton)throw Error('Escape focus');
+ menuButton.click();await delay();menuButton.click();await delay();
+ if(isOpen())throw Error('toggle');
+ menuButton.click();await delay();
+ doc.querySelector('section[aria-label="EatLog 매장 챗봇"] [title]').dispatchEvent(new win.PointerEvent('pointerdown',{bubbles:true}));
+ await delay();if(isOpen())throw Error('header pointer down');
+ // Rename through the analysis report history; the chat header is independent.
+ doc.getElementById('history-actions-test-session').click();await delay();
+ const renameItem=await wait(()=>[...doc.querySelectorAll('#history-actions-menu [role=menuitem]')].find(item=>item.textContent.trim()==='대화 제목 변경'),'history rename menu');
+ renameItem.click();await delay();
+ const titleInput=doc.querySelector('[role="dialog"] input');
+ Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(titleInput,'검수 제목');
+ titleInput.dispatchEvent(new win.Event('input',{bubbles:true}));await delay();
+ doc.querySelector('[role="dialog"] button[type="submit"]').click();
+ await wait(()=>!doc.querySelector('[role="dialog"]') && doc.querySelector('li')?.textContent.includes('검수 제목'),'history title saved');
+ if(header()!=='EatLog 매장 AI')throw Error('history rename changed header');
+ win.fetch=originalFetch;
+ doc.querySelector('section[aria-label="EatLog 매장 챗봇"] [aria-label="챗봇 닫기"]').click();await delay();
+ button('AI 대화 열기').click();await wait(()=>header()==='EatLog 매장 AI','reopened title');
+ const trigger=()=>doc.querySelector('[aria-label="AI 대화 메뉴"]');
+ trigger().click();await delay();button('새 대화 시작').click();await delay();
+ doc.querySelector('[role="dialog"] button:last-child').click();
+ await wait(()=>header()==='EatLog 매장 AI','new conversation default');
+ button('불러오기').click();await wait(()=>header()==='EatLog 매장 AI','restored manual title');
+ // Reload the actual app frame without launching a second copy of this probe.
+ frame.onload=null;
+ const loaded=new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+ win.location.reload();
+ await loaded;
+ doc=frame.contentDocument;
+ (await wait(()=>button('AI 대화 열기'),'report after reload')).click();
+ await wait(()=>header()==='EatLog 매장 AI','persisted title after reload');
+ trigger().click();await delay();
+ button('현재 대화 삭제').click();await delay();
+ const dialog = doc.querySelector('.eatlog-ai-delete-dialog');
+ if(!dialog)throw Error('delete confirmation');
+ dialog.querySelector('button').click();await delay();
+ if(doc.querySelector('.eatlog-ai-delete-dialog'))throw Error('cancel deletion');
+ trigger().click();await delay();button('현재 대화 삭제').click();await delay();
+ doc.querySelector('.eatlog-ai-delete-dialog button:last-child').click();
+ await wait(()=>!doc.querySelector('.eatlog-ai-delete-dialog'),'delete current fixture');
  document.querySelector('output').textContent='APP_BROWSER_PASS';
 };
 const customerProbe=async()=>{
@@ -210,7 +304,7 @@ try{
  console.log(stdout.match(/GALLERY_BROWSER_PASS (\d+)</)[1]+' gallery entries; '+'Chromium gallery PASS: six widths, available and disabled seats, mock approval, blocked network, zero API requests');
  const {stdout:app}=await promisify(execFile)(executable,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+profile,'--virtual-time-budget=30000','--dump-dom',url.replace('/__test','/__app_test')],{timeout:90000,maxBuffer:1024*1024,windowsHide:true});
  assert.match(app,/<output>APP_BROWSER_PASS<\/output>/,app.match(/<output>([\s\S]*?)<\/output>/)?.[1] ?? app.slice(0,500));
- assert.equal(decisions,1);assert.ok(historyLoads>=2);
+ assert.equal(renames,1);assert.equal(deletes,1);assert.equal(decisions,1);assert.ok(historyLoads>=2);
  console.log('Merchant app with isolated HTTP fixtures PASS: restored approval, integrated history to floating, one confirmation, receipt, research SSE progress and response');
  const {stdout:customer}=await promisify(execFile)(executable,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir='+profile,'--virtual-time-budget=30000','--dump-dom',url.replace('/__test','/__customer_test')],{timeout:90000,maxBuffer:1024*1024,windowsHide:true});
  assert.match(customer,/<output>CUSTOMER_TIME_PASS<\/output>/,customer.match(/<output>([\s\S]*?)<\/output>/)?.[1] ?? customer.slice(0,500));

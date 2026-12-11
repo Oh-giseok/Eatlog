@@ -212,7 +212,22 @@ def visible_history(conn, session_id, account, *, permissions=None):
             if exc.status_code != 403:
                 raise
             messages = [{**row, 'confirmations': []} for row in messages]
-    return {"session": session_view(session), "messages": [presentation.visible(row) for row in messages]}
+    result = session_view(session)
+    if session["mode"] == "merchant":
+        from ..store_visit_writes import authorize
+        try:
+            authorize(scope, account["id"], session["store_id"], "reports.read")
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+        else:
+            record = conn.execute(
+                """SELECT title FROM crm_ai_conversation_records
+                   WHERE source_session_id=%s AND account_id=%s AND store_id=%s""",
+                (session_id, account["id"], session["store_id"]),
+            ).fetchone()
+            result["custom_title"] = record["title"] if record else None
+    return {"session": result, "messages": [presentation.visible(row) for row in messages]}
 
 
 @router.post("/{session_id}/read-page")
@@ -447,7 +462,7 @@ def stream_message(session_id: UUID, data: NewMessage,
 
 @router.post("/{session_id}/report/{fmt}")
 def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx", "json"],
-                    account: Annotated[dict, Depends(auth.current_account)]):
+                    account: Annotated[dict, Depends(auth.current_account)], use_saved_evidence: bool = False):
     from urllib.parse import quote
     import re
     from . import conversation_reports as reports, report_files
@@ -480,9 +495,16 @@ def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx"
         name = conn.execute("SELECT name FROM stores WHERE id=%s",(store_id,)).fetchone()["name"]
     try:
         report = reports.get_report(account["id"], session_id, store_id, name,
-                                    reports.evidence(history["messages"]))
+                                    reports.evidence(history["messages"]), use_saved_evidence=use_saved_evidence)
         payload = report_files.render(report, fmt)
-    except Exception:
+    except Exception as exc:
+        # Log only the failure category. Upstream bodies can contain private material.
+        import logging
+        detail = str(exc) if type(exc) is ValueError and str(exc) in {
+            "invalid report prose", "missing evidence", "missing strategy evidence",
+            "report model unavailable", "incomplete report", "empty conversation",
+        } else type(exc).__name__
+        logging.getLogger("uvicorn.error").warning("Merchant report generation failed (%s)", detail)
         raise HTTPException(503, detail={"code":"AI_REPORT_UNAVAILABLE"}) from None
     with auth.connection() as conn:
         verify(conn)

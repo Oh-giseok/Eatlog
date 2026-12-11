@@ -1,4 +1,4 @@
-import { bookingRequest } from './crm-booking-data';
+import { resizeEdges, useFloatingChatPosition } from './use-floating-chat-position';
 import { PosGlyph } from './pos-ui';
 import React from 'react';
 import {
@@ -179,7 +179,10 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const [chatOpen, setChatOpen] = React.useState(false);
   const [chatRequest, setChatRequest] = React.useState<{ id: string; storeId: string; accountId: string }>();
   const currentChatRequest = chatRequest?.storeId === store.store_id && chatRequest.accountId === accountId ? chatRequest : undefined;
-  const [chatState, setChatState] = React.useState<{ id: string | null; busy: boolean; accountId: string }>();
+  const [chatState, setChatState] = React.useState<{ id: string | null; busy: boolean; accountId: string; storeId: string | null; title: string | null }>();
+  const activeChat = chatState?.accountId === accountId && chatState.storeId === store.store_id ? chatState : undefined;
+  const floating = useFloatingChatPosition(chatOpen);
+  const headerTitle = 'EatLog 매장 AI';
   const refreshAiHistory = () => window.dispatchEvent(new Event('eatlog:ai-history-updated'));
   const selectChat = (id: string) => {
     if (!chatState?.busy && id !== chatState?.id) setChatRequest({ id, storeId: store.store_id, accountId });
@@ -187,11 +190,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const startChat = () => {
     if (chatState?.busy) return;
     sessionStorage.setItem('eatlog-ai-pending:' + aiSessionKey(accountId, 'merchant', store.store_id), '1');
+    floating.expand();
+    setChatState(undefined);
     setChatRequest(undefined);
     setNewChatRequest(value => value + 1);
   };
   const loadChatHistory = (id: string) => {
     if (chatState?.busy) return;
+    floating.expand();
     selectChat(id);
     setChatOpen(true);
   };
@@ -320,22 +326,12 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
             onEditLayout={() => navigate(() => { setPosOpen(false); setSettingsStart('1B'); setActive('매장 설정'); })} /></DialogContent>
         </Dialog>
       </ThemeProvider>
-      {(chatOpen || chatState?.busy) && <Paper component="section" aria-label="EatLog 매장 챗봇" elevation={0} sx={{ position: 'fixed', zIndex: 30, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 460, lg: 500 }, maxWidth: 'calc(100vw - 24px)', height: { xs: 'min(620px, calc(100dvh - 168px))', sm: 'min(660px, calc(100dvh - 168px))', lg: 'min(700px, calc(100dvh - 168px))' }, display: chatOpen ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden', borderRadius: '12px', boxShadow: '0 10px 28px #10284121' }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff' }}><Typography fontWeight={800}>EatLog 매장 AI</Typography><Stack direction="row" alignItems="center" spacing={.5}><AiNewConversationMenu key={`${accountId}:${store.store_id}`} mode="merchant" accountId={accountId} storeId={store.store_id} currentSessionId={chatState?.accountId === accountId ? chatState.id : null}
-          onRenameCurrent={async id => {
-            const key = 'eatlog:crm-ai-titles:' + accountId + ':' + store.store_id;
-            const titles = JSON.parse(localStorage.getItem(key) || '{}');
-            const title = window.prompt('대화 제목 변경', titles[id] || '');
-            if (title?.trim()) {
-              try {
-                await bookingRequest('/stores/' + encodeURIComponent(store.store_id) + '/crm/ai-conversations/records/' + encodeURIComponent(id) + '/title',
-                  { method: 'PATCH', body: JSON.stringify({ title: title.trim() }) });
-              } catch { setToast('대화 제목을 변경하지 못했습니다.'); return; }
-              localStorage.setItem(key, JSON.stringify({ ...titles, [id]: title.trim() })); refreshAiHistory(); }
-          }}
+      {(chatOpen || chatState?.busy) && <Paper ref={floating.panel} component="section" aria-label="EatLog 매장 챗봇" elevation={0} sx={{ position: 'fixed', zIndex: 30, left: { sm: 'var(--chat-x, auto)' }, top: { sm: 'var(--chat-y, auto)' }, right: { xs: 12, sm: 24 }, bottom: 160, width: { xs: 'calc(100vw - 24px)', sm: 'var(--chat-width, 460px)', lg: 'var(--chat-width, 500px)' }, maxWidth: { xs:'calc(100vw - 24px)', sm:'100vw' }, height: floating.minimized ? 60 : { xs: 'min(620px, calc(100dvh - 168px))', sm: 'var(--chat-height, min(660px, calc(100dvh - 168px)))', lg: 'var(--chat-height, min(700px, calc(100dvh - 168px)))' }, display: chatOpen ? 'flex' : 'none', flexDirection: 'column', overflow: floating.minimized ? 'visible' : 'hidden', '& > .eatlog-ai-chat': floating.minimized ? { display: 'none' } : {}, borderRadius: '12px', boxShadow: '0 10px 28px #10284121' }}>
+        <Stack {...floating.header} direction="row" alignItems="center" justifyContent="space-between" sx={{ cursor: { sm: 'grab' }, touchAction: { sm: 'none' }, userSelect: 'none', px: 2, py: 1.25, minHeight: 60, boxSizing: 'border-box', flex: 'none', bgcolor: '#102841', color: '#fff', borderRadius: floating.minimized ? '12px' : undefined }}><Typography noWrap role="button" tabIndex={0} aria-expanded={!floating.minimized} aria-label={headerTitle + (floating.minimized ? ' 대화창 펼치기' : ' 대화창 최소화')} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (!event.repeat) floating.toggle(); } }} title={headerTitle} fontWeight={800} sx={{ minWidth: 0, flex: 1 }}>{headerTitle}</Typography><Stack direction="row" alignItems="center" spacing={.5} sx={{ flexShrink: 0 }}><IconButton aria-label="기본 크기와 위치로 복원" title="기본 크기와 위치로 복원" onClick={floating.reset} sx={{ display:{xs:'none',sm:'inline-flex'},color:'inherit',width:32,height:32 }}><CrmGlyph name="refresh" size={16}/></IconButton><AiNewConversationMenu key={`${accountId}:${store.store_id}`} mode="merchant" accountId={accountId} storeId={store.store_id} currentSessionId={activeChat?.id} currentSessionTitle={activeChat?.title}
           onDeleteCurrent={async id => { await deleteAiSession(id); forgetChatHistory(id); refreshAiHistory(); }}
           onLoad={loadChatHistory} onConfirm={startChat} currentSessionBusy={Boolean(chatState?.busy)} /><IconButton aria-label="챗봇 닫기" onClick={() => setChatOpen(false)} sx={{ color: '#fff', fontSize: 22, width: 36, height: 36, p: 0, '&:hover': { bgcolor: '#ffffff1c' } }}>×</IconButton></Stack></Stack>
         <AiChat key={accountId + ':' + store.store_id} onSessionStateChange={setChatState} onTurnComplete={() => refreshAiHistory()} accountId={accountId} newChatRequest={newChatRequest} sessionRequest={currentChatRequest} mode="merchant" storeId={store.store_id} onLogin={onLogin} onMerchantNavigate={openAiPage} screenPage={aiScreenPage} />
+        {!floating.minimized && resizeEdges.map(edge => <span key={edge} aria-hidden="true" data-edge={edge} className="eatlog-chat-resize" onPointerDown={event=>floating.begin(event,edge)} />)}
       </Paper>}
       <IconButton aria-label="가상 POS 열기" onClick={() => { setPosFocusVisitId(null); setPosOpen(true); }} sx={{ position: 'fixed', zIndex: 31, right: { xs: 16, sm: 28 }, bottom: 92, width: 56, height: 56, borderRadius: 2, bgcolor: '#fff', color: settingsColors.navy, border: '1px solid', borderColor: '#c6dad4', boxShadow: 4, '&:hover': { bgcolor: '#edf6f3' } }}>
         <Stack alignItems="center" spacing={0}><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M6 7V4h12v3M6 11h12M7 16h3M14 16h3" /></svg><Typography component="span" fontSize={10} lineHeight={1} fontWeight={900}>POS</Typography></Stack>
