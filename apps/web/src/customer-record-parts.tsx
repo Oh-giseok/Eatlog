@@ -26,7 +26,7 @@ export function RecordRow({ name, meta, status, trailing, badge, tile, onOpen, c
     {tile ?? <Box aria-hidden sx={{ width: 52, height: 52, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800,
       bgcolor: customerColors.selected, color: customerColors.navy }}>{name.slice(0, 1)}</Box>}
     <Box sx={{ flex: 1, minWidth: 0 }}>
-      <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0, minHeight: 26 }}>
+      <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0, minHeight: 26, pr: trailing || status ? 9 : 0 }}>
         <Typography noWrap sx={{ minWidth: 0, fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em', color: customerColors.text }}>{name}</Typography>
         {badge}
       </Stack>
@@ -34,12 +34,13 @@ export function RecordRow({ name, meta, status, trailing, badge, tile, onOpen, c
     </Box>
   </>;
   const area = { flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1.5, textAlign: 'left' } as const;
-  return <Box sx={{ py: 1.75, borderBottom: `1px solid ${customerColors.border}`, '&:last-child': { borderBottom: 0 } }}>
+  // 취소 버튼·상태 태그는 오른쪽 위에 겹쳐 두어, 날짜·인원 줄이 버튼 폭만큼 좁아져 줄바꿈되지 않게 한다.
+  return <Box sx={{ position: 'relative', py: 1.75, borderBottom: `1px solid ${customerColors.border}`, '&:last-child': { borderBottom: 0 } }}>
     <Stack direction="row" alignItems="flex-start" gap={1}>
       {onOpen
         ? <ButtonBase onClick={onOpen} aria-label={`${name} 매장 보기`} sx={{ ...area, justifyContent: 'flex-start', borderRadius: 1.5, '&&:hover': { bgcolor: 'transparent' } }}>{body}</ButtonBase>
         : <Box sx={area}>{body}</Box>}
-      {(trailing || status) && <Box sx={{ flexShrink: 0, minHeight: 26, display: 'flex', alignItems: 'center' }}>{trailing ?? (status && <RecordStatus tone={status} />)}</Box>}
+      {(trailing || status) && <Box sx={{ position: 'absolute', top: 14, right: 0, minHeight: 26, display: 'flex', alignItems: 'center' }}>{trailing ?? (status && <RecordStatus tone={status} />)}</Box>}
     </Stack>
     {children && <Box sx={{ pl: '64px' }}>{children}</Box>}
   </Box>;

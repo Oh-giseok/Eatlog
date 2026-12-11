@@ -222,7 +222,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     let active = true;
     void call<StoreDetail>(`/customer/stores/${encodeURIComponent(id)}`)
       .then(value => { if (active) { setStore({ id: value.id, name: value.name, address: value.address }); setDetail(value); } })
-      .catch(cause => { if (active) setError(`매장 정보를 불러오지 못했습니다. ${String(cause)}`); });
+      .catch(() => { if (active) setError('매장 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); });
     return () => { active = false; };
   }, [page]);
 
@@ -261,7 +261,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     setDetail(null); setDetailLoading(true);
     void call<StoreDetail>(`/customer/stores/${encodeURIComponent(store.id)}`)
       .then((value) => { if (active) setDetail(value); })
-      .catch((cause) => { if (active) setError(`매장 상세를 불러오지 못했습니다. ${String(cause)}`); })
+      .catch(() => { if (active) setError('매장 상세를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); })
       .finally(() => { if (active) setDetailLoading(false); });
     return () => { active = false; };
   }, [page, store?.id, detail?.id]);
@@ -325,7 +325,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
     <Box sx={{ px: 2, pt: '76px', pb: 11 }}>
-    {error && page !== 'search' && page !== 'booking-list' && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
+    {error && page !== 'search' && page !== 'booking-list' && !(page === 'detail' && !store) && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: .6 }}>예약 · 웨이팅 내역</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
@@ -375,7 +375,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       </Paper>
     </> : page === 'reservation-form' ? <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">좌석 선택</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name} · 예약자는 로그인한 계정으로 기록됩니다.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name ? `${store.name} · ` : ''}예약자는 로그인한 계정으로 기록됩니다.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>매장 테이블 배치{start ? ` · ${new Date(start).toLocaleString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</Typography>
         {plan && <Box sx={{ position: 'relative', width: '100%', aspectRatio: `${plan.canvas_width} / ${plan.canvas_height}`, bgcolor: customerColors.secondaryBackground, border: `1px solid ${customerColors.border}`, borderRadius: 2, mb: 2, overflow: 'hidden' }}>
@@ -404,7 +404,11 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
           <Button fullWidth variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()} sx={{ minHeight: 48 }}>{busy ? '좌석 확인 중…' : '가능한 좌석 확인'}</Button>
         </Stack>
       </Paper>
-    </> : page === 'detail' && store ? <>
+    </> : page === 'detail' && !store && error ? <Stack spacing={1.5} sx={{ pt: 1 }}>
+      {/* 매장을 찾지 못하면 검색 화면으로 넘어가지 않고 안내와 이동 버튼만 보여준다. */}
+      <CustomerEmptyState title="매장 정보를 찾을 수 없어요" description="매장이 비공개로 바뀌었거나 주소가 잘못되었을 수 있어요." />
+      <Button fullWidth variant="outlined" onClick={() => go('search')} sx={{ minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontWeight: 700 }}>매장 검색으로 가기</Button>
+    </Stack> : page === 'detail' && store ? <>
       <CustomerStoreDetail detail={detail?.id === store.id ? detail : null} loading={detailLoading} fallbackName={store.name} fallbackAddress={store.address} waitlistParty={party} onWaitlistPartyChange={setParty} waitlistAvailable={waitingAllowed} waitlistReason={currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? waitlistReasonText(currentWaitlistEligibility.reason) : null} waitlistChecking={waitlistChecking} waitlistCheckError={waitlistCheckError} onWaitlistRetry={() => setWaitlistRefresh(value => value + 1)} onReserve={() => go('reservation')} onWaiting={() => go('waiting')} />
     </> : <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
