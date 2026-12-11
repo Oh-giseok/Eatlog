@@ -6,6 +6,7 @@ import {
   Paper, Stack, TextField, Typography,
 } from '@mui/material';
 import { type CurrentUser, type StoreAccess } from './auth-client';
+import { bookingRequest } from './crm-booking-data';
 import { CrmPosPages } from './crm-pos-pages';
 import { CrmBookingPages } from './crm-booking-pages';
 import { CrmDashboard } from './crm-dashboard';
