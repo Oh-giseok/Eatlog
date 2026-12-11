@@ -25,7 +25,13 @@ def _invoke_shared_service(account_id, mode, store_id, arguments, preview):
         from .. import store_reservation_writes as reservations
 
         account = {'id': account_id}
-        if proposal.action in {'call_waitlist', 'recall_waitlist'}:
+        if proposal.action == 'staff_cancel_reservation':
+            return reservations.cancel_store_reservation(store_id, proposal.reservation_id, reservations.CancelReservationRequest(reason=proposal.reason), account)
+        if proposal.action == 'staff_cancel_waitlist':
+            return waitlist.cancel_waitlist_entry(store_id, proposal.entry_id, waitlist.StaffCancelRequest(reason=proposal.reason), account)
+        if proposal.action == 'recall_waitlist':
+            raise HTTPException(409, detail={'code':'WAITLIST_STATE_CONFLICT'})
+        if proposal.action == 'call_waitlist':
             return waitlist.call_waitlist_entry(store_id, proposal.entry_id, waitlist.CallRequest(table_id=proposal.table_id), account)
         if proposal.action == 'admit_waitlist':
             return waitlist.admit_waitlist_entry(store_id, proposal.entry_id, account)

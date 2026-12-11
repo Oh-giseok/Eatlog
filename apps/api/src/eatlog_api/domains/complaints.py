@@ -59,7 +59,7 @@ def create_complaint(
     subject, body = clean(request.subject, "SUBJECT"), clean(request.body, "BODY")
     if request.visit_id and request.reservation_id:
         raise HTTPException(422, detail={"code": "COMPLAINT_CONTEXT_CONFLICT"})
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         old = conn.execute(
             """SELECT id,store_id,visit_id,reservation_id,subject,body FROM complaints
                WHERE submitted_by_account_id=%s AND request_key=%s""",
@@ -182,7 +182,7 @@ def add_store_message(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     body = clean(request.body, "BODY")
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "complaints.manage")
         complaint = conn.execute(
             "SELECT id FROM complaints WHERE id=%s AND store_id=%s FOR UPDATE",
@@ -217,7 +217,7 @@ def resolve_complaint(
     store_id: UUID, complaint_id: UUID,
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "complaints.manage")
         row = conn.execute(
             "SELECT id,status FROM complaints WHERE id=%s AND store_id=%s FOR UPDATE",

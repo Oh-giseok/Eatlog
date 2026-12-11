@@ -72,7 +72,7 @@ def add_revision(conn, reply_id: UUID, account_id: UUID, request_key: UUID,
 def create_reply(store_id: UUID, review_id: UUID, request: ReplyWrite,
                  account: Annotated[dict, Depends(auth.current_account)]):
     body = reply_body(request.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reviews.manage")
         require_review(conn, store_id, review_id)
         existing = reply_row(conn, review_id)
@@ -106,7 +106,7 @@ def create_reply(store_id: UUID, review_id: UUID, request: ReplyWrite,
 def edit_reply(store_id: UUID, review_id: UUID, request: ReplyWrite,
                account: Annotated[dict, Depends(auth.current_account)]):
     body = reply_body(request.body)
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reviews.manage")
         require_review(conn, store_id, review_id)
         current = reply_row(conn, review_id)
@@ -130,7 +130,7 @@ def edit_reply(store_id: UUID, review_id: UUID, request: ReplyWrite,
 @router.delete("/{review_id}/reply")
 def delete_reply(store_id: UUID, review_id: UUID, request: ReplyDelete,
                  account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reviews.manage")
         require_review(conn, store_id, review_id)
         current = reply_row(conn, review_id)

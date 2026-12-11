@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "report_type": "merchant_conversation",
+  "store_id": "fixture",
+  "store_name": "검수 매장",
+  "created_at": "2026-12-10T17:50:11.885849+09:00",
+  "report_title": "방문 분석",
+  "summary": "방문 현황을 비교했습니다.",
+  "analysis_sections": [
+    {
+      "category": "AI 분석",
+      "heading": "방문 변화",
+      "body": "직전 기간보다 방문 인원이 증가했습니다.",
+      "messages": [
+        2
+      ]
+    }
+  ],
+  "analysis_periods": [
+    {
+      "start": "2026-11-24",
+      "end_exclusive": "2026-12-01"
+    },
+    {
+      "start": "2026-12-01",
+      "end_exclusive": "2026-12-08"
+    }
+  ],
+  "metrics": [
+    {
+      "name": "방문 인원",
+      "value": 0,
+      "unit": "명",
+      "period": {
+        "start": "2026-11-24",
+        "end_exclusive": "2026-12-01"
+      },
+      "recorded_at": "2026-12-10",
+      "source": "방문 기간 비교",
+      "basis": "저장된 조회 카드",
+      "classification": "actual",
+      "message": 2
+    },
+    {
+      "name": "방문 인원",
+      "value": 37,
+      "unit": "명",
+      "period": {
+        "start": "2026-12-01",
+        "end_exclusive": "2026-12-08"
+      },
+      "recorded_at": "2026-12-10",
+      "source": "방문 기간 비교",
+      "basis": "저장된 조회 카드",
+      "classification": "actual",
+      "message": 2
+    }
+  ],
+  "sources": [
+    {
+      "title": "행사 안내",
+      "url": "https://example.org/event",
+      "publisher": "example.org",
+      "excerpt": "공개 행사 일정",
+      "published_date": null
+    }
+  ]
+}

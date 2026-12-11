@@ -69,6 +69,18 @@ class PrepareWaitlistAdmission(WriteRequest):
     entry_id: UUID
 
 
+class PrepareStaffWaitlistCancel(WriteRequest):
+    action: Literal["staff_cancel_waitlist"]
+    entry_id: UUID
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class PrepareStaffReservationCancel(WriteRequest):
+    action: Literal["staff_cancel_reservation"]
+    reservation_id: UUID
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class PrepareReservationAdmission(WriteRequest):
     action: Literal["admit_reservation"]
     reservation_id: UUID
@@ -90,6 +102,8 @@ MerchantWriteRequest = Annotated[
     Union[
         PrepareWaitlistCall,
         PrepareWaitlistRecall,
+        PrepareStaffReservationCancel,
+        PrepareStaffWaitlistCancel,
         PrepareWaitlistAdmission,
         PrepareReservationAdmission,
     ],

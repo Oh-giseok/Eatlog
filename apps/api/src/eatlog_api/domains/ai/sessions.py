@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from eatlog_api import auth
 from .agent import respond
 from . import audit
+from . import staff_customer_forms as forms
 from . import presentation, progress, write_preview, read_views, tools
 from .harness import CUSTOMER_PAGES, MERCHANT_PAGES, ScreenContext
 
@@ -41,6 +42,7 @@ class NewMessage(BaseModel):
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     answer_mode: Literal["auto", "realistic", "balanced", "data", "analysis", "strategy", "creative"] = "auto"
     screen_context: ScreenContext | None = None
+    form: forms.ReviewForm | forms.PhoneForm | None = None
 
 
 class ReadPageRequest(BaseModel):
@@ -168,26 +170,49 @@ def list_sessions(account: Annotated[dict, Depends(auth.current_account)]):
 @router.get("/{session_id}/messages")
 def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
     with auth.connection() as conn, conn.transaction():
-        session = load_session(conn, session_id, account["id"])
-        messages = conn.execute(
-            """SELECT m.id,m.sequence,m.role,m.content,m.created_at,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'_display_tools' END AS _display_tools,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'confirmations' END AS confirmations,
-                      CASE WHEN m.role='assistant' THEN t.response_json->'ui_actions' END AS ui_actions
-               FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
-               WHERE m.session_id=%s ORDER BY m.sequence""", (session_id,),
-        ).fetchall()
-        if session['mode'] == 'merchant' and any(row.get('confirmations') for row in messages):
-            from ..store_reservation_writes import authorize_manager
-            try:
-                authorize_manager(conn, account['id'], session['store_id'])
-            except HTTPException as exc:
-                if exc.status_code != 403:
-                    raise
-                messages = [{**row, 'confirmations': []} for row in messages]
-        return {"session": session_view(session), "messages": [presentation.visible(row) for row in messages]}
+        return visible_history(conn, session_id, account)
+
+
+def visible_history(conn, session_id, account, *, permissions=None):
+    scope = permissions if permissions is not None else conn
+    session = load_session(scope, session_id, account["id"])
+    messages = conn.execute(
+        """SELECT m.id,m.sequence,m.role,m.content,m.created_at,
+                  CASE WHEN m.role='user' THEN t.created_at ELSE t.completed_at END AS display_at,
+                  CASE WHEN m.role='assistant' THEN t.response_json->>'applied_answer_mode' END AS applied_answer_mode,
+                  CASE WHEN m.role='assistant' THEN t.response_json->'_display_tools' END AS _display_tools,
+                  CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards,
+                  CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
+                  CASE WHEN m.role='assistant' THEN t.response_json->'confirmations' END AS confirmations,
+                  CASE WHEN m.role='assistant' THEN t.response_json->'ui_actions' END AS ui_actions
+           FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
+           WHERE m.session_id=%s ORDER BY m.sequence""", (session_id,),
+    ).fetchall()
+    if session["mode"] == "merchant" and any(
+        view.get("kind") == "get_own_store_operations"
+        for row in messages for view in row.get("read_views") or []
+    ):
+        from ..store_visit_writes import authorize
+        try:
+            authorize(scope, account["id"], session["store_id"], "stores.settings.read")
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            for row in messages:
+                if row.get("read_views"):
+                    row["read_views"] = [view for view in row["read_views"]
+                                         if view.get("kind") != "get_own_store_operations"]
+    if session['mode'] == 'merchant' and any(row.get('confirmations') for row in messages):
+        from .customer_decisions import authorize_action
+        try:
+            for row in messages:
+                for card in row.get('confirmations') or []:
+                    authorize_action(scope, account['id'], session['store_id'], card['action'])
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            messages = [{**row, 'confirmations': []} for row in messages]
+    return {"session": session_view(session), "messages": [presentation.visible(row) for row in messages]}
 
 
 @router.post("/{session_id}/read-page")
@@ -226,6 +251,21 @@ def read_page(session_id: UUID, account: Annotated[dict, Depends(auth.current_ac
     return read_views.attach_customer_labels(view, account["id"], session["store_id"])
 
 
+@router.get("/{session_id}/phone-availability")
+def phone_availability(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
+                      store_id: UUID, service_date: date, party_size: Annotated[int, Field(gt=0)],
+                      scheduled_start: forms.AwareDatetime | None = None):
+    from ..booking.reservation_slots import available_slots
+    with auth.connection() as conn, conn.transaction():
+        session = load_session(conn,session_id,account["id"])
+        if session["mode"] != "merchant" or session["store_id"] != store_id:
+            raise HTTPException(403,detail={"code":"AI_FORM_SCOPE"})
+        forms.bookings.authorize_manager(conn,account["id"],store_id)
+        if scheduled_start is None:
+            return available_slots(conn,store_id,service_date,party_size,public_only=False)
+        return forms.available_floor_plan(conn,store_id,scheduled_start,party_size,public_only=False)
+
+
 @router.delete("/{session_id}", status_code=204)
 def delete_session(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
     with auth.connection() as conn, conn.transaction():
@@ -235,7 +275,7 @@ def delete_session(session_id: UUID, account: Annotated[dict, Depends(auth.curre
 
 
 def request_digest(data: NewMessage) -> str:
-    serialized = json.dumps(data.model_dump(mode="json", exclude={"request_key"}),
+    serialized = json.dumps(data.model_dump(mode="json", exclude={"request_key"} if data.form else {"request_key","form"}),
                             sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -266,8 +306,8 @@ def send_message(session_id: UUID, data: NewMessage,
             if old["status"] == "completed":
                 response = old["response_json"]
                 if session['mode'] == 'merchant' and response.get('confirmations'):
-                    from ..store_reservation_writes import authorize_manager
-                    authorize_manager(conn, account['id'], session['store_id'])
+                    from .customer_decisions import authorize_action
+                    authorize_action(conn, account['id'], session['store_id'], response['confirmations'][0]['action'])
                 return presentation.visible(response)
             if old["status"] == "failed":
                 raise HTTPException(old["error_status"], detail={"code": old["error_code"]})
@@ -281,6 +321,8 @@ def send_message(session_id: UUID, data: NewMessage,
         if conn.execute("SELECT 1 FROM ai_turns WHERE session_id=%s AND status='pending'",
                         (session_id,)).fetchone():
             raise HTTPException(409, detail={"code": "AI_TURN_IN_PROGRESS"})
+        from .customer_decisions import supersede_pending
+        supersede_pending(conn, session_id)
         history_rows = list(reversed(conn.execute(
             """SELECT m.role,m.content,
                       CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
@@ -299,8 +341,26 @@ def send_message(session_id: UUID, data: NewMessage,
             (turn_id, session_id, data.request_key, digest),
         )
     try:
-        with write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]):
-            result = audit.run(respond, data.message, [], session["mode"], account["id"],
+        with write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]) as captured:
+            runner = respond
+            if data.form:
+                offered = [view for turn in history if turn["role"]=="assistant" for view in turn.get("read_views", [])]
+                if isinstance(data.form, forms.ReviewForm):
+                    allowed = any(str(data.form.visit_id)==visit.get("visit_id") for view in offered
+                                  if view.get("kind")=="my_reviewable_visits" for visit in view.get("visits",[]))
+                else:
+                    allowed = any(view.get("kind")=="store_phone_booking_form" and
+                                  view.get("store_id")==str(data.form.store_id) for view in offered)
+                if not allowed:
+                    raise HTTPException(409,detail={"code":"AI_FORM_SELECTION_EXPIRED"})
+                def runner(*args, **kwargs):
+                    with auth.connection() as conn, conn.transaction():
+                        request = forms.private_request(conn,data.form,account["id"],session["store_id"])
+                        preview, _ = forms.snapshot(conn,request,account["id"],session_id,session["store_id"])
+                    write_preview.remember_request(request)
+                    return {"answer":"입력 내용을 확인해 주세요.", "tools_used":[], "read_views":[],
+                            "confirmations":[preview], "reservation_execution_available":False}
+            result = audit.run(runner, data.message, [], session["mode"], account["id"],
                                session["store_id"], data.screen_context, data.answer_mode,
                                trusted_history=history)
         if not result.get("answer") or len(result["answer"]) > 10000:
@@ -308,8 +368,8 @@ def send_message(session_id: UUID, data: NewMessage,
         with auth.connection() as conn, conn.transaction():
             load_session(conn, session_id, account["id"], lock=True)
             if session['mode'] == 'merchant' and result.get('confirmations'):
-                from ..store_reservation_writes import authorize_manager
-                authorize_manager(conn, account['id'], session['store_id'])
+                from .customer_decisions import authorize_action
+                authorize_action(conn, account['id'], session['store_id'], result['confirmations'][0]['action'])
             turn = conn.execute("SELECT status FROM ai_turns WHERE id=%s FOR UPDATE",
                                 (turn_id,)).fetchone()
             if not turn or turn["status"] != "pending":
@@ -318,16 +378,23 @@ def send_message(session_id: UUID, data: NewMessage,
                 "SELECT coalesce(max(sequence),0)+1 AS seq FROM ai_messages WHERE session_id=%s",
                 (session_id,),
             ).fetchone()["seq"]
+            response = {"session_id": session_id, "turn_id": turn_id, **result}
+            if len(captured) == 1 and len(result.get("confirmations", [])) == 1:
+                from .customer_decisions import issue
+                issue(conn, response, captured[0], account["id"], session_id, turn_id, session["store_id"])
+                if response["confirmations"][0].get("execution_available"):
+                    response["answer"] = {"create_review":"리뷰 내용을 확인해 주세요. 승인하면 등록됩니다.",
+                                          "create_phone_reservation":"신청자와 방문 조건을 확인해 주세요. 승인하면 예약이 등록됩니다."}.get(
+                        captured[0]["action"], "변경 내용을 확인해 주세요. 승인하시면 적용하겠습니다.")
             conn.execute(
                 """INSERT INTO ai_messages(id,session_id,turn_id,sequence,role,content)
                    VALUES (%s,%s,%s,%s,'user',%s),(%s,%s,%s,%s,'assistant',%s)""",
                 (uuid4(), session_id, turn_id, next_sequence, data.message,
-                 uuid4(), session_id, turn_id, next_sequence + 1, result["answer"]),
+                 uuid4(), session_id, turn_id, next_sequence + 1, response["answer"]),
             )
-            response = {"session_id": session_id, "turn_id": turn_id, **result}
             conn.execute(
                 """UPDATE ai_turns SET status='completed',response_json=%s::jsonb,
-                      completed_at=now() WHERE id=%s AND status='pending'""",
+                      completed_at=clock_timestamp() WHERE id=%s AND status='pending'""",
                 (json.dumps(response, ensure_ascii=False, default=str), turn_id),
             )
             return presentation.visible(response)
@@ -336,7 +403,7 @@ def send_message(session_id: UUID, data: NewMessage,
         with auth.connection() as conn, conn.transaction():
             conn.execute(
                 """UPDATE ai_turns SET status='failed',error_code=%s,error_status=%s,
-                      completed_at=now() WHERE id=%s AND status='pending'""",
+                      completed_at=clock_timestamp() WHERE id=%s AND status='pending'""",
                 (code, exc.status_code, turn_id),
             )
         raise
@@ -377,3 +444,52 @@ def stream_message(session_id: UUID, data: NewMessage,
                 break
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+@router.post("/{session_id}/report/{fmt}")
+def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx", "json"],
+                    account: Annotated[dict, Depends(auth.current_account)]):
+    from urllib.parse import quote
+    import re
+    from . import conversation_reports as reports, report_files
+
+    def verify(conn):
+        session = load_session(conn, session_id, account["id"])
+        if session["mode"] != "merchant" or session["store_id"] != store_id:
+            raise not_found()
+        # History can hide a card after a role change. Export also includes prose
+        # from its turn, so reject the whole export if that permission was lost.
+        from ..store_visit_writes import authorize
+        from .customer_decisions import authorize_action
+        turns = conn.execute("""SELECT response_json->'confirmations' AS confirmations,
+                    response_json->'read_views' AS views FROM ai_turns WHERE session_id=%s""",
+                    (session_id,)).fetchall()
+        for turn in turns:
+            for card in turn["confirmations"] or []:
+                authorize_action(conn, account["id"], store_id, card["action"])
+            if any(v.get("kind") == "get_own_store_operations" for v in turn["views"] or []):
+                authorize(conn, account["id"], store_id, "stores.settings.read")
+
+    # The shared authorization service uses PostgreSQL row locks. Keep that
+    # transaction separate from the strictly read-only report data snapshot.
+    with auth.connection() as permissions, auth.connection() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        # Establish the snapshot before checking permissions for its turns.
+        conn.execute("SELECT pg_current_snapshot()")
+        verify(permissions)
+        history = visible_history(conn, session_id, account, permissions=permissions)
+        name = conn.execute("SELECT name FROM stores WHERE id=%s",(store_id,)).fetchone()["name"]
+    try:
+        report = reports.get_report(account["id"], session_id, store_id, name,
+                                    reports.evidence(history["messages"]))
+        payload = report_files.render(report, fmt)
+    except Exception:
+        raise HTTPException(503, detail={"code":"AI_REPORT_UNAVAILABLE"}) from None
+    with auth.connection() as conn:
+        verify(conn)
+    title = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["report_title"]).strip(" .")[:70]
+    store = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", name).strip(" .")[:50]
+    day = report["created_at"][:10].replace("-", "")
+    filename = f"EatLog_{store}_{title}_{day}.{fmt}"
+    return Response(payload, media_type=report_files.MIME[fmt], headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})

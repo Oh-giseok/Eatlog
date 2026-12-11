@@ -130,7 +130,7 @@ def authorize(conn, account_id: UUID, store_id: UUID, permission: str):
 @contextmanager
 def operation(store_id: UUID, account_id: UUID, permission: str):
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
             authorize(conn, account_id, store_id, permission)
             now = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]
@@ -457,9 +457,12 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                      AND (r.scheduled_start >= %(now)s - interval '1 day' OR r.status='admitted')
                    UNION ALL
                    SELECT w.id,w.store_id,'waitlist',NULL,NULL,NULL,w.party_size,w.contact_snapshot,
-                          NULL,w.id,NULL,w.registered_at,w.called_at,w.called_at + interval '10 minutes',
+                          NULL,w.id,NULL,w.registered_at,w.called_at,
+                          w.called_at + p.waitlist_call_grace_minutes * interval '1 minute',
                           w.cancelled_at,NULL
-                   FROM waitlist_entries w WHERE w.store_id=%(store)s
+                   FROM waitlist_entries w
+                   JOIN operating_policies p ON (p.id,p.store_id)=(w.policy_id,w.store_id)
+                   WHERE w.store_id=%(store)s
                      AND NOT EXISTS (SELECT 1 FROM pos_arrivals a WHERE a.waitlist_entry_id=w.id)
                      AND (w.is_active OR w.registered_at >= %(now)s - interval '1 day'
                           OR EXISTS (SELECT 1 FROM visits v WHERE (v.waitlist_entry_id,v.store_id)=(w.id,w.store_id)))
@@ -476,7 +479,8 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                           a.reservation_id,a.waitlist_entry_id,a.registered_at,r.scheduled_start,v.id AS visit_id,
                           v.arrived_at,v.completed_at,
                           coalesce(a.called_at,w.called_at) AS called_at,
-                          coalesce(a.call_expires_at,w.called_at+interval '10 minutes') AS call_expires_at,
+                          coalesce(a.call_expires_at,
+                                   w.called_at+p.waitlist_call_grace_minutes*interval '1 minute') AS call_expires_at,
                           coalesce(a.cancelled_at,w.cancelled_at,r.cancelled_at,
                                    CASE WHEN v.status='cancelled' THEN v.completed_at END) AS cancelled_at,
                           coalesce(a.cancellation_reason,visit_cancel.note) AS cancellation_reason,
@@ -492,6 +496,7 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                    FROM receipts a
                    LEFT JOIN reservations r ON (r.id,r.store_id)=(a.reservation_id,a.store_id)
                    LEFT JOIN waitlist_entries w ON (w.id,w.store_id)=(a.waitlist_entry_id,a.store_id)
+                   LEFT JOIN operating_policies p ON (p.id,p.store_id)=(w.policy_id,w.store_id)
                    LEFT JOIN LATERAL (
                        SELECT * FROM visits v WHERE v.store_id=a.store_id AND
                          (v.id=a.visit_id OR v.reservation_id=a.reservation_id OR v.waitlist_entry_id=a.waitlist_entry_id)

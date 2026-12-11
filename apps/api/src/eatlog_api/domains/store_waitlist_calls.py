@@ -111,14 +111,15 @@ def list_store_waitlist(
         return [dict(row) for row in conn.execute(
             """SELECT w.id AS entry_id,w.status,w.party_size,w.queue_number,
                       w.service_date,w.registered_at,w.called_at,
-                      w.called_at + interval '10 minutes' AS call_expires_at,
+                      w.called_at + p.waitlist_call_grace_minutes * interval '1 minute' AS call_expires_at,
                       statement_timestamp() AS server_now,
-                      coalesce(w.status='called' AND w.called_at + interval '10 minutes' > statement_timestamp(),false) AS can_admit,
-                      coalesce(w.status='called' AND w.called_at + interval '10 minutes' <= statement_timestamp(),false) AS can_expire,
+                      coalesce(w.status='called' AND w.called_at + p.waitlist_call_grace_minutes * interval '1 minute' > statement_timestamp(),false) AS can_admit,
+                      coalesce(w.status='called' AND w.called_at + p.waitlist_call_grace_minutes * interval '1 minute' <= statement_timestamp(),false) AS can_expire,
                       w.requested_by_account_id,
                       w.contact_snapshot,a.display_name,seat.resource_id AS table_id,
                       resource.label AS table_label,v.id AS visit_id
                FROM waitlist_entries w
+               JOIN operating_policies p ON (p.id,p.store_id)=(w.policy_id,w.store_id)
                LEFT JOIN accounts a ON a.id=w.requested_by_account_id
                LEFT JOIN LATERAL (
                    SELECT resource_id FROM seat_allocations
@@ -278,24 +279,22 @@ def blocking_allocation(conn, store_id: UUID, entry_id: UUID):
     ).fetchone()
 
 
-CALL_GRACE_MINUTES = 10
-
-
 def state(row, table_id: UUID | None = None) -> CallState:
     return CallState(
         entry_id=row["id"], store_id=row["store_id"], status=row["status"],
         called_at=row["called_at"],
-        call_expires_at=(row["called_at"] + timedelta(minutes=CALL_GRACE_MINUTES)
+        call_expires_at=(row["called_at"] + timedelta(minutes=row["waitlist_call_grace_minutes"])
                          if row["called_at"] else None),
         table_id=table_id,
     )
 
 
 def require_call_policy(row) -> tuple[int, int]:
+    grace = row["waitlist_call_grace_minutes"]
     occupancy = row["occupancy_minutes"]
-    if occupancy is None or occupancy <= 0:
+    if grace is None or grace < 0 or occupancy is None or occupancy <= 0:
         raise conflict("WAITLIST_CALL_POLICY_INCOMPLETE")
-    return CALL_GRACE_MINUTES, occupancy
+    return grace, occupancy
 
 
 def require_waiting_turn(conn, row, table_id: UUID, min_capacity: int, max_capacity: int) -> None:
@@ -386,7 +385,7 @@ def call_waitlist_entry(
             conn.execute(
                 """UPDATE pos_arrivals SET called_at=%s,call_expires_at=%s
                    WHERE store_id=%s AND waitlist_entry_id=%s""",
-                (now, now + timedelta(minutes=CALL_GRACE_MINUTES), store_id, entry_id),
+                (now, now + timedelta(minutes=grace), store_id, entry_id),
             )
             conn.execute(
                 """INSERT INTO waitlist_events

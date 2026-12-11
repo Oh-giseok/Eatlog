@@ -88,7 +88,7 @@ def load_registered_floor_plan(
 def customer_booking_transaction(store_id: UUID) -> Iterator[Connection]:
     """Use the migration's store lock before reading or updating booking rows."""
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))", (store_id,))
             yield conn
     except errors.ExclusionViolation as exc:

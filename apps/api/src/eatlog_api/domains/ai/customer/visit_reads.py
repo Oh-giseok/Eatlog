@@ -31,3 +31,32 @@ def my_visit(account_id: UUID, record_id: UUID):
     row = next((item for item in shared.load_visit_history(account_id) if item.id == record_id), None)
     return ({"status": "ok", "source": "confirmed_personal_visits", "visit": _project(row)}
             if row else {"status": "not_found", "source": "confirmed_personal_visits"})
+
+
+def reviewable_visits(account_id: UUID):
+    """Start with the same personal visit records as the customer's history screen."""
+    from .... import auth
+    visits = shared.load_visit_history(account_id)
+    with auth.connection() as conn:
+        eligible = {row["id"] for row in conn.execute(
+            """SELECT v.id FROM visits v WHERE v.id=ANY(%s::uuid[]) AND v.status IN ('arrived','completed')
+               AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.visit_id=v.id)""",
+            ([visit.id for visit in visits],)).fetchall()}
+    return {"status":"ok" if eligible else "no_results", "visits":[
+        {"visit_id":str(v.id), "store_name":v.store_name, "visited_at":v.visited_at.isoformat()}
+        for v in visits if v.id in eligible]}
+
+
+def my_review_receipts(account_id: UUID):
+    """Receipt images submitted for my reviews. These are not newly issued payment receipts."""
+    from ... import reviews
+    from .... import auth
+    rows = reviews.my_reviews({"id":account_id})
+    receipts = [(r,m) for r in rows for m in r["media"] if m["kind"]=="receipt"]
+    with auth.connection() as conn:
+        visits = {v["id"]:v for v in conn.execute(
+            """SELECT v.id,v.arrived_at,s.name FROM visits v JOIN stores s ON s.id=v.store_id
+               WHERE v.id=ANY(%s::uuid[])""", ([r["visit_id"] for r,_ in receipts],)).fetchall()}
+    return {"status":"ok" if receipts else "no_results","receipts":[
+        {"store_name":visits[r["visit_id"]]["name"],"visited_at":visits[r["visit_id"]]["arrived_at"].isoformat(),
+         "asset_id":str(m["asset_id"])} for r,m in receipts if r["visit_id"] in visits]}

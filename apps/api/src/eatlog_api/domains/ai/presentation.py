@@ -38,6 +38,7 @@ def unpack(text):
 def visible(response):
     """Use identical selection on send, idempotent retry and history restore."""
     result = dict(response)
+    result.pop("_customer_decision", None)
     names = result.pop("_display_tools", None)
     if result.get("read_views"):
         result["read_views"] = [
@@ -49,7 +50,7 @@ def visible(response):
     selected = set(names)
     show_search = bool(selected & SEARCH_TOOLS)
     result["read_views"] = [v for v in result.get("read_views") or []
-                            if v["kind"] in selected or (v["kind"] == "place_search" and show_search)
+                            if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)
                             or v.get("candidates")]
     if not show_search:
         result["store_cards"] = []

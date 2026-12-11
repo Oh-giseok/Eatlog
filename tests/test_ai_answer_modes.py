@@ -33,11 +33,12 @@ class AnswerModeTests(unittest.TestCase):
             calls.append(json.loads(request.content))
             return httpx.Response(200,json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'확인'}]}]})
         client=httpx.Client
-        with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6.1-terra'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+        with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6-luna'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
             r=agent.respond('오늘 매출 현황',[],'merchant',uuid4(),uuid4())
         self.assertEqual(calls[0]['temperature'],0.2)
         self.assertEqual(r['mode_settings']['temperatures'],[0.2])
         self.assertEqual(r['mode_settings']['requested'],'auto')
+        self.assertNotIn('applied_answer_mode',r)
 
     def test_explicit_modes_prompt_and_temperature(self):
         client=httpx.Client
@@ -46,10 +47,13 @@ class AnswerModeTests(unittest.TestCase):
             def handler(request):
                 calls.append(json.loads(request.content))
                 return httpx.Response(200,json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'방안'}]}]})
-            with self.subTest(mode=mode),patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6.1-terra'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            with self.subTest(mode=mode),patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6-luna'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
                 r=agent.respond('운영 방법 알려줘',[],'merchant',uuid4(),uuid4(),answer_mode=mode)
                 self.assertEqual([x['temperature'] for x in calls],[0.2,temp])
                 self.assertEqual(calls[1]['tool_choice'],'none')
+                self.assertEqual(calls[1]['instructions'], calls[0]['instructions'])
+                if mode in ('analysis','strategy','creative','data'):
+                    self.assertEqual(r['applied_answer_mode'],mode)
                 self.assertIn(agent.MODE_SETTINGS[mode][1],calls[0]['instructions'])
                 self.assertEqual(r['mode_settings']['temperatures'],[0.2,temp])
 

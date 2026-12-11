@@ -52,7 +52,7 @@ class BookingWriteContract:
 
 
 def resolve_reservation_target(request: ReservationRequest, original_policy_id: UUID | None) -> ReservationTarget:
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         policy_id = original_policy_id or schedule.active_policy_id(conn, request.store_id)
         plan_id = schedule.published_plan_id(conn, request.store_id, request.scheduled_start)
 
@@ -75,7 +75,7 @@ WriteContract = Annotated[BookingWriteContract, Depends(get_booking_write_contra
 
 
 def reservation_row(account_id: UUID, reservation_id: UUID):
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         row = conn.execute(
             RESERVATIONS_FOR_ACCOUNT + " AND r.id = %s", (account_id, reservation_id),
         ).fetchone()
@@ -85,7 +85,7 @@ def reservation_row(account_id: UUID, reservation_id: UUID):
 
 
 def reservation_policy_id(account_id: UUID, reservation_id: UUID) -> UUID:
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         row = conn.execute(
             "SELECT policy_id FROM reservations WHERE id = %s AND booked_by_account_id = %s",
             (reservation_id, account_id),
@@ -157,7 +157,7 @@ def get_submit_waitlist(contract: WriteContract):
     def submit(account_id: UUID, request: WaitlistRequest) -> WaitlistStatus:
         contract.require(waitlist_created_event=contract.waitlist_created_event,
                          eligible_service_date=contract.eligible_service_date)
-        with auth.connection() as conn:
+        with auth.service_connection() as conn:
             policy_id = schedule.active_policy_id(conn, request.store_id)
         entry_id = storage.store_waitlist_application(
             account_id=account_id, request=request, policy_id=policy_id,

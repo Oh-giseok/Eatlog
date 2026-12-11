@@ -5,6 +5,8 @@ from contextvars import ContextVar
 _emitter = ContextVar("ai_progress_emitter", default=None)
 
 LABELS = {
+    "external_public_search": "최신 외부 정보를 확인하고 있습니다.",
+    "research_store_data": "매장 데이터를 분석하고 있습니다.",
     "model_response": "답변을 준비하고 있어요...",
     "store_menu_settings": "매장에 등록된 메뉴와 가격을 확인하고 있어요.",
     "store_pos_menu": "현재 판매 중인 메뉴와 가격을 확인하고 있어요.",

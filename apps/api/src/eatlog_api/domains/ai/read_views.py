@@ -21,9 +21,11 @@ CUSTOMER_FIELDS = {
     "my_reservation": ("reservation",),
     "my_waitlist": ("entries", "shown", "more_results", "day", "status_filter"),
     "my_waitlist_entry": ("entry",),
+    "my_review_receipts": ("receipts",),
+    "my_reviewable_visits": ("visits",),
     "my_visits": ("visits", "shown", "more_results", "day"),
     "my_visit": ("visit",),
-    "reservation_floor_plan": ("store_id", "scheduled_start", "party_size", "tables", "more_results",
+    "reservation_floor_plan": ("store_id", "scheduled_start", "party_size", "plan_state", "canvas_width", "canvas_height", "tables", "more_results",
                                "availability_is_snapshot"),
     "reservation_available_times": ("store_id", "service_date", "timezone", "party_size",
                                     "duration_minutes", "slots", "availability_is_snapshot",
@@ -54,8 +56,12 @@ def project_customer(name, result):
 def project(name, result):
     if not isinstance(result, dict):
         return None
+    if name == "store_phone_booking_form" and result.get("status") == "ok":
+        return {"kind":name, **{k:result[k] for k in ("store_id","store_name","timezone")}}
     if name == 'store_unsettled_orders' and result.get('status') == 'ok':
         return {'kind': name, **{k: result.get(k) for k in ('unsettled_count','start_date','end_date')}}
+    if name == "store_recall_candidates" and len(result.get("entries", [])) > 1:
+        return {"kind":name, "entries":result["entries"]}
     if name == "store_active_waitlist" and result.get("status") in ("ok", "no_results"):
         return {"kind": name, **{key: result[key] for key in
                 ("status", "as_of", "timezone", "total_active", "waiting_teams", "called_teams", "offset", "more_results", "next_queue_candidate_ref",

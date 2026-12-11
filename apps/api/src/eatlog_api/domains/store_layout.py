@@ -161,7 +161,7 @@ def list_tables(store_id: UUID, account: Annotated[dict, Depends(auth.current_ac
 def create_table(store_id: UUID, request: TableCreate,
                  account: Annotated[dict, Depends(auth.current_account)]) -> dict:
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             lock_store(conn, store_id)
             authorize(conn, account["id"], store_id, "stores.settings.manage")
             table_id = uuid4()
@@ -180,7 +180,7 @@ def create_table(store_id: UUID, request: TableCreate,
 def update_table(store_id: UUID, table_id: UUID, request: TableUpdate,
                  account: Annotated[dict, Depends(auth.current_account)]) -> dict:
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             lock_store(conn, store_id)
             authorize(conn, account["id"], store_id, "stores.settings.manage")
             old = table_row(conn, store_id, table_id)

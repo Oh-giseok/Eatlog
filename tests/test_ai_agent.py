@@ -73,7 +73,7 @@ class AIChatTests(unittest.TestCase):
         conn = MagicMock(); conn.execute.return_value.fetchone.return_value = {'timezone': 'Asia/Seoul'}
         manager = MagicMock(); manager.__enter__.return_value = conn
         real_client = httpx.Client
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6-luna'}), \
              patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
              patch.object(agent.auth, 'connection', return_value=manager), \
              patch.object(agent.harness, 'dispatch', return_value=source):
@@ -98,7 +98,7 @@ class AIChatTests(unittest.TestCase):
         real_client = httpx.Client
         source = {'status': 'ok', 'date': '2026-12-09', 'waiting_teams': 1,
                   'called_teams': 0, 'estimated_minutes': None, 'basis': 'no_reliable_live_eta'}
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6-luna'}), \
              patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
              patch.object(agent.auth, 'connection', return_value=manager), \
              patch.object(agent.harness, 'dispatch', return_value=source):
@@ -124,7 +124,7 @@ class AIChatTests(unittest.TestCase):
         conn = MagicMock(); conn.execute.return_value.fetchone.return_value = {'timezone': 'Asia/Seoul'}
         manager = MagicMock(); manager.__enter__.return_value = conn
         real_client = httpx.Client
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6.1-terra'}), \
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-key', 'EATLOG_OPENAI_MODEL': 'gpt-6-luna'}), \
              patch.object(agent.httpx, 'Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
              patch.object(agent.auth, 'connection', return_value=manager), \
              patch.object(agent.harness, 'dispatch') as dispatched:
@@ -243,7 +243,7 @@ class AIChatTests(unittest.TestCase):
             return httpx.Response(200, json={"status": "completed", "output": [
                 {"type": "message", "content": [{"type": "output_text", "text": "안녕하세요."}]}]})
         real_client = httpx.Client
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6.1-terra"}), \
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6-luna"}), \
              patch.object(agent.httpx, "Client", side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))):
             self.client.post("/ai/chat", json={"mode": "customer", "message": "내 예약을 취소해 줘"})
         self.assertEqual(payloads[0]["temperature"], 0.0)
@@ -265,7 +265,7 @@ class AIChatTests(unittest.TestCase):
             return httpx.Response(200, json={"status": "completed", "output": [
                 {"type": "message", "content": [{"type": "output_text", "text": "확인해 드릴게요."}]}]})
         real_client = httpx.Client
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6.1-terra"}), \
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "gpt-6-luna"}), \
              patch.object(agent.httpx, "Client", side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handler))):
             result = self.client.post("/ai/chat", json={"mode": "customer", "message": "그건 언제야?",
                 "history": [{"role": "user", "content": "내 예약 내역 알려줘"},

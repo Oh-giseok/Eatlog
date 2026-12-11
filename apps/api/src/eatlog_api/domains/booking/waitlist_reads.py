@@ -32,7 +32,7 @@ WAITLIST_FOR_ACCOUNT = """
 
 
 def load_waitlist_status(account_id: UUID, entry_id: UUID) -> WaitlistStatus | None:
-    with auth.connection() as conn:
+    with auth.service_connection() as conn:
         row = conn.execute(
             WAITLIST_FOR_ACCOUNT + " AND w.id = %s",
             (account_id, entry_id),
