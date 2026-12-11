@@ -204,9 +204,9 @@ const appProbe=async()=>{
  menuButton.click();
  const menu = await wait(()=>doc.querySelector('.eatlog-ai-menu-popover'), 'merchant menu');
  const labels = ()=>[...menu.querySelectorAll('button')].map(b=>b.textContent.trim());
- if(labels().join('|')!=='현재 대화 삭제|새 대화 시작|파일로 저장')throw Error('menu order');
+ if(labels().join('|')!=='현재 대화 삭제|새 대화 시작|보고서 저장')throw Error('menu order');
  if(win.getComputedStyle(menu.querySelector('button')).color!=='rgb(180, 35, 24)')throw Error('delete color');
- button('파일로 저장').click();await delay();
+ button('보고서 저장').click();await delay();
  const formats = [...menu.querySelectorAll('button')].slice(3);
  const rows=[...menu.querySelectorAll('button')];
  const columns=rows.map(row=>{
@@ -221,10 +221,10 @@ const appProbe=async()=>{
  if(trailing.some(x=>x===undefined||x!==trailing[0]))throw Error('file menu download icon column');
  const colors = formats.map(b=>win.getComputedStyle(b.querySelector('svg')).color);
  if(colors.join('|')!=='rgb(180, 35, 24)|rgb(23, 94, 166)|rgb(38, 115, 72)')throw Error('file icons');
- button('파일로 저장').click();await delay();
+ button('보고서 저장').click();await delay();
  if(labels().length!==3)throw Error('collapse formats');
  const isOpen=()=>menuButton.getAttribute('aria-expanded')==='true';
- button('파일로 저장').click();await delay();
+ button('보고서 저장').click();await delay();
  doc.body.click();await delay();
  if(isOpen())throw Error('outside click');
  menuButton.click();await delay();

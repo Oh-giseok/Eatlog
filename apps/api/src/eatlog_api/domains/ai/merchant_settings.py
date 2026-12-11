@@ -1,4 +1,5 @@
 """Prepare staff setting changes against the same locked records as the settings screen."""
+import hashlib
 from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 from .. import store_hours as hours, store_layout as layout, store_menu as menu
 from .. import store_policies as policies, store_settings as settings
 from ..store_visit_writes import authorize
+from .. import store_campaigns as campaigns, store_memberships as memberships
 
 
 class Proposal(BaseModel):
@@ -80,8 +82,32 @@ class Weekly(Proposal):
     periods: list[hours.WeeklyPeriod] = Field(max_length=70)
 
 
-adapter = TypeAdapter(Annotated[Basic | AddMenu | EditMenu | DeleteMenu | AddTable | EditTable | ChangePolicy | ExceptionDay | DeleteException | Weekly, Field(discriminator="action")])
-MESSAGES = {"delete_menu_item":"메뉴가 삭제되었습니다.","update_settings":"매장 기본 정보가 변경되었습니다.", "create_menu_item":"메뉴가 등록되었습니다.",
+class EarnRate(Proposal):
+    action: Literal["update_membership_earn_rate"]
+    changes: memberships.MembershipSettings
+
+
+class Visibility(Proposal):
+    action: Literal["set_campaign_app_visibility"]
+    campaign_title: str = Field(min_length=1, max_length=120)
+    app_visible: bool
+
+
+class IssueCampaign(Proposal):
+    action: Literal["issue_campaign_coupons"]
+    campaign_title: str = Field(min_length=1, max_length=120)
+    audience: Literal["all_active_unissued_members"]
+    coupon: campaigns.CouponTerms
+
+
+BENEFIT_PERMISSIONS = {"update_membership_earn_rate": "stores.settings.manage",
+                       "set_campaign_app_visibility": "crm.campaigns.write", "issue_campaign_coupons": "crm.campaigns.write"}
+
+
+adapter = TypeAdapter(Annotated[EarnRate | Visibility | IssueCampaign | Basic | AddMenu | EditMenu | DeleteMenu | AddTable | EditTable | ChangePolicy | ExceptionDay | DeleteException | Weekly, Field(discriminator="action")])
+MESSAGES = {"update_membership_earn_rate":"멤버십 적립 기준이 변경되었습니다.",
+            "set_campaign_app_visibility":"캠페인 앱 공개 설정이 변경되었습니다.",
+            "issue_campaign_coupons":"확인한 회원에게 캠페인 쿠폰이 발급되었습니다.", "delete_menu_item":"메뉴가 삭제되었습니다.","update_settings":"매장 기본 정보가 변경되었습니다.", "create_menu_item":"메뉴가 등록되었습니다.",
             "update_menu_item":"메뉴 정보가 수정되었습니다.", "create_table":"테이블이 등록되었습니다.",
             "update_table":"테이블 정보가 변경되었습니다.", "publish_policy":"운영 정책이 변경되었습니다.",
             "put_exception":"예외 영업일이 저장되었습니다.", "delete_exception":"예외 영업일이 삭제되었습니다.",
@@ -89,8 +115,53 @@ MESSAGES = {"delete_menu_item":"메뉴가 삭제되었습니다.","update_settin
 POLICY_FIELDS = (*PolicyChanges.model_fields, "confirmation_mode", "booking_unit")
 
 
+def benefit_preview(conn, store_id, account_id, proposal):
+    from .write_prepare import existing_preview
+    authorize(conn, account_id, store_id, BENEFIT_PERMISSIONS[proposal.action])
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    if isinstance(proposal, EarnRate):
+        store = conn.execute("SELECT name,membership_earn_rate_bps FROM stores WHERE id=%s FOR UPDATE", (store_id,)).fetchone()
+        before = {"매장": store["name"], "적립률 (bp, 100bp=1%)": store["membership_earn_rate_bps"]}
+        after = {**before, "적립률 (bp, 100bp=1%)": proposal.changes.earn_rate_bps}
+        return existing_preview(proposal.action, "향후 적립 기준 변경 확인", before, after), proposal, None
+    rows = conn.execute("""SELECT *,statement_timestamp() AS observed FROM store_campaigns
+                        WHERE store_id=%s AND title=%s AND status<>'cancelled' ORDER BY id FOR UPDATE""",
+                        (store_id, proposal.campaign_title)).fetchall()
+    if len(rows) != 1:
+        raise HTTPException(409, detail={"code":"AI_CAMPAIGN_TARGET_AMBIGUOUS"})
+    row = rows[0]
+    before = {"캠페인": row["title"], "상태": row["status"], "종료": row["ends_at"], "공개": row["app_visible"]}
+    after = dict(before)
+    model = None
+    if isinstance(proposal, Visibility):
+        if proposal.app_visible and (row["status"] != "active" or row["ends_at"] <= row["observed"]):
+            raise HTTPException(409, detail={"code":"CAMPAIGN_NOT_PUBLISHABLE"})
+        after["공개"] = proposal.app_visible
+    else:
+        if row["ends_at"] <= row["observed"]:
+            raise HTTPException(409, detail={"code":"CAMPAIGN_ENDED"})
+        targets = conn.execute("""SELECT m.id FROM store_memberships m WHERE m.store_id=%s AND m.status='active'
+                AND NOT EXISTS (SELECT 1 FROM issued_coupons c WHERE c.store_id=m.store_id AND c.membership_id=m.id
+                                AND c.campaign_id=%s) ORDER BY m.id LIMIT 101 FOR UPDATE OF m""", (store_id,row["id"])).fetchall()
+        if not 1 <= len(targets) <= 100:
+            raise HTTPException(409, detail={"code":"AI_CAMPAIGN_RECIPIENT_SCOPE"})
+        ids = [m["id"] for m in targets]
+        model = campaigns.CampaignIssue(coupon=proposal.coupon, member_ids=ids)
+        terms = campaigns.checked_terms(model.coupon, ids)
+        if row["coupon_name"] is not None and (row["coupon_name"],row["discount_amount"],row["minimum_payment_amount"]) != terms:
+            raise HTTPException(409, detail={"code":"CAMPAIGN_COUPON_TERMS_LOCKED"})
+        after.update({"수신 대상":"이 캠페인 쿠폰 발급 이력이 없는 활성 회원 전체", "회원 수":len(ids),
+                      "쿠폰":terms[0], "할인액":terms[1], "최소 결제액":terms[2]})
+    preview = existing_preview(proposal.action, "캠페인 변경 확인", before, after)
+    signature = [str(row["id"]),str(row["updated_at"])] + ([str(member) for member in model.member_ids] if model else [])
+    preview["scope_digest"] = hashlib.sha256("|".join(signature).encode()).hexdigest()
+    return preview, proposal, (row["id"], model)
+
+
 def prepare(conn, store_id, account_id, request, key):
     from .write_prepare import existing_preview
+    if request.get("action") in BENEFIT_PERMISSIONS:
+        return benefit_preview(conn, store_id, account_id, adapter.validate_python(request))
     authorize(conn, account_id, store_id, "stores.settings.read")
     staff = authorize(conn, account_id, store_id, "stores.settings.manage")
     store = settings.read_settings(conn, store_id, staff["role_code"])
@@ -100,6 +171,9 @@ def prepare(conn, store_id, account_id, request, key):
     target = store["name"]
     model = getattr(proposal, "changes", None)
     changes = model.model_dump(exclude_unset=True) if model else {}
+    if isinstance(proposal, (AddMenu, EditMenu, DeleteMenu)):
+        # The menu service uses this same transaction lock when moving the representative flag.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
     if "image_asset_id" in changes:
         raise HTTPException(422, detail={"code":"USE_MENU_IMAGE_SCREEN"})
     if isinstance(proposal, Basic):
@@ -150,6 +224,16 @@ def prepare(conn, store_id, account_id, request, key):
         target = "·".join("월화수목금토일"[d] for d in sorted(days)) + (" 영업시간" if proposal.period_kind=="open" else " 브레이크타임")
         old = {"periods":describe([r for r in current if selected(r)])}
         changes = {"periods":describe(additions)}
+    if isinstance(proposal, (AddMenu, EditMenu)) and changes.get("is_representative"):
+        current = conn.execute("SELECT id, name FROM menu_items WHERE store_id=%s AND is_representative",
+                               (store_id,)).fetchone()
+        old = {**old, "기존 대표 메뉴": f"{current['name']} ({current['id']})" if current else "없음"}
+        changes["기존 대표 메뉴"] = changes.get("name", target)
+    elif old.get("is_representative") and (
+        isinstance(proposal, DeleteMenu) or changes.get("is_active") is False
+        or changes.get("currency", old.get("currency")) != "KRW"
+    ):
+        changes["is_representative"] = False
     before = {"store_name":store["name"], "target_name":target, **{k:old.get(k) for k in changes}}
     after = {**before, **changes}
     return existing_preview(action, "매장 설정 변경 확인", before, after), proposal, model
@@ -158,7 +242,13 @@ def prepare(conn, store_id, account_id, request, key):
 def execute(conn, store_id, account_id, request, key):
     _, p, model = prepare(conn, store_id, account_id, request, key)
     account = {"id":account_id}
-    if isinstance(p, Basic):
+    if isinstance(p, EarnRate):
+        memberships.update_membership_settings(store_id, p.changes, account)
+    elif isinstance(p, Visibility):
+        campaigns.change_app_visibility(store_id, model[0], campaigns.CampaignAppVisibility(app_visible=p.app_visible), account)
+    elif isinstance(p, IssueCampaign):
+        campaigns.issue_campaign(store_id, model[0], model[1], account)
+    elif isinstance(p, Basic):
         settings.update_settings(store_id,model,account)
     elif isinstance(p, AddMenu):
         menu.create_menu_item(store_id,model,account)

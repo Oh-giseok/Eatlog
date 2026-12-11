@@ -36,7 +36,9 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
   });
   const [sessions, setSessions] = React.useState<ConversationRecord[]>([]);
   const [previews, setPreviews] = React.useState<Record<string, Preview>>({});
-  const [selectedId, setSelectedId] = React.useState('');
+  const target = new URLSearchParams(window.location.search);
+  const targetRecord = target.get("record_id");
+  const [selectedId, setSelectedId] = React.useState(() => target.get('record_id') ?? '');
   const [query, setQuery] = React.useState('');
   const [refresh, setRefresh] = React.useState(0);
   const [listLoading, setListLoading] = React.useState(true);
@@ -72,7 +74,7 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
     setListLoading(true); setListError(''); setPreviewError(false);
     const base = `/stores/${encodeURIComponent(storeId)}/crm/ai-conversations`;
     void Promise.all([
-      bookingRequest<ConversationRecord[]>(`${base}/records`, { signal: controller.signal }),
+      bookingRequest<ConversationRecord[]>(`${base}/records` + (targetRecord ? "?selected_record="+encodeURIComponent(targetRecord) : ""), { signal: controller.signal }),
       bookingRequest<Folder[]>(`${base}/folders`, { signal: controller.signal }),
     ]).then(([rows, availableFolders]) => {
       if (controller.signal.aborted) return;
@@ -85,7 +87,7 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
     }).catch(cause => { if (!controller.signal.aborted) setListError(errorText(cause)); })
       .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
     return () => controller.abort();
-  }, [storeId, refresh]);
+  }, [storeId, refresh, targetRecord]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -297,7 +299,7 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
           <Divider />
           <Stack spacing={2} sx={{ pt: 2, flex: 1, minHeight: 0 }}>
             {!selected.conversation_available && <Alert severity="warning" sx={{ bgcolor: '#FFF8E8', color: '#805500' }}>대화 내용 열람 불가 · 보관 기간이 지났거나 대화가 삭제되었습니다.</Alert>}
-            <ReportArtifacts key={accountId + storeId + selected.id} storeId={storeId} recordId={selected.id} />
+            <ReportArtifacts key={accountId + storeId + selected.id} storeId={storeId} recordId={selected.id} highlight={target.get("record_id") === selected.id ? {report_id:target.get("report_id") ?? "", format:target.get("format") ?? ""}:undefined} />
           </Stack>
         </> : <Box sx={centeredEmpty}><CrmEmptyState
           title={!listLoading && !listError && !checkingPreviews && !conversations.length ? '저장된 대화 기록이 없습니다.' : '산출물을 확인할 대화를 선택해 주세요.'}

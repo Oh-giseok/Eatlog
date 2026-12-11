@@ -2,7 +2,9 @@ import * as React from 'react';
 import { Alert, Box, Button, Card, Dialog, SvgIcon, Stack, Typography } from '@mui/material';
 import { bookingRequest } from './crm-booking-data';
 
-type FileRow = { report_id: string; format: 'pdf' | 'docx' | 'json'; filename: string; created_at: string };
+import type { ReportLookup } from "./ai-chat-client";
+
+type FileRow = { record_id?:string; report_id: string; conversation_title?:string; format: 'pdf' | 'docx' | 'json'; filename: string; created_at: string };
 type Report = {
   report_title: string; store_name: string; summary: string;
   analysis_sections: { heading: string; body: string }[];
@@ -94,48 +96,80 @@ function Preview({ file, url, close }: { file: FileRow; url: string; close: () =
   </Dialog>;
 }
 
-export function ReportArtifacts({storeId, recordId}: {storeId:string; recordId:string}) {
+export function ReportFormatChoice({disabled,save}:{disabled:boolean;save:(format:string)=>void}) {
+  const [selected,setSelected] = React.useState('');
+  return <Card variant="outlined" sx={{p:1.5}}><Stack spacing={1}>
+    <Typography fontWeight={700}>보고서 파일 형식 선택</Typography>
+    {Object.entries(formats).map(([key,{name,color}]) => <Button key={key} disabled={disabled} aria-pressed={selected===key}
+      variant={selected===key?'contained':'outlined'} onClick={()=>setSelected(key)}
+      startIcon={<Box sx={{color:selected===key?'white':color}}><ArtifactIcon name="file"/></Box>}>
+      {name} · {{pdf:'열람 및 공유용 보고서',docx:'편집 가능한 보고서',json:'구조화된 분석 데이터'}[key]}</Button>)}
+    <Button disabled={!selected || disabled} variant="contained" onClick={()=>save(selected)}>저장</Button>
+    <Typography variant="caption">저장된 보고서는 분석 리포트의 분석 산출물에서 확인하실 수 있습니다.</Typography>
+  </Stack></Card>;
+}
+
+type FileRef = {report_id:string;format:string;formats?:readonly string[]};
+export function ReportArtifacts({storeId, recordId, only, lookup, highlight}: {
+  storeId:string;recordId:string;only?:FileRef;lookup?:ReportLookup;highlight?:FileRef;
+}) {
+  const targetCard = React.useRef<HTMLDivElement>(null);
   const [files,setFiles] = React.useState<FileRow[] | null>(null);
   const [error,setError] = React.useState(false);
   const [opened,setOpened] = React.useState<FileRow | null>(null);
   const [revision,refresh] = React.useReducer(n => n + 1,0);
-  const path = '/stores/' + encodeURIComponent(storeId) + '/crm/ai-conversations/records/' + encodeURIComponent(recordId) + '/artifacts';
+  const root = '/stores/'+encodeURIComponent(storeId)+'/crm/ai-conversations';
+  const recordPath = (id:string) => root+'/records/'+encodeURIComponent(id)+'/artifacts';
+  const params = new URLSearchParams({current:recordId});
+  if (lookup?.format) params.set('fmt',lookup.format);
+  if (lookup?.query) params.set('q',lookup.query);
+  if (lookup?.day) params.set('day',lookup.day);
+  if (lookup?.current_only) params.set('local_only','true');
+  const path = lookup ? root+'/artifacts?'+params : recordPath(recordId);
   React.useEffect(() => {
     const controller = new AbortController();
     setError(false); setFiles(null);
     bookingRequest<FileRow[]>(path,{signal:controller.signal}).then(rows => {
-      if (!controller.signal.aborted) setFiles(rows);
+      if (!controller.signal.aborted) setFiles(only ? rows.filter(row => row.report_id === only.report_id && (only.formats ?? [only.format]).includes(row.format)) : lookup?.match_report ? rows.filter(row => row.report_id === lookup.match_report) : rows);
     }).catch(() => { if (!controller.signal.aborted) { setError(true); setOpened(null); } });
     return () => controller.abort();
-  },[path,revision]);
+  },[path,revision,only?.report_id,only?.format,only?.formats,lookup?.match_report]);
   React.useEffect(() => {
-    const saved = (e: Event) => { if ((e as CustomEvent).detail === recordId) refresh(); };
+    const saved = (e: Event) => { if (lookup || (e as CustomEvent).detail === recordId) refresh(); };
     window.addEventListener('eatlog:report-saved',saved);
     return () => window.removeEventListener('eatlog:report-saved',saved);
-  },[recordId]);
-  const url = (f: FileRow) => '/api'+path+'/'+encodeURIComponent(f.report_id)+'/'+f.format;
+  },[recordId,lookup]);
+  React.useEffect(() => {
+    if (files && highlight) targetCard.current?.scrollIntoView({block:"nearest"});
+  },[files,highlight?.report_id,highlight?.format]);
+  const url = (f: FileRow) => '/api'+recordPath(f.record_id ?? recordId)+'/'+encodeURIComponent(f.report_id)+'/'+f.format;
   return <Stack spacing={1.25} aria-label="저장된 분석 산출물" sx={{minHeight:0,minWidth:0,overflowY:"auto",pr:.5,pb:.5,"& > *":{flexShrink:0}}}>
     {error ? <Alert severity="warning">산출물 목록을 확인할 수 없습니다. <Button onClick={refresh}>다시 시도</Button></Alert>
       : files === null ? <Typography>목록을 불러오는 중입니다.</Typography>
-      : !files.length ? <Typography color="text.secondary">이 대화에 저장된 산출물이 없습니다</Typography>
+      : !files.length ? <Typography color="text.secondary">{lookup ? "조건에 맞는 저장된 보고서가 없습니다." : "이 대화에 저장된 산출물이 없습니다"}</Typography>
       : files.map(file => {
         const {name, color, tint} = formats[file.format];
-        const selected = opened?.report_id === file.report_id && opened.format === file.format;
-        return <Card key={url(file)} variant="outlined" sx={{ flexShrink: 0, borderRadius: 2, p: 1.5,
+        const selected = (opened ?? highlight)?.report_id === file.report_id && (opened ?? highlight)?.format === file.format;
+        const target = new URLSearchParams({mode:'crm',store_id:storeId,crm_menu:'reports',record_id:file.record_id ?? recordId,report_id:file.report_id,format:file.format});
+        return <Card key={url(file)} data-report-id={file.report_id} data-report-format={file.format}
+          ref={highlight?.report_id===file.report_id && highlight.format===file.format ? targetCard : undefined} variant="outlined" sx={{ flexShrink: 0, borderRadius: 2, p: 1.5,
           borderColor: selected ? '#315573' : '#d9e1e8', bgcolor: selected ? '#f2f6fa' : 'white' }}>
           <Stack direction="row" spacing={1.5} alignItems="flex-start">
             <Box sx={{display:'grid',placeItems:'center',width:38,height:42,flexShrink:0,color,bgcolor:tint,borderRadius:1.5}}>
               <ArtifactIcon name="file"/>
             </Box>
             <Box sx={{minWidth:0}}>
+              {only && <Typography variant="caption">보고서 저장 완료</Typography>}
+              {lookup && file.conversation_title && <Typography variant="caption">{file.conversation_title}</Typography>}
               <Typography variant="subtitle2" fontWeight={700} sx={{overflowWrap:'anywhere',color:'#10283e'}}>{file.filename}</Typography>
               <Typography variant="caption" color="text.secondary">{name} · <time dateTime={file.created_at}>{new Date(file.created_at).toLocaleString('ko-KR')}</time></Typography>
             </Box>
           </Stack>
           <Stack direction="row" useFlexGap flexWrap="wrap" spacing={1} mt={1.25}>
-            <Button size="small" variant={selected ? 'contained' : 'outlined'} aria-pressed={selected}
-              startIcon={<ArtifactIcon name="open"/>} onClick={()=>setOpened(file)}>열기</Button>
-            <Button size="small" component="a" href={url(file)} download startIcon={<ArtifactIcon name="download"/>}>다운로드</Button>
+            {!only && !lookup && <Button size="small" variant={selected ? 'contained' : 'outlined'} aria-pressed={selected}
+              startIcon={<ArtifactIcon name="open"/>} onClick={()=>setOpened(file)}>열기</Button>}
+            {(only || lookup) && <Button fullWidth variant="contained" sx={{bgcolor:'#10283e'}} component="a" href={'/?'+target}>분석 산출물로 이동</Button>}
+            {!only && !lookup && <Button size="small" component="a" href={url(file)} download startIcon={<ArtifactIcon name="download"/>}>다운로드</Button>}
           </Stack>
         </Card>;
       })}

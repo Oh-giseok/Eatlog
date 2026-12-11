@@ -64,6 +64,8 @@ def authorize_action(conn, account_id, store_id, action):
         authorize(conn,account_id,store_id,"crm.notes.read")
     if action in merchant_records.ACTIONS:
         return authorize(conn,account_id,store_id,merchant_records.ACTIONS[action][0])
+    if action in merchant_settings.BENEFIT_PERMISSIONS:
+        return authorize(conn, account_id, store_id, merchant_settings.BENEFIT_PERMISSIONS[action])
     if action in merchant_settings.MESSAGES:
         authorize(conn,account_id,store_id,"stores.settings.read")
         return authorize(conn, account_id, store_id, "stores.settings.manage")

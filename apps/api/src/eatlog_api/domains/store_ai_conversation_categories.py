@@ -1,3 +1,4 @@
+from typing import Literal
 """Store CRM folder labels for the current account's merchant AI conversations."""
 
 from typing import Annotated
@@ -131,7 +132,7 @@ def require_record(conn, session_id: UUID, account_id: UUID, store_id: UUID):
 
 
 @router.get("/records")
-def list_records(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
+def list_records(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)], selected_record: UUID | None = None):
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reports.read")
         return conn.execute(
@@ -140,8 +141,8 @@ def list_records(store_id: UUID, account: Annotated[dict, Depends(auth.current_a
                FROM crm_ai_conversation_records r
                LEFT JOIN ai_sessions s ON s.id=r.source_session_id
                WHERE r.account_id=%s AND r.store_id=%s AND r.has_messages
-               ORDER BY r.created_at DESC,r.id DESC LIMIT 500""",
-            (account["id"], store_id),
+               ORDER BY (r.id=%s) DESC NULLS LAST,r.created_at DESC,r.id DESC LIMIT 500""",
+            (account["id"], store_id, selected_record),
         ).fetchall()
 
 
@@ -210,22 +211,44 @@ def list_artifacts(store_id: UUID, record_id: UUID, account: Annotated[dict, Dep
     with auth.connection() as conn, conn.transaction():
         require_record(conn, record_id, account["id"], store_id)
         authorize(conn, account["id"], store_id, "reports.read")
-        rows = conn.execute("""SELECT r.id AS report_id, f.format, f.filename, f.created_at,
-            r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
-            JOIN crm_ai_saved_report_files f ON f.report_id=r.id WHERE r.conversation_record_id=%s
-            ORDER BY f.created_at DESC,r.id DESC,f.format""",(record_id,)).fetchall()
-        visible = []
-        for row in rows:
-            try:
-                artifacts.check_scope(conn, account["id"], store_id, row.pop("required_permissions"), row.pop("required_actions"))
-            except HTTPException as exc:
-                if exc.status_code != 403:
-                    raise
-            else:
-                visible.append(row)
-        if rows and not visible:
-            raise HTTPException(403, detail={"code":"STORE_ACCESS_DENIED"})
-        return visible
+        return visible_files(conn, account["id"], store_id, record_id=record_id)
+
+
+@router.get("/artifacts")
+def find_artifacts(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)], response: Response,
+                   fmt: artifacts.Format | None = None, q: str = "", day: Literal["오늘","어제"] | None = None,
+                   current: UUID | None = None, local_only: bool = False):
+    response.headers["Cache-Control"] = "private, no-store"
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "reports.read")
+        return visible_files(conn,account["id"],store_id,fmt=fmt,q=q[:100],day=day,current=current,record_id=current if local_only else None)
+
+
+def visible_files(conn, owner, store_id, *, record_id=None, fmt=None, q="", day=None, current=None):
+    rows = conn.execute("""SELECT rec.id AS record_id,r.id AS report_id,r.report_title,rec.title AS conversation_title,f.format,f.filename,f.created_at,
+        r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
+        JOIN crm_ai_saved_report_files f ON f.report_id=r.id
+        JOIN crm_ai_conversation_records rec ON rec.id=r.conversation_record_id
+        JOIN stores s ON s.id=rec.store_id
+        WHERE rec.account_id=%s AND rec.store_id=%s AND (%s::uuid IS NULL OR rec.id=%s)
+          AND (%s::text IS NULL OR f.format=%s)
+          AND (%s::int IS NULL OR (f.created_at AT TIME ZONE s.timezone)::date=(now() AT TIME ZONE s.timezone)::date-%s::int)
+        ORDER BY (rec.id=%s) DESC NULLS LAST,f.created_at DESC,r.id DESC,f.format""",
+        (owner,store_id,record_id,record_id,fmt,fmt,{"오늘":0,"어제":1}.get(day),{"오늘":0,"어제":1}.get(day),current)).fetchall()
+    if q:
+        rows = [row for row in rows if all(token.casefold() in (row["report_title"]+" "+row["filename"]+" "+(row["conversation_title"] or "")).casefold() for token in q.split())]
+    visible = []
+    for row in rows:
+        try:
+            artifacts.check_scope(conn, owner, store_id, row.pop("required_permissions"), row.pop("required_actions"))
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+        else:
+            visible.append(row)
+    if rows and not visible:
+        raise HTTPException(403, detail={"code":"STORE_ACCESS_DENIED"})
+    return visible
 
 
 @router.get("/records/{record_id}/artifacts/{report_id}/{fmt}")

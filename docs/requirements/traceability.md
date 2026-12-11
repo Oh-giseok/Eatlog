@@ -292,3 +292,21 @@ M16 매장 플로팅 헤더는 기존 대화를 불러와도 `EatLog 매장 AI`�
 M16 매장 플로팅 창은 네이비 헤더를 클릭하여 대화 본문을 접거나 펼친다. 헤더 드래그는 위치만 이동하며 기본 크기 복원은 접힌 창도 펼친다. 활성 대화와 승인 카드는 마운트 상태를 유지한다. 기존 브라우저 회귀에서 메뉴 분리와 입력창 보존을 확인한다.
 
 M16 분석 산출물은 매장 AI의 기존 파일 저장에서 생성하고, 분석 리포트의 대화 카드에서 조회한다. 기존 세션 보고서 POST가 `crm_ai_saved_reports`와 `crm_ai_saved_report_files`에 판본과 선택 형식을 저장한다. CRM 대화 기록의 `records/{record_id}/artifacts` GET은 목록을, 하위 `{report_id}/{fmt}` GET은 저장한 파일 또는 미리보기를 반환한다. 원문 만료·삭제 후 보관, 재저장, 동시 요청, 권한 회수는 `tests/test_ai_sessions_db.py`, 대화 카드별 표시와 형식별 미리보기는 `tests/ai-gallery-browser.test.mjs`에서 검증한다.
+
+M16 매장 채팅의 명시적 보고서 저장 요청은 서버 세션의 분석 메시지만 대상으로 삼는다. 형식 선택 메시지와 저장 안내는 분석 스냅샷에서 제외한다. 형식 선택은 마지막 대화 카드에 바인딩하며 저장 결과는 0039 산출물과 기존 권한별 목록·미리보기·원본 API를 사용한다. tests/test_ai_sessions_db.py에서 형식별 저장, 재시도, 만료된 선택 및 접근 차단을 검증한다.
+
+M16 보고서 재저장 — 매장 채팅·저장 메뉴 → 세션 보고서 저장 → crm_ai_saved_reports 및 crm_ai_saved_report_files. 분석 내용 변경은 새 ID, 생성 버전 변경은 기존 ID에서 저장 형식 전체 원자적 갱신. 동일 버전 재사용·오프라인 갱신·롤백·읽기 무변경은 세션 DB 회귀 테스트에서 확인한다.
+
+M16 분석 보고서 — 0039의 명시적 저장과 산출물 조회 경로 재사용. 대화 근거 → 공통 보고서 JSON → PDF·DOCX, 저장 완료 카드 → CRM 대화·파일 선택. 결제 구성 검증, 근거 불충분 처리, 주제별 지표 및 출력 일관성은 test_ai_conversation_reports에서 검증한다.
+
+- M16 매장 챗봇 보고서 후속 저장은 세션 대화와 저장 영수증을 Function Calling에 제공하고 서버에서 참조 판본·잔여 형식을 확인한다. 0039 저장본과 파일을 한 트랜잭션으로 처리한다. 검증은 `tests/test_ai_sessions_db.py`의 복수 형식·반복 요청 시나리오를 사용한다.
+
+- M16 보고서 저장 → 분석 턴·도구 근거 → 공통 보고서 내용 검증 → 0039 저장 및 세 형식 렌더링. 주제별 원문 보존·수치 충돌·자료 부족 검증은 tests/test_ai_report_content.py에서 수행한다.
+
+- M16 매장 맞춤 상담의 내부 READ·공개 검색 선택 및 보고서 근거 범위는 [도구별 보고서 대조표](../architecture/ai-report-tool-coverage.md) 참조. 외부 자료 카드는 실제 검색 결과를 저장하고 동일한 근거를 0039 산출물에 사용한다.
+
+### C13·M16 에이전트 복합 실행 및 재전송
+
+매장 채팅의 조회 → 공개 근거 확인 → 보고서 저장 → 기존 출처 확인 흐름과 고객·매장 승인 경로는 [0040 실행 구조·검증](../architecture/ai-agent-harness-audit-1211.md) 및 [모델 도구 목록](../architecture/ai-agent-tool-inventory-0040.md)을 참조한다. 서버 세션 메시지 API, ai_turns·ai_messages 및 crm_ai_saved_reports·crm_ai_saved_report_files의 연결과 두 탭 재전송은 tests/test_ai_sessions_db.py에서 검증한다.
+
+M16 매장 AI 승인 카드에서 캠페인 쿠폰 발급, 앱 공개, 멤버십 적립 기준 변경을 기존 업무 서비스로 실행한다. 고객 웨이팅과 매장 승인, 외부 출처 재사용, 기간별 산출물 표 검증은 [실행 검증 기록](../architecture/ai-agent-live-validation-1211.md)을 참조한다.

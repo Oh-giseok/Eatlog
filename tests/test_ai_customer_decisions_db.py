@@ -189,7 +189,7 @@ class CustomerDecisionsDB(TestCase):
         # Separate test schema per case. Compare committed business rows without including AI turns or audit.
         tables=("stores","operating_policies","operating_hours","operating_exceptions","seating_resources",
                 "menu_items","reservations","waitlist_entries","visits","seat_allocations","sales_orders","sales_order_items",
-                "reviews","review_replies","complaints","complaint_messages","customer_notes")
+                "reviews","review_replies","complaints","complaint_messages","customer_notes","store_campaigns","issued_coupons")
         with self.connect() as conn:
             return {table:conn.execute(sql.SQL("SELECT md5(COALESCE(string_agg(r::text, '|' ORDER BY r::text), '')) AS hash FROM {} r").format(
                 sql.Identifier(table))).fetchone()["hash"] for table in tables}
@@ -240,6 +240,50 @@ class CustomerDecisionsDB(TestCase):
                 original=current
 
         return prepare,apply
+
+    def test_representative_menu_changed_after_preview_requires_new_approval(self):
+        prepare, apply = self.staff_owner()
+        for index in range(3):
+            apply(prepare("create_menu_item", changes={
+                "name": f"대표 메뉴 검수 {index}", "current_price": "5000", "is_representative": index == 0,
+            }))
+        with self.connect() as conn:
+            ids = [row["id"] for row in conn.execute("SELECT id FROM menu_items ORDER BY name")]
+        decision = prepare("update_menu_item", menu_id=str(ids[2]), changes={"is_representative": True})
+        with self.connect() as conn:
+            conn.execute("UPDATE menu_items SET is_representative=false WHERE id=%s", (ids[0],))
+            conn.execute("UPDATE menu_items SET is_representative=true WHERE id=%s", (ids[1],))
+        response = self.client.post(decision, json={"decision": "confirm", "store_id": str(self.store)})
+        self.assertEqual(response.json()["state"], "changed", response.text)
+        with self.connect() as conn:
+            chosen = conn.execute("SELECT id FROM menu_items WHERE is_representative").fetchone()["id"]
+        self.assertEqual(chosen, ids[1])
+
+    def test_campaign_and_membership_policy_approval(self):
+        prepare, apply = self.staff_owner()
+        apply(prepare("update_membership_earn_rate", changes={"earn_rate_bps": 275}))
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT membership_earn_rate_bps FROM stores WHERE id=%s",(self.store,)).fetchone()["membership_earn_rate_bps"],275)
+        def member():
+            with self.connect() as conn:
+                customer = uuid4()
+                conn.execute("INSERT INTO store_customers(id,store_id,status,display_name) VALUES (%s,%s,'active','검수 회원')",(customer,self.store))
+                conn.execute("INSERT INTO store_memberships(id,store_id,store_customer_id,phone_lookup_hash,registered_by_account_id) VALUES (%s,%s,%s,%s,%s)",
+                             (uuid4(),self.store,customer,uuid4().hex*2,self.account))
+        now=datetime.now(UTC)
+        response=self.client.post(f"/stores/{self.store}/campaigns",json={"request_key":str(uuid4()),"title":"지역 회원 검수","starts_at":now.isoformat(),
+                "ends_at":(now+timedelta(days=3)).isoformat()})
+        self.assertEqual(response.status_code,201,response.text)
+        member()
+        params={"campaign_title":"지역 회원 검수","audience":"all_active_unissued_members","coupon":{"name":"회원 할인","discount_amount":100,"minimum_payment_amount":500}}
+        pending=prepare("issue_campaign_coupons",**params)
+        member()
+        apply(pending,"changed")
+        apply(prepare("issue_campaign_coupons",**params))
+        apply(prepare("set_campaign_app_visibility",campaign_title="지역 회원 검수",app_visible=True))
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM issued_coupons").fetchone()["n"],2)
+            self.assertTrue(conn.execute("SELECT app_visible FROM store_campaigns").fetchone()["app_visible"])
 
     def test_staff_pos_and_walkin(self):
         prepare,apply=self.staff_owner()

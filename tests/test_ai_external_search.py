@@ -21,6 +21,17 @@ class ExternalResearchTests(unittest.TestCase):
         self.assertEqual(research.research_topic("다른 사례 더 알려줘", history), research.PublicTopic.MARKETING)
         self.assertIsNone(research.research_topic("오늘 매출은?", history))
 
+    def test_current_season_rejects_old_event_with_current_sidebar(self):
+        from datetime import datetime, timezone
+        year = datetime.now(timezone.utc).year
+        rows = [{"title":f"{year-1} 연말 음식점 행사", "content":f"다른 기사 {year}", "url":"https://example.com/old"},
+                {"title":f"{year} 여름 음식점 행사", "content":"수박 특선", "url":"https://example.com/summer"},
+                {"title":f"{year} 연말 음식점 행사", "content":"송년 행사", "url":"https://example.com/current"}]
+        with patch.dict(os.environ,TAVILY_API_KEY="fixture"):
+            result = research.fetch_public_sources(research.PublicTopic.EVENTS,terms=("연말",),
+                transport=httpx.MockTransport(lambda _: httpx.Response(200,json={"results":rows})))
+        self.assertEqual([r["url"] for r in result],["https://example.com/current"])
+
     def test_scoped_tools(self):
         self.assertNotIn(research.TOOL, harness.registry("customer", research=True))
         self.assertNotIn(research.TOOL, harness.registry("merchant"))
@@ -39,6 +50,26 @@ class ExternalResearchTests(unittest.TestCase):
         self.assertEqual(len(result[0]["excerpt"]), 420)
         self.assertEqual(requests, [{"query":research.PublicTopic.MENU_PRICES.value, "search_depth":"basic",
                                     "max_results":5, "include_answer":False,"include_raw_content":False,"auto_parameters":False}])
+
+    def test_recent_policy_evidence_discards_stale_and_low_relevance_results(self):
+        from datetime import datetime, timedelta, timezone
+        today = datetime.now(timezone.utc).date()
+
+        def item(host, days, score):
+            return {"url": "https://" + host + "/policy", "title": "정책 자료", "content": "공개 안내",
+                    "published_date": (today - timedelta(days=days)).isoformat(), "score": score}
+
+        def reply(request):
+            self.assertIn(str(today.year), json.loads(request.content)["query"])
+            return httpx.Response(200, json={"results": [
+                item("news.example.org", 1, .99), item("example.go.kr", 5, .85),
+                item("old.example.org", 500, .99), item("other.example.org", 0, .12),
+            ]})
+
+        with patch.dict(os.environ, TAVILY_API_KEY="fixture"):
+            results = research.fetch_public_sources(research.PublicTopic.POLICY, transport=httpx.MockTransport(reply))
+        self.assertEqual([source["url"] for source in results],
+                         ["https://example.go.kr/policy", "https://news.example.org/policy"])
 
     def test_provider_errors_have_no_retry_or_provider_detail(self):
         for status in [401, 429, 432, 433, 434, 500, None]:
@@ -96,6 +127,36 @@ class ExternalResearchTests(unittest.TestCase):
         for payload in calls:
             self.assertNotIn("prepare_write_preview", [tool["name"] for tool in payload["tools"]])
 
+
+    def test_optional_lookup_after_internal_read_across_modes(self):
+        for mode in ("auto",*agent.MODE_SETTINGS):
+            with self.subTest(mode=mode):
+                source="https://example.org/cafes"
+                prompt="장부에 나온 손님 흐름에 어울리는 방학 판촉을 설계해 볼래?"
+                def call(name,arguments):
+                    return [{"type":"function_call","name":name,"call_id":name,"arguments":json.dumps(arguments)}]
+                reads = ["store_menu_settings","store_pos_menu","store_customer_overview","store_current_seats"] if mode=="strategy" else ["store_menu_settings"]
+                outputs=iter([*(call(name,{}) for name in reads),
+                    call(research.TOOL,{"topic":research.PublicTopic.EVENTS.value,"occasion":"겨울"}),
+                    [{"type":"message","content":[{"type":"output_text","text":"공개 사례와 매장 메뉴를 함께 검토했습니다."}]}]])
+                def reply(request):
+                    payload=json.loads(request.content)
+                    if len(seen)<=len(reads):
+                        self.assertIn(research.TOOL,[t["name"] for t in payload["tools"]])
+                        self.assertNotEqual(payload.get("tool_choice"),"none")
+                    seen.append(payload)
+                    return httpx.Response(200,json={"status":"completed","output":next(outputs)})
+                seen=[]
+                connection=MagicMock()
+                connection.__enter__.return_value.execute.return_value.fetchone.return_value=None
+                client=httpx.Client
+                evidence={"status":"ok","public_evidence":[{"title":"방학 행사","url":source,"excerpt":"학교 인근 카페 사례"}]}
+                with patch.dict(os.environ,OPENAI_API_KEY="offline",EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(agent.auth,"connection",return_value=connection), patch.object(agent.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(reply))), patch.object(research,"search",return_value=evidence) as search, patch.object(harness.tools,"execute",return_value={"status":"ok","menus":[]}):
+                    result=agent.respond(prompt,[],"merchant",uuid4(),uuid4(),answer_mode=mode)
+                self.assertEqual(result["tools_used"],[*reads,research.TOOL])
+                search.assert_called_once()
+                self.assertEqual(result["read_views"][-1]["data"][0]["url"],source)
+                self.assertNotIn(research.TOOL,[t["name"] for t in seen[-1]["tools"]])
 
     def test_failed_search_does_not_publish_unverified_facts(self):
         outputs = iter([

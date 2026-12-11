@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
+from . import report_analysis, report_content, report_fields
 from .external_search import public_source
 from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN
 
@@ -21,7 +22,7 @@ KST = timezone(timedelta(hours=9))
 # Capture the revision at import time so one worker uses one consistent generation.
 # Bump the contract marker for changes outside these two modules (e.g. report assets).
 REPORT_REVISION = hashlib.sha256(
-    b"eatlog-report-v2" + Path(__file__).read_bytes() + Path(__file__).with_name("report_files.py").read_bytes()
+    b"eatlog-report-v5" + Path(report_fields.__file__).read_bytes() + Path(__file__).with_name("report_content.py").read_bytes() + Path(report_analysis.__file__).read_bytes() + Path(__file__).read_bytes() + Path(__file__).with_name("report_files.py").read_bytes()
 ).hexdigest()[:16]
 CACHE = OrderedDict()
 CACHE_LOCK = Lock()
@@ -109,21 +110,41 @@ def consolidate(metrics):
                 result.append({**item, "observations":observations, "conflict":True})
         else:
             result.append({**latest, "observations":observations, "conflict":False})
+    for m in result:
+        report_analysis.annotate(m)
     return result
 
 
-def evidence(messages):
+def evidence(messages, *, legacy_v2=False, legacy_v3=False):
     excerpts, metrics, sources = [], [], {}
     labels = sorted(set(private_labels(messages)), key=len, reverse=True)
     for msg in messages:
         if msg["role"] not in {"user", "assistant"}:
             continue
-        views = msg.get("read_views") or []
+        views = list(msg.get("read_views") or [])
+        if not (legacy_v2 or legacy_v3):
+            views.extend(msg.get("_report_views") or [])
         private = any(any(word in str(v.get("kind", "")) for word in
                           ("selected_customer", "name_candidates", "order_detail", "store_customer",
                            "store_complaint", "store_reviews", "phone_booking"))
                       and v.get("kind") != "store_customer_overview" for v in views)
-        entry = {"role": msg["role"], "text": clean(msg["content"])}
+        if not (legacy_v2 or legacy_v3):
+            used=set(msg.get("_report_tools") or []) | {v.get("kind") for v in views}
+            private = private or bool(used & report_fields.PRIVATE_TOOLS)
+        text = msg["content"]
+        citations = {}
+        if not (legacy_v2 or legacy_v3):
+            for view in views:
+                if view.get("kind")!="external_references":continue
+                for item in view.get("data") or []:
+                    src = public_source({**item,"content":item.get("excerpt")})
+                    if src and item.get("link_available",True) and src["url"] in text:
+                        marker="〔출처"+chr(65+len(citations))+"〕"
+                        citations[marker]=src["url"]
+                        text=text.replace(src["url"],marker)
+        entry = {"role": msg["role"], "text": clean(text)}
+        if citations and not private and not msg.get("confirmations"):
+            entry["citations"]=citations
         for label in labels:
             entry["text"] = entry["text"].replace(label, "[이름]")
         if private or msg.get("confirmations"):
@@ -137,15 +158,22 @@ def evidence(messages):
                 for item in view.get("data") or []:
                     src = public_source({**item, "content": item.get("excerpt")})
                     if src and item.get("link_available", True) and src.get("link_available", True):
-                        sources[src["url"]] = {"title": clean(src["title"]), "url": src["url"],
+                        key = src["url"] if legacy_v2 or legacy_v3 else (src["url"],len(excerpts))
+                        sources[key] = {"message":len(excerpts), "title": clean(src["title"]), "url": src["url"],
                                                "publisher": urlsplit(src["url"]).hostname,
                                                "excerpt": clean(src["excerpt"]),
                                                "recorded_at": str(msg["created_at"]),
                                                "published_date": src.get("published_date")}
-            if kind not in GROUPS:
+                        if not (legacy_v2 or legacy_v3) and view.get("retrieved_at"):
+                            sources[key]["retrieved_at"]=view["retrieved_at"]
+            source = GROUPS.get(kind) or (report_fields.SOURCES.get(kind) if not (legacy_v2 or legacy_v3) else None)
+            if not source:
                 continue
             if kind == "store_visit_comparison":
-                rows = [view["previous"], view["current"]]
+                current = view["current"]
+                if not (legacy_v2 or legacy_v3):
+                    current = {**current, **{key: view[key] for key in ("guest_difference", "guest_change_percent") if key in view}}
+                rows = [view["previous"], current]
             elif kind == "store_booking_comparison":
                 rows = [{**view[key], "period": view[key+"_period"]} for key in ("previous", "current")]
             elif kind == "store_recorded_payments":
@@ -154,11 +182,14 @@ def evidence(messages):
                          "paid_totals_by_currency":view["previous"]}]
             else:
                 rows = [view]
+            comparison = len(rows) == 2 and kind in {"store_visit_comparison", "store_booking_comparison", "store_recorded_payments"}
+            if (kind == "store_daily_report" or (kind=="store_no_show_report" and not legacy_v3)) and not legacy_v2:
+                rows.extend(view.get("daily") or [])
             for index, row in enumerate(rows):
                 raw_period = row.get("period") or row
                 period = {k: str(raw_period[k]) for k in ("date", "start", "end", "end_exclusive",
                           "period_start", "period_end", "start_date", "end_date") if raw_period.get(k)}
-                def metric(label, value, unit, field):
+                def metric(label, value, unit, field, period=period):
                     if isinstance(value, bool) or value is None:
                         return
                     try:
@@ -168,19 +199,62 @@ def evidence(messages):
                     except InvalidOperation:
                         return
                     metrics.append({"name": label, "value": value, "unit": unit, "period": period,
-                                    "recorded_at": str(msg["created_at"]), "source": GROUPS[kind],
-                                    "basis": clean(view.get("basis")) or ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report" else GROUPS[kind]),
+                                    "recorded_at": str(msg["created_at"]), "source": source,
+                                    "basis": clean(view.get("basis")) or ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report" else source),
                                     "period_bounds":period_bounds(period), "field":field, "timezone":raw_period.get("timezone") or (view.get("period") or {}).get("timezone") or view.get("timezone"),
                                     "period_role": ("comparison" if index == (0 if kind != "store_recorded_payments" else 1)
-                                                    else "primary") if len(rows) == 2 else "primary", "classification": "actual", "message": len(excerpts)})
+                                                    else "primary") if comparison else "primary", "classification": "actual", "message": len(excerpts)})
+                if not (legacy_v2 or legacy_v3):
+                    context = " ".join(e["text"] for e in excerpts[-2:])
+                    for item in report_fields.supplemental(kind,row,context,clean,period,FIELDS):
+                        metric(*item)
                 for key, (label, unit) in FIELDS.items():
                     metric(label, row.get(key), unit, key)
+                for status, count in ({} if legacy_v2 else row.get("reservation_by_status") or {}).items():
+                    status_name = {"confirmed":"확정","admitted":"입장","cancelled":"취소","no_show":"미방문"}.get(status, status)
+                    if not (legacy_v2 or legacy_v3):
+                        status_name = report_content.status_name(status)
+                    metric("예약 " + status_name, count, "건", "reservation_status:" + status)
+                    total = row.get("reservation_total")
+                    counts = row["reservation_by_status"].values()
+                    if total and all(type(n) is int and n >= 0 for n in counts) and sum(counts) == total:
+                        share = (Decimal(count) * 100 / Decimal(total)).quantize(Decimal("0.1"))
+                        metric("예약 " + status_name + " 비중", str(share), "%", "reservation_share:" + status)
+                if not (legacy_v2 or legacy_v3):
+                    for status, count in (row.get("waitlist_by_status") or {}).items():
+                        names = {"waiting":"대기","called":"호출","admitted":"입장","cancelled":"취소","call_expired":"호출 만료","no_show":"미방문"}
+                        metric(names.get(status,report_content.status_name(status)),count,"팀","waitlist_status:"+status)
+                    for channel in row.get("visit_count_by_channel") or []:
+                        code=channel.get("entry_channel")
+                        channel_labels={"reservation":"예약","waitlist":"웨이팅","walk_in":"현장","walkin":"현장"}
+                        if code:
+                            metric(channel_labels.get(code,"기타 유형")+" 방문",channel.get("visit_count"),"건","visit_channel:"+code)
+                    if kind == "store_operations_report":
+                        metric("대기시간 집계 표본", row.get("admitted_sample"), "팀", "admitted_sample")
+                        metric("호출 후 입장 집계 표본", row.get("call_sample"), "팀", "call_sample")
+                        for bucket in row.get("hourly_arrivals") or []:
+                            hour = bucket.get("hour")
+                            if type(hour) is int and 0 <= hour < 24:
+                                metric(f"{hour}시 방문", bucket.get("visit_count"), "건", f"arrival_hour:{hour:02}")
+                    for field,label in (("issued_count","발급"),("redeemed_count","사용"),("revoked_count","회수"),("new_customers","신규 고객")):
+                        metric(label,row.get(field),"명" if field=="new_customers" else "개",field)
                 for menu in row.get("popular_menu", []):
                     metric(clean(menu["name"]) + " 판매량", menu.get("quantity"), "개", "menu_quantity:" + str(menu.get("currency") or ""))
                 for amount in [*row.get("paid_totals_by_currency", []), *row.get("refund_totals_by_currency", []), *row.get("net_totals_by_currency", [])]:
+                    if not (legacy_v2 or legacy_v3):
+                        for key,label in (("attributed_amount","고객 귀속 결제액"),("unattributed_amount","개인 귀속 미확인 결제액")):
+                            metric(label,amount.get(key),amount["currency"],key)
                     for key, label in [("paid_amount","결제액"),("refund_amount","환불액"),("net_amount","순결제액")]:
                         metric(label, amount.get(key), amount["currency"], key)
-    return {"conversation": excerpts, "metrics": consolidate(metrics), "sources": list(sources.values())}
+    consolidated = consolidate(metrics)
+    if legacy_v2:
+        # Exact 0039 input encoding, used solely to recognize an existing digest.
+        for item in consolidated:
+            for derived in ("observed_local","period_status","value_type","exact_value"):
+                item.pop(derived, None)
+        for source in sources.values():
+            source.pop("message", None)
+    return {"conversation": excerpts, "metrics": consolidated, "sources": list(sources.values())}
 
 
 class Section(BaseModel):
@@ -230,6 +304,11 @@ def compose(material):
     model_input = {**material, "conversation": [
         {**message, "sequence": index} for index, message in enumerate(material["conversation"], 1)
     ]}
+    import logging
+    from time import monotonic
+    started = monotonic()
+    provider_log = logging.getLogger(__name__)
+    provider_log.info("ai_provider_request provider=openai operation=report phase=start")
     response = httpx.post("https://api.openai.com/v1/responses", timeout=httpx.Timeout(120, connect=5),
                           headers={"Authorization": f"Bearer {key}"},
                           json={"model": model, "store": False, "instructions": instructions,
@@ -238,6 +317,9 @@ def compose(material):
                                                     "schema": schema, "strict": True}}})
     response.raise_for_status()
     data = response.json()
+    usage = data.get("usage") or {}
+    provider_log.info("ai_provider_response provider=openai operation=report elapsed_ms=%d input_tokens=%s output_tokens=%s",
+                      int((monotonic()-started)*1000),usage.get("input_tokens"),usage.get("output_tokens"))
     if data.get("status") != "completed":
         raise ValueError("incomplete report")
     return parse_outline(data, material)
@@ -293,6 +375,26 @@ def saved_evidence_outline(material):
                    "대화에 보존된 자료를 정리했습니다.", analysis_sections=sections, strategies=strategies)
 
 
+def refresh_saved(report, material):
+    """Update derived presentation fields of a stored report without composing new prose."""
+    sources = {(s["url"], s.get("recorded_at")):s for s in material["sources"]}
+    for source in report["sources"]:
+        observed = sources.get((source["url"],source.get("recorded_at")))
+        if observed and "message" in observed:
+            source.setdefault("message",observed["message"])
+            if observed.get("retrieved_at"):
+                source.setdefault("retrieved_at", observed["retrieved_at"])
+    known = {(s["url"],s.get("recorded_at")) for s in report["sources"]}
+    report["sources"].extend(dict(s) for key,s in sources.items() if key not in known)
+    def identity(m):
+        return (m["message"],m["field"],m["name"] if m["field"].startswith("menu_quantity:") else "",m["unit"],m["source"],m["recorded_at"],tuple(sorted(m["period"].items())))
+    existing = {identity(m) for m in report["metrics"]}
+    report["metrics"].extend(m for m in material["metrics"] if identity(m) not in existing)
+    report_analysis.enrich(report, material)
+    report["limitations"] = list(dict.fromkeys(report["limitations"]))
+    report["generation_revision"] = REPORT_REVISION
+
+
 def snapshot_digest(name, material):
     return hashlib.sha256(json.dumps([REPORT_REVISION, name, material], ensure_ascii=False, sort_keys=True).encode()).digest()
 
@@ -313,7 +415,7 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
             try:
                 outline = compose(material)
             except httpx.HTTPError:
-                if not material["metrics"]:
+                if not (material["metrics"] or material["sources"] or report_content.has_editorial_answer(material)):
                     raise
                 outline = saved_evidence_outline(material)
         for entry in [*outline.analysis_sections, *outline.strategies]:
@@ -372,6 +474,7 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
             report["limitations"].append("동일 시각에 다른 값이 기록된 지표는 각각 표시했습니다. 원본 조회 확인이 필요합니다.")
         if any(len({Decimal(str(o["value"])) for o in m["observations"]}) > 1 and not m["conflict"] for m in report["metrics"]):
             report["limitations"].append("조회 시점에 따라 값이 달라진 지표는 최신 저장값을 사용했습니다. 변경 사유는 기록되지 않았습니다.")
+        report_analysis.enrich(report, material)
         with CACHE_LOCK:
             CACHE[key] = report
             if len(CACHE) > 64:

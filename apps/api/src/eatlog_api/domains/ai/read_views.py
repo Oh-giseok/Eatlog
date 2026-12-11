@@ -54,8 +54,22 @@ def project_customer(name, result):
 
 
 def project(name, result):
+    view = _project_card(name, result)
+    if not view or not any(key in result for key in ("groups", "series", "aggregates", "buckets")):
+        return view
+    from . import conversation_reports, report_fields
+    if view["kind"] in conversation_reports.GROUPS or view["kind"] in report_fields.SOURCES:
+        view.update(report_fields.project_groups(result, conversation_reports.FIELDS))
+    return view
+
+
+def _project_card(name, result):
     if not isinstance(result, dict):
         return None
+    if name == "store_coupon_totals":
+        return {"kind": name, **{key: result[key] for key in ("status", "issued_count", "redeemed_count")}}
+    if name == "store_campaigns" and "issued_count" in result:
+        return {"kind": name, "status": result["status"], "issued_count": result["issued_count"]}
     if name == "store_phone_booking_form" and result.get("status") == "ok":
         return {"kind":name, **{k:result[k] for k in ("store_id","store_name","timezone")}}
     if name == 'store_unsettled_orders' and result.get('status') == 'ok':
@@ -137,10 +151,13 @@ def project(name, result):
     if name == "store_sales_summary" and result["status"] == "ok":
         summary = result.get("summary", {})
         return {"kind": "store_visit_summary", "visit_count": summary.get("visit_count"),
+                "visit_count_by_channel":[{"entry_channel":v["entry_channel"],"visit_count":v["visit_count"]}
+                                          for v in summary.get("visit_count_by_channel",[])],
                 "start": summary.get("period_start"), "end": summary.get("period_end"),
                 "paid_totals_by_currency": [{"currency": row["currency"], "paid_amount": str(row["paid_amount"]),
-                                             "refund_amount": str(row.get("refund_amount", "0")),
-                                             "net_amount": str(row.get("net_amount", row["paid_amount"]))}
+                                             **{key:str(row[key]) for key in ("refund_amount","net_amount") if row.get(key) is not None},
+                                             **{key:str(row[key]) for key in ("attributed_amount","unattributed_amount")
+                                                if row.get(key) is not None}}
                                            for row in summary.get("paid_totals_by_currency", [])]}
     if name == "store_no_show_report" and result["status"] == "ok":
         return {"kind": name, **{key: result[key] for key in

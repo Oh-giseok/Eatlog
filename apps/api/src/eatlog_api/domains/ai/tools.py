@@ -15,6 +15,7 @@ from eatlog_api.domains.discovery.store_reads import load_store_detail, search_s
 from eatlog_api.domains.discovery.store_discovery import StoreDiscoveryQuery
 from eatlog_api.domains.store_crm import get_store_summary
 from eatlog_api.domains.store_visit_writes import authorize
+from . import benefit_reads
 from .customer import store_reads as customer_store_reads
 from .customer import reservation_reads as customer_reservation_reads
 from .customer import waitlist_reads as customer_waitlist_reads
@@ -237,6 +238,9 @@ def store_complaint_summary(account_id, store_id):
 
 
 SPECS = {
+    "my_memberships": {"schema": PageArguments, "description": "Read my explicitly linked store memberships, actual points balance and earn rate in basis points.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.memberships},
+    "my_coupons": {"schema": PageArguments, "description": "Read my issued coupons, actual terms, validity and redemption status.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.coupons},
+    "my_store_campaigns": {"schema": PageArguments, "description": "Read events published to my explicitly linked store memberships.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.customer_campaigns},
     "search_stores": {"schema": SearchArguments, "description": "Search published stores by store or menu name; limited public projection.", "permissions": ("authenticated_customer_chat",), "handler": store_reads.search_public_stores},
     "store_detail": {"schema": StoreDetail, "description": "Read bounded public store detail, active menu and hours.", "permissions": ("authenticated_customer_chat",), "handler": store_reads.get_public_store_detail},
     "my_complaints": {"schema": OwnStoreOperations, "description": "Read only status and timestamps of the signed-in customer's own complaints; no private complaint text.", "permissions": ("authenticated_customer_chat",), "handler": my_complaints},
@@ -318,6 +322,11 @@ MERCHANT_SPECS = {
     "store_reviews": {"schema": OwnStoreOperations, "description": "Read bounded selected-store review ratings and statuses via shared review service; no author or review body sent to model. Requires reviews.read.", "permissions": ("reviews.read",), "handler": merchant_extra.store_reviews},
     "store_complaints": {"schema": OwnStoreOperations, "description": "Read bounded selected-store complaint references, subject and status via shared complaint service. Requires complaints.read.", "permissions": ("complaints.read",), "handler": merchant_extra.store_complaints},
     "store_complaint": {"schema": RecordId, "description": "Read selected-store complaint subject and status by verified UUID, without account, contact or private message body. Requires complaints.read.", "permissions": ("complaints.read",), "handler": merchant_extra.store_complaint},
+    "store_unread_reviews": {"schema": NoArguments, "description": "Read the current employee's unread review count in the selected store.", "permissions": ("reviews.read",), "handler": benefit_reads.unread_reviews},
+    "store_unread_complaints": {"schema": NoArguments, "description": "Read the current employee's unread complaint count in the selected store.", "permissions": ("complaints.read",), "handler": benefit_reads.unread_complaints},
+    "store_coupon_totals": {"schema": NoArguments, "description": "Read aggregate store coupon counts: issued excluding revoked, currently available, ever redeemed and redeemed today in store timezone. No member records.", "permissions": ("crm.customers.read",), "handler": benefit_reads.coupon_totals},
+    "store_membership_earn_rate": {"schema": NoArguments, "description": "Read the store membership earning rate in basis points. This uses the settings management permission.", "permissions": ("stores.settings.manage",), "handler": benefit_reads.earn_rate},
+    "store_campaigns": {"schema": PageArguments, "description": "Read selected store campaigns, public visibility, scheduled dates and issued coupon counts excluding revoked coupons. This is not redemption data.", "permissions": ("crm.customers.read",), "handler": benefit_reads.merchant_campaigns},
     "store_menu_settings": {"schema": MenuQueryArguments, "description": "Read the selected store's complete registered menu counts and a page of active and inactive menu names, descriptions, actual prices and currencies. Requires stores.settings.read. Use this for inactive items, total registered count, menu configuration and menu composition or pricing advice. Optional query filters by menu name; offset pages 50 results. No costs, profits, market prices or sales are available.", "permissions": ("stores.settings.read",), "handler": merchant_catalog.store_menu_settings},
     "store_pos_menu": {"schema": MenuQueryArguments, "description": "Read only currently active sale menu items and actual prices in the selected store. Requires pos.manage; never infer the existence or count of inactive items. Optional query filters by menu name; offset pages 50 results. Use for a selling-price question when settings access is unavailable.", "permissions": ("pos.manage",), "handler": merchant_catalog.store_pos_menu},
     "store_current_policy": {"schema": OwnStoreOperations, "description": "Read only the currently effective selected-store reservation and waitlist policy, its version and actual configured durations. Requires stores.settings.read. A missing current policy is not_configured; do not present defaults or pending future policies as current.", "permissions": ("stores.settings.read",), "handler": merchant_catalog.store_current_policy},
@@ -365,6 +374,8 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         if account_id is None or store_id is None or name not in MERCHANT_SPECS:
             raise ValueError("Unknown or disallowed tool")
         args = MERCHANT_SPECS[name]["schema"].model_validate(arguments)
+        if name == "store_campaigns":
+            return benefit_reads.merchant_campaigns(account_id, store_id, args.offset)
         if name == "store_unsettled_orders":
             return merchant_reports.unsettled_orders(account_id, store_id, args.start_date, args.end_date)
         if name == "get_own_store_operations":
@@ -410,6 +421,8 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
     if mode != "customer" or store_id is not None or name not in SPECS or account_id is None:
         raise ValueError("Unknown or disallowed tool")
     args = SPECS[name]["schema"].model_validate(arguments)
+    if name in ("my_memberships", "my_coupons", "my_store_campaigns"):
+        return SPECS[name]["handler"](account_id, args.offset)
     if name in ("my_reviewable_visits","my_review_receipts"):
         return SPECS[name]["handler"](account_id)
     if name == "search_stores":

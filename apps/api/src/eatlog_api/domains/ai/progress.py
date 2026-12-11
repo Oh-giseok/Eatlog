@@ -29,6 +29,7 @@ LABELS = {
     "get_own_store_operations": "매장 운영 설정을 확인하고 있어요.",
     "store_reservations": "매장의 예약 현황을 조회하고 있어요.",
     "store_reservation": "매장의 예약 상세를 확인하고 있어요.",
+    "save_conversation_report": "보고서 저장 중...",
     "store_waitlist": "매장의 웨이팅 현황을 조회하고 있어요.",
     "store_active_waitlist": "현재 대기·호출 고객을 확인하고 있어요.",
     "store_today_reservation_people": "오늘 예약 고객 기록을 확인하고 있어요.",

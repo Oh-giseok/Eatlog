@@ -49,6 +49,130 @@ class AISessionDBTests(unittest.TestCase):
         client.cookies.set(auth.COOKIE, self.tokens[account_id])
         return client
 
+    def test_chat_report_formats_share_snapshot_and_open_without_regeneration(self):
+        from eatlog_api.domains.ai import conversation_reports as reports
+        from test_ai_conversation_reports import sample
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
+        path = f"/ai/sessions/{sid}/messages"
+        listing = f"/stores/{self.store}/crm/ai-conversations/records/{sid}/artifacts"
+
+        def ask(message):
+            response = owner.post(path,json={"message":message,"request_key":str(uuid4())})
+            self.assertEqual(response.status_code,201,response.text)
+            return response.json()
+
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={"answer":"방문 비교 결과","tools_used":[]}):
+            ask("방문 비교 분석")
+        with patch("eatlog_api.domains.ai.sessions.respond",side_effect=AssertionError("format choice called model")):
+            self.assertEqual(ask("분석 보고서를 파일로 만들어 줘.")["report_card"]["kind"], "choose")
+        choice_id = owner.get(path).json()["messages"][-1]["id"]
+        from eatlog_api.domains.ai import report_commands
+        self.assertEqual(report_commands.search_options("지난번 저장한 겨울 행사 보고서를 찾아 줘.")["query"],"겨울 행사")
+        self.assertFalse(report_commands.search_options("아까 저장한 보고서를 보여 줘.")["query"])
+        self.assertEqual(report_commands.follow_up("워드로요", {"kind":"choose"}),"docx")
+        self.assertIsNone(report_commands.follow_up("워드로요", {}))
+        def provider(url, **kwargs):
+            tool = kwargs["json"]["tool_choice"]["name"]
+            self.assertEqual(tool, "save_conversation_report")
+            fmt = report_commands.intent(kwargs["json"]["input"][-1]["content"].split("\n")[0])
+            return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[
+                {"type":"function_call","name":tool,"call_id":"save","arguments":json.dumps({"format":fmt})}]})
+        original_post = httpx.Client.post
+        def mock_post(client,url,**kwargs):
+            return provider(url,**kwargs) if str(url).startswith("https://api.openai.com") else original_post(client,url,**kwargs)
+        with patch.object(reports,"compose",return_value=sample()[1]) as compose, patch.object(httpx.Client,"post",autospec=True,side_effect=mock_post):
+            selection = {"message":"PDF로 저장해 줘.","request_key":str(uuid4()),"report_choice_message_id":choice_id}
+            with patch("eatlog_api.domains.ai.sessions.respond",side_effect=AssertionError("selection called chat model")):
+                with psycopg.connect(self.dsn) as clock:
+                    clock.execute("UPDATE ai_messages SET created_at=now()-interval '6 minutes' WHERE id=%s",(choice_id,))
+                self.assertEqual(owner.post(path,json=selection).status_code,409)
+                with psycopg.connect(self.dsn) as clock:
+                    clock.execute("UPDATE ai_messages SET created_at=now() WHERE id=%s",(choice_id,))
+                self.assertEqual(owner.post(path,json=selection).status_code,201)
+                self.assertEqual(owner.post(path,json=selection).status_code,201)
+                self.assertEqual(owner.post(path,json={**selection,"request_key":str(uuid4())}).status_code,409)
+            from eatlog_api.domains.ai import report_files
+            render = report_files.render
+            def fail_last(report, fmt):
+                if fmt == "json":
+                    raise ValueError("second render failed")
+                return render(report, fmt)
+            with patch.object(report_files,"render",side_effect=fail_last):
+                failed = owner.post(path,json={"message":"워드와 JSON으로 저장해 줘","request_key":str(uuid4())})
+                self.assertGreaterEqual(failed.status_code,500)
+                self.assertEqual([f["format"] for f in owner.get(listing).json()],["pdf"])
+            # The language model supplies the relative plan. The database determines
+            # the referenced version and remaining formats even after a partial save.
+            intent_calls = []
+            def semantic_post(client, url, **kwargs):
+                if not str(url).startswith("https://api.openai.com"):
+                    return original_post(client,url,**kwargs)
+                payload = kwargs["json"]
+                intent_calls.append(payload["input"][-1]["content"])
+                self.assertIn("save_conversation_report",[t["name"] for t in payload["tools"]])
+                self.assertIn('"pdf"',payload["instructions"])
+                return httpx.Response(200, request=httpx.Request("POST",url), json={"status":"completed",
+                    "output":[{"type":"function_call","name":"save_conversation_report","call_id":"followup",
+                    "arguments":json.dumps({"selection":"missing","target":"previous_report","formats":[]})}]})
+            with patch.object(httpx.Client,"post",new=semantic_post):
+                first = ask("그거 종이로 뽑을 건 챙겼으니까 빠진 몫도 마저 묶어 둘래")
+                self.assertEqual(first["report_card"]["formats"],["docx","json"])
+                again = ask("그 묶음에 여태 안 담긴 종류가 있으면 마저 챙겨 놔")
+                self.assertEqual(again["report_card"]["kind"],"list")
+                self.assertIn("모두 저장",again["answer"])
+                self.assertEqual(len(intent_calls),2)
+            for message in ("지금까지 분석한 내용을 PDF로 저장해 줘.","이 내용을 Word 파일로 만들어 줘.","JSON으로 저장해 줘.","PDF로 저장해 줘."):
+                self.assertEqual(ask(message)["report_card"]["kind"],"saved")
+            with patch("eatlog_api.domains.ai.sessions.respond",side_effect=AssertionError("explicit formats called model")):
+                direct = ask("pdf랑 워드로 저장해 줘")
+                self.assertEqual(direct["report_card"]["formats"], ["pdf","docx"])
+                self.assertIn("재사용", direct["answer"])
+            self.assertEqual(compose.call_count,1)
+        files = owner.get(listing).json()
+        self.assertEqual({f["format"] for f in files},{"pdf","docx","json"})
+        self.assertEqual(len({f["report_id"] for f in files}),1)
+        with patch("eatlog_api.domains.ai.sessions.respond", side_effect=AssertionError("download called model")):
+            self.assertEqual(ask("아까 저장한 보고서를 다시 다운로드하고 싶어.")["report_card"]["kind"],"list")
+            search = f"/stores/{self.store}/crm/ai-conversations/artifacts"
+            self.assertEqual(len(owner.get(search, params={"current":sid}).json()),3)
+            self.assertEqual([row["format"] for row in owner.get(search,params={"fmt":"pdf","day":"오늘"}).json()],["pdf"])
+            menu = owner.post(f"/ai/sessions/{sid}/report/pdf",params={"store_id":str(self.store),"metadata":True}).json()
+            self.assertTrue(menu["reused"])
+            self.assertEqual(menu["record_id"],sid)
+            self.assertEqual(menu["report_id"],files[0]["report_id"])
+            saved = files[0]
+            url = f"{listing}/{saved['report_id']}/{saved['format']}"
+            self.assertEqual(owner.get(url).content,owner.get(url).content)
+            self.assertEqual(self.client(self.other).get(url).status_code,404)
+        self.assertTrue(owner.get(path).json()["messages"][-1]["report_card"])
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={"answer":"두 번째 분석","tools_used":[]}):
+            ask("새로운 방문 비교 분석")
+        with patch.object(reports,"compose",return_value=sample()[1]):
+            response = owner.post(f"/ai/sessions/{sid}/report/json",params={"store_id":str(self.store)})
+            self.assertEqual(response.status_code,200)
+        self.assertEqual(len(owner.get(listing).json()),4)
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={
+                "answer":"저장 의도","tools_used":["save_conversation_report"],"report_request":{
+                "selection":"all","target":"previous_report","formats":[]}}):
+            old_version = ask("새로 본 내용은 빼고 전에 묶어 놓은 거, 세 종류 한 벌로 부탁할게")
+            self.assertEqual(old_version["report_card"]["report_id"], files[0]["report_id"])
+            self.assertEqual(len(owner.get(listing).json()),4)
+        history_before_failure = owner.get(path).json()["messages"]
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={
+                "answer":"저장 요청","tools_used":["save_conversation_report"],"report_command":"pdf"}), patch(
+                "eatlog_api.domains.ai.report_files.render",side_effect=ValueError("failed render")):
+            failed = owner.post(path,json={"message":"PDF로 저장해 줘.","request_key":str(uuid4())})
+        self.assertGreaterEqual(failed.status_code,500)
+        self.assertEqual(len(owner.get(listing).json()),4)
+        self.assertEqual(owner.get(path).json()["messages"],history_before_failure)
+        from fastapi import HTTPException
+        with patch("eatlog_api.domains.ai.sessions.respond",side_effect=HTTPException(503,detail={"code":"AI_UNAVAILABLE"})):
+            ambiguous = owner.post(path,json={"message":"그러면 그쪽 것도 부탁할게","request_key":str(uuid4())})
+            self.assertEqual(ambiguous.status_code,503)
+        self.assertEqual(owner.get(path).json()["messages"],history_before_failure)
+        self.assertEqual(len(owner.get(listing).json()),4)
+
     def test_history_header_uses_persisted_manual_title(self):
         owner = self.client(self.owner)
         session = owner.post("/ai/sessions", json={"mode":"merchant", "store_id":str(self.store),
@@ -96,6 +220,76 @@ class AISessionDBTests(unittest.TestCase):
                              (self.owner,self.store))
             self.assertEqual(export(owner).status_code,403)
             self.assertEqual(model.call_count,1)
+
+    def test_report_revision_refreshes_existing_formats_atomically_without_model(self):
+        import hashlib
+        from eatlog_api.domains.ai import conversation_reports as reports, report_files, sessions
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
+        base = f"/ai/sessions/{sid}"
+        def save(fmt):
+            return owner.post(base+"/report/"+fmt,params={"store_id":str(self.store),"metadata":True,"use_saved_evidence":True})
+        view = {"kind":"store_visit_comparison","previous":{"date":"2026-12-01","guest_count":3},
+                "current":{"date":"2026-12-08","guest_count":7}}
+        def analysis():
+            with patch.object(sessions,"respond",return_value={"answer":"방문을 비교했습니다.","read_views":[view],"tools_used":["store_visit_comparison"]}):
+                self.assertEqual(owner.post(base+"/messages",json={"message":"방문 비교","request_key":str(uuid4())}).status_code,201)
+        analysis()
+        rid = save("pdf").json()["report_id"]
+        self.assertEqual(save("json").json()["report_id"],rid)
+        listing = f"/stores/{self.store}/crm/ai-conversations/records/{sid}/artifacts"
+        def state():
+            with auth.connection() as conn:
+                row=conn.execute("SELECT * FROM crm_ai_saved_reports WHERE id=%s",(rid,)).fetchone()
+                files=conn.execute("SELECT * FROM crm_ai_saved_report_files WHERE report_id=%s ORDER BY format",(rid,)).fetchall()
+                return row,files
+        row,files = state()
+        with auth.connection() as conn:
+            msgs=sessions.visible_history(conn, sid, {"id":self.owner},analysis_only=True)["messages"]
+            previous=reports.evidence(msgs,legacy_v2=True)
+            inner=hashlib.sha256(json.dumps(["previous",row["report_payload"]["store_name"],previous],ensure_ascii=False,sort_keys=True).encode()).digest()
+            digest=hashlib.sha256(inner+json.dumps([row["required_permissions"],row["required_actions"]]).encode()).digest()
+            conn.execute("UPDATE crm_ai_saved_reports SET snapshot_digest=%s,generation_revision='previous' WHERE id=%s",(digest,rid))
+        before,originals=state()
+        with patch.object(reports,"compose",side_effect=AssertionError("model called")), patch.object(reports,"get_report",side_effect=AssertionError("regenerated report")):
+            for file in originals:
+                self.assertEqual(owner.get(f"{listing}/{rid}/{file['format']}").content,bytes(file["content"]))
+            self.assertEqual(state(),(before,originals))
+            render=report_files.render
+            def fail_second(payload,fmt):
+                if fmt=="pdf":
+                    raise ValueError("second format failed")
+                return render(payload,fmt)
+            with patch.object(report_files,"render",side_effect=fail_second):
+                self.assertEqual(save("pdf").status_code,503)
+            self.assertEqual(state(),(before,originals))
+            with patch.object(sessions,"respond",side_effect=AssertionError("model called")):
+                result=owner.post(base+"/messages",json={"message":"PDF로 저장해 줘.","request_key":str(uuid4())})
+                self.assertEqual(result.status_code,201,result.text)
+                self.assertTrue(result.json()["report_card"]["refreshed"])
+            self.assertTrue(save("json").json()["reused"])
+            self.assertEqual(len(owner.get(listing).json()),2)
+        after,files=state()
+        self.assertEqual(after["generation_revision"],reports.REPORT_REVISION)
+        self.assertEqual(after["report_title"],before["report_title"])
+        self.assertEqual(after["report_payload"]["metrics"],before["report_payload"]["metrics"])
+        self.assertEqual(json.loads(bytes(files[0]["content"])),after["report_payload"])
+        self.assertEqual([(f["format"],f["filename"],f["created_at"]) for f in files],
+                         [(f["format"],f["filename"],f["created_at"]) for f in originals])
+        from concurrent.futures import ThreadPoolExecutor
+        with patch.object(reports,"REPORT_REVISION","next-template"), patch.object(reports,"get_report",side_effect=AssertionError("model called")):
+            with ThreadPoolExecutor(2) as pool:
+                replies=list(pool.map(lambda fmt: save(fmt).json(),("pdf","json")))
+            self.assertEqual([r["report_id"] for r in replies],[rid,rid])
+            self.assertEqual(sorted(r["refreshed"] for r in replies),[False,True])
+            self.assertEqual(len(owner.get(listing).json()),2)
+        after,files=state()
+        obsolete = save("pdf")
+        self.assertEqual(obsolete.status_code,409)
+        self.assertEqual(state(),(after,files))
+        analysis()
+        self.assertNotEqual(save("pdf").json()["report_id"],rid)
+        self.assertEqual(state(),(after,files))
 
     def test_saved_artifacts_are_atomic_versioned_and_survive_source_removal(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -388,6 +582,139 @@ class AISessionDBTests(unittest.TestCase):
         sent = json.dumps(payloads[0], ensure_ascii=False)
         self.assertIn("검증된 질문", sent)
         self.assertNotIn("위조", sent)
+
+    def test_stale_same_key_is_terminal_without_duplicate_messages(self):
+        from eatlog_api.domains.ai import sessions
+        client=self.client(self.owner)
+        sid=client.post("/ai/sessions",json={"request_key":str(uuid4()),"mode":"customer"}).json()["id"]
+        body={"request_key":str(uuid4()),"message":"내 방문 기록을 확인해 줘"}
+        key=sessions.request_digest(sessions.NewMessage.model_validate(body))
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("INSERT INTO ai_turns(id,session_id,request_key,request_digest,status,created_at) VALUES (%s,%s,%s,%s,'pending',now()-interval '3 minutes')",
+                         (uuid4(),sid,body["request_key"],key))
+        with patch.object(sessions,"respond",side_effect=AssertionError("unexpected model call")):
+            for _ in range(2):
+                reply=client.post(f"/ai/sessions/{sid}/messages",json=body)
+                self.assertEqual(reply.status_code,503)
+                self.assertEqual(reply.json()["error"]["code"],"AI_TURN_INTERRUPTED")
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM ai_turns WHERE session_id=%s",(sid,)).fetchall(),[("failed",)])
+            self.assertEqual(conn.execute("SELECT count(*) FROM ai_messages WHERE session_id=%s",(sid,)).fetchone()[0],0)
+
+    def test_deferred_report_retains_analysis_and_verified_sources(self):
+        from eatlog_api.domains.ai import external_search
+        client=self.client(self.owner)
+        sid=client.post("/ai/sessions",json={"request_key":str(uuid4()),"mode":"merchant","store_id":str(self.store)}).json()["id"]
+        path=f"/ai/sessions/{sid}/messages"
+        body={"request_key":str(uuid4()),"message":"우리 가게에 어울리는 방학 판촉을 찾아 정리하고 파일로 남겨줄래?"}
+        steps=iter([("plan_analysis_report",{"target":"current_analysis","selection":"explicit","formats":["json"]}),
+                    ("store_today_operations",{}),(external_search.TOOL,{"topic":external_search.PublicTopic.EVENTS.value}),
+                    (None,"공개 행사와 매장 방문을 함께 확인했습니다. 입구에 안내판을 두고 반응을 점검하세요."),
+                    ("read_prior_analysis_evidence",{"kind":"sources"}),(None,"방학 행사 안내 https://example.org/event")])
+        original=httpx.Client.post
+        def respond(session,url,**kwargs):
+            if not str(url).startswith("https://api.openai.com/"):return original(session,url,**kwargs)
+            name,args=next(steps)
+            if name:
+                self.assertIn(name,[d["name"] for d in kwargs["json"]["tools"]])
+                output={"type":"function_call","name":name,"arguments":json.dumps(args),"call_id":name}
+            else:
+                output={"type":"message","content":[{"type":"output_text","text":args}]}
+            return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[output]})
+        evidence={"status":"ok","retrieved_at":"2026-12-11T01:00:00Z","public_evidence":[{"title":"방학 행사 안내","excerpt":"방학 행사 안내 자료","url":"https://example.org/event"}]}
+        with patch.object(httpx.Client,"post",respond),patch.object(external_search,"search",return_value=evidence) as search:
+            result=client.post(path,json=body)
+            self.assertEqual(result.status_code,201,result.text)
+            reply=client.post(path,json={"request_key":str(uuid4()),"message":"뒤에 참고했던 곳 이름이랑 주소도 다시 볼 수 있을까?"})
+            self.assertEqual(reply.status_code,201,reply.text)
+            self.assertEqual(reply.json()["read_views"][-1]["data"][0]["url"],"https://example.org/event")
+            search.assert_called_once()
+        with psycopg.connect(self.dsn) as conn:
+            report=conn.execute("SELECT report_payload FROM crm_ai_saved_reports WHERE conversation_record_id=%s",(sid,)).fetchone()[0]
+            self.assertIn("안내판",json.dumps(report["strategies"],ensure_ascii=False))
+            self.assertEqual(report["sources"][0]["url"],"https://example.org/event")
+
+    def test_read_then_report_same_turn_snapshot_and_replay(self):
+        self.check_read_then_save("store_today_operations", "json", "visits.read",
+                                  "오늘 운영 현황을 확인한 뒤 JSON 문서로 남겨 줘.")
+
+    def test_menu_read_then_pdf_save(self):
+        menu = self.client(self.owner).post(f"/stores/{self.store}/settings/menu",
+                                            json={"name": "보리차", "current_price": "2000"})
+        self.assertIn(menu.status_code, (200, 201), menu.text)
+        self.check_read_then_save("store_menu_settings", "pdf", "stores.settings.read",
+                                  "지금 등록한 보리차 메뉴 가격을 확인한 뒤 PDF로 남겨 줘.")
+
+    def check_read_then_save(self, read_name, fmt, permission, question):
+        client=self.client(self.owner)
+        sid=client.post("/ai/sessions",json={"request_key":str(uuid4()),"mode":"merchant","store_id":str(self.store)}).json()["id"]
+        path=f"/ai/sessions/{sid}/messages"
+        body={"request_key":str(uuid4()),"message":question}
+        calls=iter([(read_name,{}),("save_conversation_report",{"target":"current_analysis","selection":"explicit","formats":[fmt]})])
+        original=httpx.Client.post
+        def respond(session,url,**kwargs):
+            if not str(url).startswith("https://api.openai.com/"):
+                return original(session,url,**kwargs)
+            name,args=next(calls)
+            self.assertIn(name,[d["name"] for d in kwargs["json"]["tools"]])
+            return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[
+                {"type":"function_call","name":name,"arguments":json.dumps(args),"call_id":name}]})
+        with patch.object(httpx.Client,"post",respond):
+            result=client.post(path,json=body)
+            self.assertEqual(result.status_code,201,result.text)
+            receipt=result.json()["report_card"]["report_id"]
+            self.assertEqual(client.post(path,json=body).json()["report_card"]["report_id"],receipt)
+            saved=client.post(f"/ai/sessions/{sid}/report/{fmt}",params={"store_id":str(self.store),"metadata":True})
+            self.assertEqual(saved.status_code,200,saved.text)
+        with psycopg.connect(self.dsn) as conn:
+            rows=conn.execute("SELECT r.id,r.report_payload,r.required_permissions FROM crm_ai_saved_reports r WHERE conversation_record_id=%s",(sid,)).fetchall()
+            self.assertEqual([str(row[0]) for row in rows],[receipt])
+            self.assertTrue(rows[0][1]["metrics"])
+            self.assertIn(permission,rows[0][2])
+
+    def test_second_tab_replays_single_pending_report(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        first_tab, second_tab = self.client(self.owner), self.client(self.owner)
+        session = first_tab.post("/ai/sessions", json={
+            "request_key": str(uuid4()), "mode": "merchant", "store_id": str(self.store),
+        }).json()["id"]
+        path = f"/ai/sessions/{session}/messages"
+        body = {"request_key": str(uuid4()), "message": "오늘 현황을 집계한 후 문서로 남겨 줘."}
+        entered, release = Event(), Event()
+        calls = iter([("store_today_operations", {}), ("save_conversation_report", {
+            "target": "current_analysis", "selection": "explicit", "formats": ["json"],
+        })])
+        original = httpx.Client.post
+
+        def respond(client, url, **kwargs):
+            if not str(url).startswith("https://api.openai.com/"):
+                return original(client, url, **kwargs)
+            name, args = next(calls)
+            entered.set()
+            self.assertTrue(release.wait(12))
+            return httpx.Response(200, request=httpx.Request("POST", url), json={
+                "status": "completed", "output": [{"type": "function_call", "name": name,
+                    "arguments": json.dumps(args), "call_id": name}],
+            })
+
+        with patch.object(httpx.Client, "post", respond), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(first_tab.post, path, json=body)
+            try:
+                self.assertTrue(entered.wait(12))
+                self.assertEqual(second_tab.post(path, json=body).status_code, 409)
+            finally:
+                release.set()
+            completed = pending.result(timeout=15)
+            self.assertEqual(completed.status_code, 201, completed.text)
+            replay = second_tab.post(path, json=body)
+            self.assertEqual(replay.json()["report_card"], completed.json()["report_card"])
+        with psycopg.connect(self.dsn) as conn:
+            count = conn.execute("SELECT count(*) FROM crm_ai_saved_report_files f "
+                                 "JOIN crm_ai_saved_reports r ON r.id=f.report_id "
+                                 "WHERE r.conversation_record_id=%s", (session,)).fetchone()[0]
+        self.assertEqual(count, 1)
 
     def test_model_failure_does_not_save_message_or_repeat_call(self):
         owner = self.client(self.owner)

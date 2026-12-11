@@ -58,6 +58,30 @@ class ReportFiles(TestCase):
         with ZipFile(BytesIO(blob)) as z:
             self.assertIn(b"https://example.org/event",z.read("word/_rels/document.xml.rels"))
 
+    def test_payment_composition_uses_observed_values(self):
+        def analyse(paid, refund, net, confirmed, unknown):
+            totals = dict(currency="KRW", paid_amount=paid, refund_amount=refund, net_amount=net,
+                          attributed_amount=confirmed, unattributed_amount=unknown)
+            material = reports.evidence([
+                {"role":"user", "content":"매출을 분석해 주세요", "created_at":"2026-12-10"},
+                {"role":"assistant", "content":"결제 조회", "created_at":"2026-12-10",
+                 "read_views":[{"kind":"store_visit_summary","start":"2026-12-01","end":"2026-12-08",
+                                "visit_count":3,"paid_totals_by_currency":[totals]}]}])
+            return reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material,use_saved_evidence=True)
+
+        with patch.object(reports, "compose", side_effect=AssertionError("offline only")):
+            report = analyse("250", "60", "190", "100", "150")
+            self.assertEqual(report["report_title"], "매장 매출 분석 보고서")
+            charts = {chart["type"]: chart for chart in report["charts"]}
+            self.assertEqual([point["percent"] for point in charts["donut"]["data"]], ["76.0","24.0"])
+            self.assertEqual([point["percent"] for point in charts["stacked"]["data"]], ["40.0","60.0"])
+            for chart in charts.values():
+                for point in chart["data"]:
+                    self.assertEqual(point["exact_value"], report["metrics"][point["metric_index"]]["exact_value"])
+            self.assertTrue(report["strategies"])
+            for invalid in [("0","0","0","0","0"), ("250","60","210","170","150")]:
+                self.assertFalse(any(c["type"] in {"donut","stacked"} for c in analyse(*invalid)["charts"]))
+
     def test_redaction_and_invalid_evidence(self):
         material, outline = sample()
         self.assertNotIn("010-1234-5678", reports.clean("전화 010-1234-5678"))
@@ -65,6 +89,65 @@ class ReportFiles(TestCase):
         with patch.object(reports,"compose",return_value=outline), self.assertRaises(ValueError):
             reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material)
 
+
+    def test_daily_tables_preserve_sparse_values_and_observation_scope(self):
+        from eatlog_api.domains.ai.report_files import daily_tables
+        def point(day, field, value, stamp="first"):
+            return dict(period={"date":day}, field=field, name=field, value=value,
+                        exact_value=str(value), unit="건", period_status="기간 종료",
+                        classification="actual", basis="visits", recorded_at=stamp)
+        data = [point("2026-12-01","방문",0), point("2026-12-02","방문",0),
+                point("2026-12-03","방문",0), point("2026-12-03","예약",3),
+                point("2026-12-03","방문",1,"later")]
+        tables, rest = daily_tables("운영",data,False)
+        self.assertEqual(tables[0][2][1],["2026-12-01 ~ 2026-12-02 (2일)","0","기록 없음"])
+        self.assertEqual(tables[0][2][2],["2026-12-03","0","3"])
+        self.assertEqual(rest,[data[-1]])
+        self.assertEqual(len(daily_tables("운영",data,True)[0][0][2]),4)
+
+    def test_topic_kpis_and_exact_daily_series(self):
+        rows = [{"role":"user","content":"매출과 정산에 대해 분석해 줘","created_at":"2026-12-10"},
+                {"role":"assistant","content":"조회","created_at":"2026-12-10T13:00:00+09:00","read_views":[
+                    {"kind":"store_today_operations","date":"2026-12-10","reservation_count":2},
+                    {"kind":"store_daily_report","period_start":"2026-12-09","period_end":"2026-12-10",
+                     "paid_totals_by_currency":[{"currency":"KRW","paid_amount":"9007199254740993.01"}],
+                     "daily":[{"date":day,"net_totals_by_currency":[{"currency":"KRW","net_amount":v}]}
+                              for day,v in [("2026-12-09","100.01"),("2026-12-10","-10.10")]]}]}]
+        material = reports.evidence(rows)
+        r = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material,use_saved_evidence=True)
+        self.assertIn("매출",r["analysis_purpose"])
+        self.assertNotIn("reservation_count",[r["metrics"][i]["field"] for i in r["key_metric_indices"]])
+        self.assertTrue(any(m["exact_value"]=="9007199254740993.01" for m in r["metrics"]))
+        pts = [r["metrics"][i] for i in r["charts"][0]["indices"]]
+        self.assertEqual([m["period_status"] for m in pts],["기간 종료","집계 진행 중"])
+        for fmt in ("docx","pdf","json"):
+            self.assertTrue(report_files.render(r,fmt))
+
+    def test_kpi_and_chart_selection_follow_the_requested_subject(self):
+        views = [{"kind":"store_operations_report","period":{"start_date":"2026-12-01","end_date":"2026-12-09"},
+                  "reservation_total":4,"reservation_by_status":{"confirmed":3,"cancelled":1},
+                  "waitlist_total":3,"average_wait_minutes":5},
+                 {"kind":"store_repeat_visits","period":{"date":"2026-12-09"},
+                  "identified_customers":3,"returning_customers":2},
+                 {"kind":"store_pos_report","period":{"date":"2026-12-09"},
+                  "popular_menu":[{"name":"차","quantity":"7","currency":"KRW"},{"name":"죽","quantity":"2","currency":"KRW"}]}]
+        for topic, field in [("예약","reservation_total"),("고객","returning_customers"),
+                             ("웨이팅","waitlist_total"),("메뉴","menu_quantity:KRW"),("이벤트",None)]:
+            material = reports.evidence([{"role":"user","content":topic+" 분석","created_at":"2026-12-10"},
+                                         {"role":"assistant","content":"조회 결과","created_at":"2026-12-10","read_views":views}])
+            r = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material,use_saved_evidence=True)
+            keys = [r["metrics"][i]["field"] for i in r["key_metric_indices"]]
+            if field:
+                self.assertIn(field,keys)
+            else:
+                self.assertEqual(keys,[])
+                self.assertEqual(r["charts"],[])
+            if topic == "예약":
+                series = next(x for x in r["charts"] if x["title"]=="예약 상태별 비중")
+                self.assertEqual([r["metrics"][i]["exact_value"] for i in series["indices"]],["75.0","25.0"])
+            if topic == "메뉴":
+                self.assertEqual(len(r["charts"]),1)
+                self.assertEqual([r["metrics"][i]["value"] for i in r["charts"][0]["indices"]],["7","2"])
 
     def test_mock_responses_contract(self):
         import httpx
@@ -128,7 +211,8 @@ class ReportFiles(TestCase):
         outline.summary = "방문 현황을 확인했습니다. 매출은 999원입니다."
         with patch.object(reports, "compose", return_value=outline) as model:
             report = reports.get_report(uuid4(), uuid4(), uuid4(), "검수", material)
-        self.assertEqual(report["summary"], "방문 현황을 확인했습니다.")
+        self.assertIn("37명",report["summary"])
+        self.assertNotIn("999",report["summary"])
         self.assertEqual(report["metrics"], material["metrics"])
         self.assertEqual(model.call_count, 1)
 

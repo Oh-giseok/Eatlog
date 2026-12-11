@@ -17,7 +17,7 @@ def store_menu_settings(account_id, store_id, query=None, offset=0):
         "more_results": len(filtered) > offset + 50,
         "menus": [{"menu_ref": str(row.get("menu_item_id") or f"{row['name']}:{row['current_price']}"), "name": row["name"], "description": row["description"],
                    "price": str(row["current_price"]), "currency": row["currency"],
-                   "is_active": row["is_active"]}
+                   "is_active": row["is_active"], **({"is_representative":row["is_representative"]} if "is_representative" in row else {})}
                   for row in filtered[offset:offset + 50]],
     }
 

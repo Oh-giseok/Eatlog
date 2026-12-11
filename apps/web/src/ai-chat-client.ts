@@ -21,7 +21,9 @@ export type AiUiAction = { action: 'open_page' | 'set_filter'; page: string; fil
 export type AiScreenContext = { page: string; reservation_step?: 'conditions' | 'choose_seat' | 'select_table' | 'edit_conditions'; reservation_start?: string; party_size?: number; selected_table_id?: string; selected_store_id?: string; selected_customer_ref?: string; selected_booking_ref?: string; selected_booking_kind?: 'reservation' | 'waitlist'; period_start?: string; period_end?: string };
 export type AiWritePreview = { message?: string; timezone?: string; action: string; title?: string; before?: Record<string, unknown>; after?: Record<string, unknown>; confirmation_id: string | null; execution_available: boolean; state?: 'pending' | 'expired' | 'completed' | 'cancelled' | 'changed' | 'failed'; expires_at?: string; receipt?: Record<string, unknown>; availability_is_snapshot?: boolean };
 export type ManualAnswerMode = 'realistic' | 'balanced' | 'data' | 'analysis' | 'strategy' | 'creative';
-export type AiMessage = { applied_answer_mode?: ManualAnswerMode | null; id: string; sequence: number; role: 'user' | 'assistant'; content: string; created_at?: string; display_at?: string | null; store_cards?: StoreCard[] | null; read_views?: AiReadView[] | null; confirmations?: AiWritePreview[] | null; ui_actions?: AiUiAction[] | null };
+export type ReportLookup = { match_report?:string; format?:string|null; query?:string; download?:boolean; day?:string|null; current_only?:boolean };
+export type ReportCard = { kind: "choose" } | ({kind:"list"} & ReportLookup) | { kind: "saved"; formats?: ("pdf" | "docx" | "json")[]; record_id?:string; report_id: string; format: "pdf" | "docx" | "json" };
+export type AiMessage = { report_card?: ReportCard | null; applied_answer_mode?: ManualAnswerMode | null; id: string; sequence: number; role: 'user' | 'assistant'; content: string; created_at?: string; display_at?: string | null; store_cards?: StoreCard[] | null; read_views?: AiReadView[] | null; confirmations?: AiWritePreview[] | null; ui_actions?: AiUiAction[] | null };
 export type AiAnswer = { answer: string; session_id: string; turn_id: string; tools_used: string[]; reservation_execution_available: false; store_cards?: StoreCard[]; read_views?: AiReadView[]; confirmations?: AiWritePreview[]; ui_actions?: AiUiAction[] };
 export type AiProgress = { stage: 'started' | 'completed' | 'failed'; tool: string; message: string };
 
@@ -70,12 +72,12 @@ export const sendAiMessage = (sessionId: string, message: string, requestKey: st
   });
 
 export async function streamAiMessage(sessionId: string, message: string, requestKey: string, answerMode: AnswerMode,
-  onProgress: (event: AiProgress) => void, signal?: AbortSignal, screenContext?: AiScreenContext, form?: AiForm): Promise<AiAnswer> {
+  onProgress: (event: AiProgress) => void, signal?: AbortSignal, screenContext?: AiScreenContext, form?: AiForm, reportChoiceMessageId?: string): Promise<AiAnswer> {
   let response: Response;
   try {
     response = await fetch(`/api/ai/sessions/${encodeURIComponent(sessionId)}/messages/stream`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, signal,
-      body: JSON.stringify({ request_key: requestKey, message, answer_mode: answerMode, screen_context: screenContext, form }),
+      body: JSON.stringify({ request_key: requestKey, message, answer_mode: answerMode, screen_context: screenContext, form, report_choice_message_id:reportChoiceMessageId }),
     });
   } catch { throw new AiApiError(0, 'NETWORK_ERROR'); }
   if (!response.ok || !response.body) throw new AiApiError(response.status, `HTTP_${response.status}`);

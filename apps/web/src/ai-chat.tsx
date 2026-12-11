@@ -3,6 +3,7 @@ import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, Typography } fro
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
 import { AiApiError, aiSessionKey, type AiScreenContext, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
+import { ReportArtifacts, ReportFormatChoice } from "./crm-report-artifacts";
 import { Avatar, ChatMessage, ChatProgress, CustomerReadView, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
 import './ai-chat.css';
 
@@ -36,7 +37,7 @@ const modeIcons = { auto: 'sparkle', realistic:'target', balanced:'chart', data:
 type MerchantMode = keyof typeof merchantModes;
 
 type BookingSelection = { kind: 'reservation' | 'waitlist'; id: string };
-type Attempt = { form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
+type Attempt = { reportChoiceMessageId?: string; form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
 const changesCustomer = (message: string) => {
   if (/다른\s*고객/.test(message)) return true;
   if (/^[가-힣]{2,5}$/.test(message.trim()) && !/^(언제야|몇번이야|얼마야|다시해줘|그고객)$/.test(message.trim())) return true;
@@ -179,7 +180,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
         });
       }, controller.signal, mode === 'merchant' ? { page: merchantPages.includes(screenPage) && !['crm_settings', 'crm_complaints'].includes(screenPage) ? screenPage : 'dashboard', selected_store_id: storeId ?? undefined,
         selected_customer_ref: pending.customerRef ?? (pending.booking || changesCustomer(pending.message) ? undefined : selectedCustomerRef ?? undefined),
-        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : pending.selection ?? (selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined), pending.form);
+        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : pending.selection ?? (selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined), pending.form, pending.reportChoiceMessageId);
       posted = true;
       if (generation.current !== currentGeneration) return;
       const history = await listAiMessages(current.id);
@@ -187,6 +188,9 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       if (result.session_id !== current.id || history.session.id !== current.id ||
         history.session.mode !== mode || history.session.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
       setMessages(history.messages); setAttempt(null); setProgress([]); onTurnComplete?.();
+      if (history.messages[history.messages.length-1]?.report_card?.kind === "saved") {
+        window.dispatchEvent(new CustomEvent("eatlog:report-saved", {detail:current.id}));
+      }
     } catch (cause) {
       if (generation.current !== currentGeneration) return;
       const issue = cause instanceof AiApiError ? cause : new AiApiError(0, 'NETWORK_ERROR');
@@ -234,6 +238,10 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       </div>}
       {messages.map(item => <ChatMessage key={item.id} role={item.role} content={item.content} displayAt={item.display_at}
         appliedMode={mode==='merchant' ? item.applied_answer_mode : undefined}>
+          {mode === "merchant" && storeId && session && item.report_card && (item.report_card.kind === "choose"
+            ? <ReportFormatChoice disabled={busy || externalBusy || loading || item !== messages[messages.length-1]}
+                save={fmt => void send({message:fmt+"로 저장해 줘.",reportChoiceMessageId:item.id,key:crypto.randomUUID(),answerMode:selectedMode})}/>
+            : <ReportArtifacts storeId={storeId} recordId={item.report_card.kind==="saved" ? item.report_card.record_id ?? session.id : session.id} lookup={item.report_card.kind==="list"?item.report_card:undefined} only={item.report_card.kind === "saved" ? item.report_card : undefined}/>)}
           {item.role === 'assistant' && item.confirmations?.map((preview, i) => <WritePreviewView key={`${preview.action}-${i}`} preview={preview} mode={mode} storeId={storeId} sessionId={session?.id}
             onDecision={async card => {
               const activeGeneration = generation.current;
@@ -278,7 +286,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       {attempt && <ChatMessage role="user" content={attempt.message} displayAt={attempt.sentAt}/>}
       {busy && progress.length > 0 && <ChatProgress progress={progress}/>}
       {error && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="alert"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-error">
-        <span>{error.status === 401 ? '다시 로그인이 필요해요.' : error.status === 404 ? '대화를 찾지 못했어요. 새 대화를 시작해 주세요.' : error.status === 403 ? (mode === 'customer' ? '해당 정보를 조회할 수 없어요.' : '해당 정보를 조회하거나 처리할 권한이 없어요.') : error.status === 0 ? '네트워크 연결을 확인해 주세요.' : error.status === 409 ? '이전 요청의 상태를 확인 중입니다. 잠시 후 다시 확인해 주세요.' : '요청을 처리하는 중 문제가 발생했어요.'}</span>
+        <span>{error.code==='AI_REPORT_RENDERER_OUTDATED' ? '최신 보고서 생성기로 전환 중입니다. 잠시 후 다시 저장해 주세요.' : error.code==='AI_REPORT_EMPTY' ? '분석할 대화 내용이 없습니다.' : error.code==='AI_REPORT_CHOICE_EXPIRED' ? '형식 선택이 만료되었습니다. 다시 저장을 요청해 주세요.' : error.code.startsWith('AI_REPORT_') ? '보고서를 저장하지 못했습니다. 다시 시도해 주세요.' : error.status === 401 ? '다시 로그인이 필요해요.' : error.status === 404 ? '대화를 찾지 못했어요. 새 대화를 시작해 주세요.' : error.status === 403 ? (mode === 'customer' ? '해당 정보를 조회할 수 없어요.' : '해당 정보를 조회하거나 처리할 권한이 없어요.') : error.status === 0 ? '네트워크 연결을 확인해 주세요.' : error.status === 409 ? '이전 요청의 상태를 확인 중입니다. 잠시 후 다시 확인해 주세요.' : '요청을 처리하는 중 문제가 발생했어요.'}</span>
         {error.status === 401 && onLogin && <button type="button" className="eatlog-ai-error-action" onClick={onLogin}>로그인하기</button>}
         {error.status === 404 && <button type="button" className="eatlog-ai-error-action" onClick={() => setRefresh(n => n + 1)}>새 대화 시작</button>}
         {!blocked && <button type="button" className="eatlog-ai-error-action" disabled={busy} onClick={() => attempt ? void send(attempt) : setRefresh(n => n + 1)}><RetryIcon />다시 시도</button>}

@@ -61,7 +61,7 @@ MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
 # for isolated tests, but are not exposed to the model by default.
-from . import external_search, tools
+from . import external_search, tools, report_commands
 
 APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
                                    *tools.CUSTOMER_DETAIL_SPECS, *tools.MERCHANT_DETAIL_SPECS))
@@ -109,7 +109,54 @@ class ConfirmationProposal(BaseModel):
     execution_available: Literal[False] = False
 
 
-def registry(mode, *, research=False):
+class PublicResearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    topic: external_search.PublicTopic
+    occasion: Literal["봄","여름","가을","겨울","연말","연초","공휴일","기념일"] | None = None
+
+
+class PriorEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["observations", "sources", "reports"]
+    sources_only: bool = Field(default=False, description="True only when the user wants just the earlier source titles or links, without new analysis.")
+
+
+PRIOR_EVIDENCE = "read_prior_analysis_evidence"
+PLAN_REPORT = "plan_analysis_report"
+
+
+def prior_evidence(history, kind):
+    """Select recent, authorized projections; never return a raw tool response."""
+    from . import conversation_reports as reports
+    rows = []
+    for turn in reversed(history or []):
+        if turn["role"] != "assistant":
+            continue
+        stamp = str(turn.get("created_at") or "")
+        if kind == "reports":
+            if turn.get("report_context"):
+                rows.append({"recorded_at":stamp, **turn["report_context"]})
+        else:
+            material = reports.evidence([{**turn,"created_at":stamp}]) if stamp else None
+            if not material:
+                continue
+            if kind == "sources":
+                rows.extend({k:s[k] for k in ("title","url","published_date","retrieved_at","recorded_at","excerpt") if k in s}
+                            for s in material["sources"])
+            else:
+                rows.extend({k:m[k] for k in ("name","exact_value","value","unit","period","basis","source","recorded_at") if k in m}
+                            for m in material["metrics"])
+        if rows:
+            break
+    return {"status":"ok" if rows else "no_results", "historical":True, "entries":rows[:16], "more_results":len(rows)>16}
+
+
+class ReportFormat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["pdf","docx","json"]
+
+
+def registry(mode, *, research=False, report_format=None, prior=False):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
     specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
@@ -120,19 +167,30 @@ def registry(mode, *, research=False):
     result.update({name: {**spec, 'type': ToolType.READ, 'roles': (mode,),
                           'requires_confirmation': False}
                    for name, spec in specs.items()})
+    if prior and mode == "merchant":
+        result[PRIOR_EVIDENCE] = {"schema":PriorEvidenceRequest, "description":"Retrieve the last matching verified observations, source titles and URLs, or report formats for a follow-up. Use before a new external search for previous sources. Historical observations are not current facts.",
+            "type":ToolType.READ,"permissions":("server_session",)}
     if research and mode == 'merchant':
-        result[external_search.TOOL] = {'schema': tools.NoArguments, 'description': 'Retrieve current public restaurant research for the verified question. No arguments.',
+        result[external_search.TOOL] = {'schema': PublicResearchRequest if research=="optional" else tools.NoArguments,
+                                        'description': 'Look up public industry evidence once for an external question or a store-specific recommendation that benefits from market examples. Skip for internal facts, generic brainstorming, copywriting or actions.',
                                         'type': ToolType.READ, 'permissions': ('reports.read',)}
+    if mode=="merchant" and report_format=="plan":
+        result[PLAN_REPORT] = {"schema":report_commands.SaveRequest, "description":"When the user explicitly wants fresh analysis AND a saved file in this request, choose its formats before reading data. This schedules a save only after successful observations and synthesis. Do not use for analysis alone.",
+            "type":ToolType.UI_ACTION, "permissions":("reports.read",)}
+    if mode == "merchant" and report_format in ("pdf","docx","json","context"):
+        result[report_commands.TOOL] = {"schema": report_commands.SaveRequest if report_format == "context" else ReportFormat,
+            "description":"Persist files only on a user request to save/export an analysis. Interpret references, exclusions and implicit formats from recent messages. Use current_analysis when the user wants to store findings, including the analysis in the preceding answer. Use previous_report only when the user specifically refers to an already saved file or requests its remaining formats. Use missing for its remaining formats, all for all three, explicit for specified formats, choose when format is unspecified. Do not call for questions, examples, negation, retrieval or an ambiguous target.",
+            "type":ToolType.UI_ACTION, "permissions":("reports.read",)}
     return result
 
 
-def definitions(mode, *, include_navigation=True, research=False):
+def definitions(mode, *, include_navigation=True, research=False, report_format=None, prior=False):
     # Keep legacy names dispatchable for existing callers, but give the model
     # one clear tool per public search/detail/complaint intent.
     legacy_customer_aliases = {'search_stores', 'store_detail', 'my_complaints'} if mode == 'customer' else set()
     return [{'type':'function','name':name,'description':spec['description'],
              'parameters':spec['schema'].model_json_schema(),'strict':False}
-            for name,spec in registry(mode, research=research).items()
+            for name,spec in registry(mode, research=research, report_format=report_format, prior=prior).items()
             if name not in legacy_customer_aliases and (include_navigation or name != 'ui_action')]
 
 
@@ -154,11 +212,29 @@ class Budget:
         return True
 
 
-def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic=None, research_terms=()):
-    spec=registry(mode, research=research_topic is not None).get(name)
+def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic=None, research_terms=(), report_format=None, prior_history=None):
+    spec=registry(mode, research="optional" if research_topic=="optional" else research_topic is not None, report_format=report_format,prior=prior_history is not None).get(name)
     if spec is None: raise ValueError('Unknown or disallowed tool')
     args=spec['schema'].model_validate(arguments)
+    if name == PLAN_REPORT:
+        if args.target != "current_analysis":
+            raise ValueError("A new analysis cannot target an archived report")
+        return args.model_dump()
+    if name == PRIOR_EVIDENCE:
+        return prior_evidence(prior_history,args.kind)
+    if name == report_commands.TOOL:
+        if report_format == "context":
+            return {"answer":"보고서 저장 요청", "tools_used":[name], "report_request":args.model_dump(),
+                    "reservation_execution_available":False}
+        if args.format != report_format:
+            raise ValueError("Report format mismatch")
+        return {"answer":"보고서 저장 요청", "tools_used":[name], "report_command":args.format,
+                "reservation_execution_available":False}
     if name == external_search.TOOL:
+        if isinstance(args, PublicResearchRequest):
+            research_topic = args.topic
+            if args.occasion:
+                research_terms = tuple(dict.fromkeys((args.occasion,*research_terms)))[:5]
         return external_search.search(account_id, store_id, research_topic, research_terms)
     if spec['type'] == ToolType.WRITE:
         raise HTTPException(403,detail={'code':'AI_WRITE_DISABLED'})
