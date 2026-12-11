@@ -2,7 +2,7 @@ import { resizeEdges, useFloatingChatPosition } from './use-floating-chat-positi
 import { PosGlyph } from './pos-ui';
 import React from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton,
+  Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, IconButton,
   Paper, Stack, TextField, Typography,
 } from '@mui/material';
 import { type CurrentUser, type StoreAccess } from './auth-client';
@@ -19,10 +19,10 @@ import { CrmCampaigns, CrmComplaints } from './crm-secondary-pages';
 import { CrmReviews } from './crm-reviews';
 import { CrmGlyph } from './crm-review-ui';
 import { CustomerAccountPage } from './customer-account-page';
+import { CustomerNotifications } from './customer-notifications';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
-import { CustomerEmptyState } from './customer-empty-state';
 import { AiChat } from './ai-chat';
 import { aiSessionKey, deleteAiSession, listAiSessions } from './ai-chat-client';
 import { AiNewConversationMenu } from './ai-chat-parts';
@@ -100,7 +100,7 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
     <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: page === 'account' ? 1.5 : .6 }}>{title[page]}</Typography>{page !== 'account' && subtitle[page] && <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page]}</Typography>}
     {page === 'history' && <CustomerVisitHistory onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />}
-    {page === 'notifications' && <CustomerNotifications />}
+    {page === 'notifications' && <CustomerNotifications onOpen={(target) => go(target)} />}
     {page === 'coupons' && <Alert severity="info">이벤트·쿠폰 조회는 아직 연결되지 않았습니다.</Alert>}
     {page === 'membership' && <>{formField('휴대폰 번호', '010-0000-0000')}<Button variant="contained" onClick={() => setNotice('인증 절차는 본인확인 API 연결 후 진행됩니다.')}>멤버십 조회·연결</Button>{notice && <Alert severity="info" sx={{ mt: 1.5 }}>{notice}</Alert>}</>}
     {page === 'preferences' && <CustomerPreferences />}
@@ -110,46 +110,6 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     {page === 'store-register' && <>{section('매장 등록', <Alert severity="info">가상 매장을 등록하면 소유자 권한으로 CRM에 들어갑니다. 등록 직후 고객 화면에는 공개되지 않습니다.</Alert>)}<Box component="form" onSubmit={(event: React.FormEvent<HTMLFormElement>) => void submitRegistration(event)}><TextField required fullWidth name="store_name" label="매장명" placeholder="예: 우리 매장" inputProps={{ maxLength: 120 }} sx={{ mb: 1.5 }} /><TextField required fullWidth name="address" label="주소" placeholder="도로명 주소를 입력하세요" sx={{ mb: 1.5 }} />{notice && <Alert severity="error" sx={{ mb: 1.5 }}>{notice}</Alert>}<Button fullWidth type="submit" variant="contained" disabled={registering}>{registering ? '등록 중…' : '매장 등록하고 CRM 열기'}</Button></Box></>}
   </Box><CustomerBottomNav page={page} onNavigate={go} /></Box>;
 }
-
-type CustomerNotification = { id: string; store_id: string; store_name: string; source_type: string; source_id: string; event_type: string; created_at: string; read_at: string | null };
-function CustomerNotifications() {
-  const [notifications, setNotifications] = React.useState<CustomerNotification[]>([]);
-  const [unreadCount, setUnreadCount] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState('');
-  const [busyId, setBusyId] = React.useState('');
-  const [refresh, setRefresh] = React.useState(0);
-  React.useEffect(() => {
-    const controller = new AbortController(); setLoading(true); setError('');
-    fetch('/api/customer/me/notifications', { credentials: 'include', signal: controller.signal })
-      .then(async (response) => { const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(body?.detail?.message || body?.error?.message || '알림을 불러오지 못했습니다.'); return body as { notifications: CustomerNotification[]; unread_count: number }; })
-      .then((body) => { if (!controller.signal.aborted) { setNotifications(body.notifications ?? []); setUnreadCount(body.unread_count ?? 0); } })
-      .catch(() => { if (!controller.signal.aborted) { setNotifications([]); setUnreadCount(0); setError(''); } })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [refresh]);
-  const markRead = async (notification: CustomerNotification) => {
-    if (busyId) return; setBusyId(notification.id); setError('');
-    try {
-      const response = await fetch(`/api/customer/me/notifications/${encodeURIComponent(notification.id)}/read`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' } });
-      if (!response.ok) throw new Error('알림을 읽음 처리하지 못했습니다.');
-      const result = await response.json() as { id: string; read_at: string };
-      setNotifications((items) => items.map((item) => item.id === notification.id ? { ...item, read_at: result.read_at } : item));
-      setUnreadCount((count) => Math.max(0, count - 1));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : '알림을 읽음 처리하지 못했습니다.'); }
-    finally { setBusyId(''); }
-  };
-  const label = (event: string) => ({ reservation_confirmed: '예약이 확정되었어요', reservation_cancelled: '예약이 취소되었어요', waitlist_called: '웨이팅 순서가 되었어요', complaint_replied: '문의에 답변이 등록되었어요' }[event] || '매장 알림');
-  if (loading) return <Paper variant="outlined" role="status" sx={{ minHeight: 150, display: 'grid', placeItems: 'center', borderRadius: 2.5 }}><Stack direction="row" alignItems="center" spacing={1.25}><CircularProgress size={19} /><Typography variant="body2" color="text.secondary">알림을 불러오고 있어요.</Typography></Stack></Paper>;
-  return <Stack spacing={1.25}>
-    <Stack direction="row" justifyContent="space-between" alignItems="center"><Typography variant="body2" color="text.secondary">읽지 않은 알림 <b>{unreadCount}</b></Typography><Button size="small" onClick={() => setRefresh((value) => value + 1)}>새로고침</Button></Stack>
-    {error && <Alert severity="error">{error}</Alert>}
-    {!error && !notifications.length ? <CustomerEmptyState title="받은 알림이 없어요" description="예약과 매장 이용 소식을 이곳에서 확인할 수 있어요." /> : notifications.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 1.5, borderRadius: 2.5, bgcolor: item.read_at ? '#fff' : '#F4F8FC' }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="flex-start" gap={1}><Box sx={{ minWidth: 0 }}><Stack direction="row" alignItems="center" gap={.75}><Typography fontWeight={800}>{label(item.event_type)}</Typography>{!item.read_at && <Chip size="small" color="primary" label="새 알림" />}</Stack><Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>{item.store_name}</Typography><Typography variant="caption" color="text.secondary">{new Date(item.created_at).toLocaleString('ko-KR')}</Typography></Box>{!item.read_at && <Button size="small" disabled={busyId === item.id} onClick={() => void markRead(item)}>{busyId === item.id ? '처리 중…' : '읽음'}</Button>}</Stack>
-    </Paper>)}
-  </Stack>;
-}
-
 
 export function CustomerWorkPage({ page, onNavigate, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} onAiStoreNavigate={onAiStoreNavigate} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 

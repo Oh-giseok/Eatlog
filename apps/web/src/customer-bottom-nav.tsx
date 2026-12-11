@@ -1,7 +1,8 @@
 import React from 'react';
-import { Box, Button, IconButton, Paper, Stack } from '@mui/material';
+import { Badge, Box, Button, IconButton, Paper, Stack } from '@mui/material';
 import { CustomerBrand } from './customer-brand';
 import { customerColors } from './theme';
+import { useUnreadNotificationCount } from './customer-notifications';
 
 type IconName = 'home' | 'search' | 'calendar' | 'history' | 'my' | 'bell' | 'spark';
 type NavItem = { label: string; icon: IconName; page: string; activeFor: string[] };
@@ -49,13 +50,16 @@ export function CustomerBottomNav({ page, onNavigate }: { page: string; onNaviga
 }
 
 export function CustomerMainHeader({ onNavigate, searchSlot }: { onNavigate: (page: string) => void; searchSlot?: React.ReactNode }) {
+  const unread = useUnreadNotificationCount();
   return <Paper component="header" square elevation={0} sx={{ position: 'fixed', zIndex: 1200, top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderBottom: `1px solid ${customerColors.border}`, bgcolor: 'background.paper' }}>
     <Stack direction="row" alignItems="center" sx={{ px: 2, height: 60 }}>
       <CustomerBrand onClick={() => onNavigate('home')} />
       {searchSlot && <Box sx={{ flex: 1, minWidth: 0, ml: 1.25, mr: 0.5 }}>{searchSlot}</Box>}
       <Stack direction="row" alignItems="center" spacing={0.25} sx={{ ml: 'auto' }}>
         <IconButton aria-label="이용 기록" onClick={() => onNavigate('history')} sx={{ color: 'text.secondary' }}><Glyph name="history" /></IconButton>
-        <IconButton aria-label="알림함" onClick={() => onNavigate('notifications')} sx={{ color: 'text.secondary' }}><Glyph name="bell" /></IconButton>
+        <IconButton aria-label={unread ? `알림함, 읽지 않은 알림 ${unread}개` : '알림함'} onClick={() => onNavigate('notifications')} sx={{ color: 'text.secondary' }}>
+          <Badge badgeContent={unread} max={99} invisible={!unread} sx={{ '& .MuiBadge-badge': { minWidth: 16, height: 16, px: 0.5, fontSize: 10, fontWeight: 800, bgcolor: '#E5484D', color: '#fff', top: 2, right: 2 } }}><Glyph name="bell" /></Badge>
+        </IconButton>
       </Stack>
     </Stack>
   </Paper>;
