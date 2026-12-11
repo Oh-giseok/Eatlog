@@ -28,6 +28,7 @@ import {
 import { CustomerWorkPage, WorkPage } from './work-pages';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { HomeUpcoming } from './customer-home-upcoming';
+import { HomeReviewPrompt } from './customer-home-review';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
@@ -205,7 +206,6 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
         </Box>
 
         <HomeUpcoming enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('booking-list' as CustomerPage)} />
-
         <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
           <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>종류별 인기 순위를 둘러보세요. <Box component="span" sx={{ color: customerColors.disabledText }}>(시연용 예시 순위)</Box></Typography>
@@ -246,6 +246,8 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
             </Swiper>
           </Box>
         </Box>
+
+        <HomeReviewPrompt enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('history' as CustomerPage)} />
 
         <NearbyRestaurants location={location} onStoreOpen={onStoreOpen} />
 

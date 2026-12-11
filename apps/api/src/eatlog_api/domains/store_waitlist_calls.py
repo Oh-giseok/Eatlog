@@ -450,6 +450,32 @@ def expire_waitlist_call(
         return state({**row, "status": "cancelled"})
 
 
+def admitted_account_customer(conn, store_id: UUID, account_id: UUID) -> dict:
+    """Reuse or create the store customer for a signed-in waitlist requester."""
+    requester = conn.execute(
+        "SELECT id,display_name FROM accounts WHERE id=%s AND status='active' FOR SHARE",
+        (account_id,),
+    ).fetchone()
+    if requester is None:
+        raise conflict("WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
+    customer = conn.execute(
+        """SELECT id,current_account_id,status FROM store_customers
+           WHERE store_id=%s AND current_account_id=%s FOR UPDATE""",
+        (store_id, account_id),
+    ).fetchone()
+    if customer is not None:
+        if customer["status"] != "active":
+            raise conflict("WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
+        return customer
+    customer = {"id": uuid4(), "current_account_id": account_id}
+    conn.execute(
+        """INSERT INTO store_customers(id,store_id,current_account_id,display_name,status)
+           VALUES (%s,%s,%s,%s,'active')""",
+        (customer["id"], store_id, account_id, requester["display_name"]),
+    )
+    return customer
+
+
 @router.post("/{entry_id}/admit", response_model=WaitlistAdmission)
 def admit_waitlist_entry(
     store_id: UUID, entry_id: UUID,
@@ -490,8 +516,10 @@ def admit_waitlist_entry(
         if decision.outcome is not TransitionOutcome.ALLOWED or not decision.create_visit:
             raise conflict("WAITLIST_STATE_CONFLICT")
 
-        # A service account is not itself a store customer. Attribute the visit
-        # only to an already confirmed store customer for this store/account.
+        # A service account is not itself a store customer. As with reservation
+        # admission, staff confirmation of a signed-in requester's arrival creates
+        # or reuses that account's customer row for this store. Anonymous entries
+        # stay unlinked.
         customer_id = row["store_customer_id"]
         if customer_id is not None:
             customer = conn.execute(
@@ -503,12 +531,8 @@ def admit_waitlist_entry(
                                     and customer["current_account_id"] not in (None, row["requested_by_account_id"])):
                 raise conflict("WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
         elif row["requested_by_account_id"] is not None:
-            customer = conn.execute(
-                """SELECT id,current_account_id FROM store_customers WHERE store_id=%s AND current_account_id=%s
-                   AND status='active' FOR SHARE""",
-                (store_id, row["requested_by_account_id"]),
-            ).fetchone()
-            customer_id = customer["id"] if customer else None
+            customer = admitted_account_customer(conn, store_id, row["requested_by_account_id"])
+            customer_id = customer["id"]
 
         visit_id = uuid4()
         conn.execute(

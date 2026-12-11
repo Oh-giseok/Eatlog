@@ -148,7 +148,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     setSlotsLoading(true); setSlotsError(''); setSlots([]); setStart(''); setPlan(null); setTableId('');
     void call<ReservationSlots>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-slots?service_date=${encodeURIComponent(serviceDate)}&party_size=${party}`, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setSlots(result.slots); })
-      .catch(() => { if (!controller.signal.aborted) setSlotsError('예약 가능한 시간을 불러오지 못했어요. 다시 선택해 주세요.'); })
+      .catch((cause) => { if (!controller.signal.aborted) setSlotsError(bookingErrorText(cause, '예약 가능한 시간을 불러오지 못했어요. 다시 선택해 주세요.')); })
       .finally(() => { if (!controller.signal.aborted) setSlotsLoading(false); });
     return () => controller.abort();
   }, [page, store?.id, serviceDate, party]);
@@ -393,7 +393,8 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
           <Typography variant="subtitle2" fontWeight={800}>예약 가능한 시간</Typography>
           {slotsLoading && <Typography variant="body2" color="text.secondary">시간을 확인하고 있어요.</Typography>}
           {!slotsLoading && slotsError && <Alert severity="error">{slotsError}</Alert>}
-          {!slotsLoading && !slotsError && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없습니다. 다른 영업일을 선택해 주세요.</Alert>}
+          {!store && <Alert severity="info" action={<Button color="inherit" size="small" onClick={() => go('search')}>매장 찾기</Button>}>예약할 매장을 먼저 선택해 주세요.</Alert>}
+          {store && !slotsLoading && !slotsError && party >= 1 && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없습니다. 다른 영업일을 선택해 주세요.</Alert>}
           {!slotsLoading && !slotsError && slots.length > 0 && slots.every(slot => slot.available_table_count === 0) && <Alert severity="info">이 날짜에는 예약 가능한 테이블이 없습니다. 날짜나 인원을 바꿔 주세요.</Alert>}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
             {slots.map(slot => <Button key={slot.scheduled_start} variant={start === slot.scheduled_start ? 'contained' : 'outlined'} disabled={slot.available_table_count === 0} onClick={() => setStart(slot.scheduled_start)} sx={{ minWidth: 0, minHeight: 48, flexDirection: 'column', fontWeight: 800 }}>{new Date(slot.scheduled_start).toLocaleTimeString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', hour: '2-digit', minute: '2-digit' })}<Typography component="span" variant="caption" sx={{ color: 'inherit' }}>테이블 {slot.available_table_count}개</Typography></Button>)}
@@ -421,7 +422,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       {!busy && !error && searchCompleted && places.length === 0 && <Alert severity="info">{query.trim() ? '검색 결과가 없어요. 매장명이나 메뉴를 바꿔 검색해 보세요.' : '이 지역에 공개된 매장이 아직 없습니다.'}</Alert>}
       {!busy && !error && !searchCompleted && <Stack spacing={1} sx={{ py: 1.5 }}><Typography variant="body2" color="text.secondary">매장명이나 메뉴를 검색해 보세요.</Typography><Button variant="outlined" onClick={onChooseRegion} sx={{ alignSelf: 'flex-start' }}>지역을 선택해 매장 목록 보기</Button></Stack>}
       {!busy && !error && searchCompleted && places.length > 0 && !query.trim() && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>선택한 위치의 공개 매장 {places.length}곳</Typography>}
-      {places.length > 0 && <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>{places.map(place => <SearchPlaceCard key={`${place.source}:${place.id}`} place={place} onOpen={() => { setStore(place); go('detail'); }} />)}</Box>}
+      {places.length > 0 && <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>{places.map(place => <SearchPlaceCard key={`${place.source}:${place.id}`} place={place} onOpen={() => { setStore(place); if (onStoreOpen) onStoreOpen(place.id); else go('detail'); }} />)}</Box>}
       {nextPage && <Button fullWidth variant="outlined" disabled={busy} onClick={() => void runSearch(query, nextPage)} sx={{ mt: 1 }}>더 보기</Button>}
     </>}
     </Box>

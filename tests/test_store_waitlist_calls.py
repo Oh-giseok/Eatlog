@@ -360,6 +360,44 @@ class StoreWaitlistCallTests(unittest.TestCase):
         other = self.client.post(f"/stores/{self.other_store}/waitlist/{entry_id}/admit")
         self.assertEqual(other.status_code, 403)
 
+    def test_admission_creates_store_customer_for_first_time_account_once(self):
+        entry_id = self.add_entry(account_id=self.customer)
+        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
+        for _ in range(2):
+            admitted = self.client.post(self.url(entry_id, "admit"))
+            self.assertEqual(admitted.status_code, 200, admitted.text)
+        customers = self.conn.execute(
+            "SELECT id,display_name FROM store_customers WHERE store_id=%s AND current_account_id=%s",
+            (self.store, self.customer),
+        ).fetchall()
+        self.assertEqual(len(customers), 1)
+        self.assertEqual(customers[0]["display_name"], "Test")
+        linked = self.conn.execute(
+            """SELECT store_customer_id,account_id_at_confirmation,confirmed_by_account_id
+               FROM visit_customers WHERE visit_id=%s""",
+            (admitted.json()["visit_id"],),
+        ).fetchall()
+        self.assertEqual(len(linked), 1)
+        self.assertEqual(
+            (linked[0]["store_customer_id"], linked[0]["account_id_at_confirmation"], linked[0]["confirmed_by_account_id"]),
+            (customers[0]["id"], self.customer, self.owner),
+        )
+        self.assertIsNone(self.conn.execute(
+            "SELECT 1 FROM store_customers WHERE store_id=%s AND current_account_id=%s", (self.other_store, self.customer),
+        ).fetchone())
+
+    def test_admission_rejects_inactive_store_customer_for_account(self):
+        self.conn.execute(
+            "INSERT INTO store_customers(id,store_id,current_account_id,status) VALUES (%s,%s,%s,'merged')",
+            (uuid4(), self.store, self.customer),
+        )
+        entry_id = self.add_entry(account_id=self.customer)
+        self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
+        blocked = self.client.post(self.url(entry_id, "admit"))
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["error"]["code"], "WAITLIST_CUSTOMER_IDENTITY_CONFLICT")
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM visits WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 0)
+
     def test_future_reservation_conflict_rolls_back_admission(self):
         entry_id = self.add_entry(account_id=self.customer)
         self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
