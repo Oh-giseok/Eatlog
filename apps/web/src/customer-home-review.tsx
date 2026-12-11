@@ -16,7 +16,7 @@ async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
 const MAX_ITEMS = 2;
 const visitDate = (value: string) => new Date(value).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short' });
 
-export function HomeReviewPrompt({ enabled, onStoreOpen }: { enabled: boolean; onStoreOpen: (storeId: string) => void }) {
+export function HomeReviewPrompt({ enabled, onStoreOpen, onSeeAll }: { enabled: boolean; onStoreOpen: (storeId: string) => void; onSeeAll: () => void }) {
   const [pending, setPending] = React.useState<Visit[]>([]);
   const [writing, setWriting] = React.useState<{ visit: Visit; rating: number } | null>(null);
   const [notice, setNotice] = React.useState('');
@@ -39,7 +39,13 @@ export function HomeReviewPrompt({ enabled, onStoreOpen }: { enabled: boolean; o
 
   if (!pending.length && !notice) return null;
   return <Box component="section" aria-labelledby="home-review-title" sx={{ mt: 6, pr: 2 }}>
-    <Typography id="home-review-title" variant="subtitle1" fontWeight={800}>리뷰를 기다리는 방문</Typography>
+    {/* 제목 줄은 다가오는 일정과 같은 모양을 쓴다. 홈에 다 보이지 않을 때만 이용 기록으로 가는 링크를 둔다. */}
+    <Stack direction="row" alignItems="center" justifyContent="space-between">
+      <Typography id="home-review-title" variant="subtitle1" fontWeight={800}>리뷰를 기다리는 방문</Typography>
+      {pending.length > MAX_ITEMS && <ButtonBase onClick={onSeeAll} aria-label={`리뷰를 기다리는 방문 ${pending.length}곳 전체 보기`} sx={{ display: 'inline-flex', alignItems: 'center', gap: '2px', p: 0, borderRadius: 1, fontSize: 12, fontWeight: 600, color: 'text.secondary', '&&:hover': { bgcolor: 'transparent', color: customerColors.text } }}>
+        전체 {pending.length}곳 보기<Box component="span" aria-hidden sx={{ fontSize: 15, lineHeight: 1 }}>›</Box>
+      </ButtonBase>}
+    </Stack>
     <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>다녀온 곳은 어떠셨어요? 리뷰가 다른 분들의 선택에 도움이 돼요.</Typography>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 1, borderRadius: 2 }}>{notice}</Alert>}
     <Stack spacing={1}>
@@ -65,7 +71,6 @@ export function HomeReviewPrompt({ enabled, onStoreOpen }: { enabled: boolean; o
         </Box>;
       })}
     </Stack>
-    {pending.length > MAX_ITEMS && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>이용 기록에서 나머지 {pending.length - MAX_ITEMS}곳도 리뷰를 남길 수 있어요.</Typography>}
     {writing && <CustomerReviewWriteDialog key={writing.visit.id} visit={writing.visit} initialRating={writing.rating} onClose={() => setWriting(null)}
       onCreated={(review) => { setPending((current) => current.filter((visit) => visit.id !== review.visit_id)); setWriting(null); setNotice('리뷰를 등록했어요. 매장 상세의 리뷰 목록에 공개돼요.'); }} />}
   </Box>;
