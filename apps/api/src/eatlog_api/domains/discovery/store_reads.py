@@ -65,7 +65,18 @@ def get_store_search() -> StoreSearch:
     return search_stores
 
 
+def representative_price_filter(store_id_column: str) -> str:
+    return f"""AND EXISTS (
+        SELECT 1 FROM menu_items m WHERE m.store_id={store_id_column} AND m.is_representative
+          AND CASE WHEN m.current_price <= 30000 THEN 'up_to_30000'
+                   WHEN m.current_price < 50000 THEN '30000_to_50000'
+                   WHEN m.current_price < 100000 THEN '50000_to_100000'
+                   ELSE '100000_and_up' END = %s
+    )"""
+
+
 def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
+    price_params = (location.price_band,) if location.price_band is not None else ()
     with auth.connection() as conn:
         if location.region is not None:
             rows = conn.execute(
@@ -80,8 +91,9 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                          JOIN food_categories AS fc ON fc.id = mi.food_category_id
                          WHERE mi.store_id = stores.id AND mi.is_active AND lower(fc.name) = lower(%s)
                      ))
+                   {representative_price_filter('stores.id') if price_params else ''}
                    ORDER BY name, id""",
-                (location.region, location.category, location.category, location.category),
+                (location.region, location.category, location.category, location.category, *price_params),
             ).fetchall()
         else:
             # The cosine of angular distance orders points from nearest to farthest.
@@ -103,8 +115,9 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                          JOIN food_categories AS fc ON fc.id = mi.food_category_id
                          WHERE mi.store_id = nearby.id AND mi.is_active AND lower(fc.name) = lower(%s)
                      ))
+                   {representative_price_filter('nearby.id') if price_params else ''}
                    ORDER BY closeness DESC, id""",
-                (location.latitude, location.latitude, location.longitude, location.category, location.category, location.category),
+                (location.latitude, location.latitude, location.longitude, location.category, location.category, location.category, *price_params),
             ).fetchall()
     return [StoreSearchResult.model_validate(row) for row in rows]
 

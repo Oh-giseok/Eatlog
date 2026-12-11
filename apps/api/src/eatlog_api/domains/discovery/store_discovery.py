@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, StringConstraints, model_validator
@@ -12,6 +12,7 @@ class StoreDiscoveryQuery(BaseModel):
     latitude: Annotated[float, Field(ge=-90, le=90)] | None = None
     longitude: Annotated[float, Field(ge=-180, le=180)] | None = None
     category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    price_band: Literal["up_to_30000", "30000_to_50000", "50000_to_100000", "100000_and_up"] | None = None
 
     @model_validator(mode="after")
     def validate_location(self) -> Self:

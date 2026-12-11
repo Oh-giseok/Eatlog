@@ -25,6 +25,7 @@ class MenuCreate(BaseModel):
     current_price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     currency: str = Field(default="KRW", pattern=r"^[A-Z]{3}$")
     image_asset_id: UUID | None = None
+    is_representative: bool = False
 
     @field_validator("name")
     @classmethod
@@ -48,6 +49,7 @@ class MenuUpdate(BaseModel):
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     is_active: bool | None = None
     image_asset_id: UUID | None = None
+    is_representative: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -76,7 +78,7 @@ class MenuUpdate(BaseModel):
 def read_menu(conn, store_id: UUID, menu_item_id: UUID) -> dict:
     row = conn.execute(
         """SELECT id AS menu_item_id,store_id,name,description,current_price,currency,
-                  is_active,image_asset_id
+                  is_active,image_asset_id,is_representative
            FROM menu_items WHERE id=%s AND store_id=%s""",
         (menu_item_id, store_id),
     ).fetchone()
@@ -110,6 +112,15 @@ def retain_image(conn, store_id: UUID, asset_id: UUID | None) -> None:
         )
 
 
+def prepare_representative(conn, store_id: UUID, currency: str, active: bool) -> None:
+    if currency != "KRW" or not active:
+        raise HTTPException(422, detail={"code": "REPRESENTATIVE_MENU_REQUIRES_ACTIVE_KRW"})
+    conn.execute(
+        "UPDATE menu_items SET is_representative=false WHERE store_id=%s AND is_representative",
+        (store_id,),
+    )
+
+
 @router.get("/settings/menu")
 def list_menu_settings(
     store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
@@ -122,7 +133,7 @@ def list_menu_settings(
                           if row["image_asset_id"] else None),
         } for row in conn.execute(
             """SELECT id AS menu_item_id,store_id,name,description,current_price,currency,
-                      is_active,image_asset_id
+                      is_active,image_asset_id,is_representative
                FROM menu_items WHERE store_id=%s ORDER BY name,id""", (store_id,),
         ).fetchall()]
 
@@ -136,13 +147,15 @@ def create_menu_item(
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         require_image(conn, store_id, request.image_asset_id)
+        if request.is_representative:
+            prepare_representative(conn, store_id, request.currency, True)
         menu_item_id = uuid4()
         conn.execute(
             """INSERT INTO menu_items
-               (id,store_id,name,description,current_price,currency,is_active,image_asset_id)
-               VALUES (%s,%s,%s,%s,%s,%s,true,%s)""",
+               (id,store_id,name,description,current_price,currency,is_active,image_asset_id,is_representative)
+               VALUES (%s,%s,%s,%s,%s,%s,true,%s,%s)""",
             (menu_item_id, store_id, request.name, request.description,
-             request.current_price, request.currency, request.image_asset_id),
+             request.current_price, request.currency, request.image_asset_id, request.is_representative),
         )
         retain_image(conn, store_id, request.image_asset_id)
         return read_menu(conn, store_id, menu_item_id)
@@ -156,9 +169,15 @@ def update_menu_item(
     with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         authorize(conn, account["id"], store_id, "stores.settings.manage")
-        read_menu(conn, store_id, menu_item_id)
+        menu = read_menu(conn, store_id, menu_item_id)
         previous_missing = publication_guard_snapshot(conn, store_id)
         changes = request.model_dump(exclude_unset=True)
+        currency = changes.get("currency", menu["currency"])
+        active = changes.get("is_active", menu["is_active"])
+        if changes.get("is_representative"):
+            prepare_representative(conn, store_id, currency, active)
+        elif menu["is_representative"] and (not active or currency != "KRW"):
+            changes["is_representative"] = False
         if "image_asset_id" in changes:
             require_image(conn, store_id, changes["image_asset_id"])
         assignments = ", ".join(f"{field}=%s" for field in changes)
