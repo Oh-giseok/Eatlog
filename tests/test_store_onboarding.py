@@ -482,6 +482,51 @@ class StoreOnboardingTests(unittest.TestCase):
             else:
                 os.environ["EATLOG_MEDIA_ROOT"] = old_root
 
+    def test_representative_photo_is_private_until_publication_and_updates_customer_detail(self):
+        owner, _ = self.social_account()
+        other, _ = self.social_account()
+        store_id = owner.post("/stores", json={
+            "name": "대표사진 매장 " + uuid4().hex[:8], "address": "서울",
+        }, headers={"Idempotency-Key": uuid4().hex}).json()["store_id"]
+        other_store_id = other.post("/stores", json={
+            "name": "다른 대표사진 매장 " + uuid4().hex[:8], "address": "서울",
+        }, headers={"Idempotency-Key": uuid4().hex}).json()["store_id"]
+        buffer = io.BytesIO()
+        Image.new("RGB", (640, 400), "blue").save(buffer, format="PNG")
+        cache_dir = Path(__file__).resolve().parents[1] / ".cache"
+        cache_dir.mkdir(exist_ok=True)
+        old_root = os.environ.get("EATLOG_MEDIA_ROOT")
+        try:
+            with tempfile.TemporaryDirectory(dir=cache_dir) as folder:
+                os.environ["EATLOG_MEDIA_ROOT"] = folder
+                upload = owner.post(f"/stores/{store_id}/settings/store-images",
+                                    content=buffer.getvalue(), headers={"Content-Type": "image/png"})
+                self.assertEqual(upload.status_code, 201, upload.text)
+                asset_id = upload.json()["asset_id"]
+                public_url = f"/customer/store-images/{asset_id}/full"
+                self.assertEqual(owner.get(public_url).status_code, 404)
+                self.assertEqual(other.put(f"/stores/{other_store_id}/settings/representative-image",
+                                           json={"asset_id": asset_id}).status_code, 422)
+                saved = owner.put(f"/stores/{store_id}/settings/representative-image",
+                                  json={"asset_id": asset_id})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(owner.get(f"/stores/{store_id}/settings").json()["representative_image_asset_id"], asset_id)
+                self.assertEqual(owner.get(public_url).status_code, 404)
+                with psycopg.connect(self.dsn) as conn:
+                    conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store_id,))
+                detail = owner.get(f"/customer/stores/{store_id}")
+                self.assertEqual(detail.status_code, 200, detail.text)
+                self.assertEqual(detail.json()["image_urls"], [public_url])
+                self.assertEqual(owner.get(public_url).status_code, 200)
+                self.assertEqual(owner.delete(f"/stores/{store_id}/settings/representative-image").status_code, 204)
+                self.assertEqual(owner.get(public_url).status_code, 404)
+                self.assertEqual(owner.get(f"/customer/stores/{store_id}").json()["image_urls"], [])
+        finally:
+            if old_root is None:
+                os.environ.pop("EATLOG_MEDIA_ROOT", None)
+            else:
+                os.environ["EATLOG_MEDIA_ROOT"] = old_root
+
     def test_operating_hours_exceptions_and_booking_share_settings(self):
         from eatlog_api.domains.booking.booking_schedule import operating_windows
 

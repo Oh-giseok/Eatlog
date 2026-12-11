@@ -66,7 +66,11 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
                          WHERE h.store_id=s.id) AS has_operating_hours,
                   EXISTS(SELECT 1 FROM operating_policies p
                          WHERE p.store_id=s.id AND p.effective_from<=now()
-                           AND (p.effective_to IS NULL OR p.effective_to>now())) AS has_effective_policy
+                           AND (p.effective_to IS NULL OR p.effective_to>now())) AS has_effective_policy,
+                  (SELECT si.asset_id FROM store_images si JOIN media_assets a
+                     ON (a.id,a.store_id)=(si.asset_id,si.store_id)
+                    WHERE si.store_id=s.id AND si.display_order=0 AND a.status='ready'
+                    LIMIT 1) AS representative_image_asset_id
            FROM stores s WHERE s.id=%s AND s.status='active'""",
         (store_id,),
     ).fetchone()
@@ -78,6 +82,11 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
         "address": row["address"],
         "timezone": row["timezone"],
         "is_published": row["is_published"],
+        "representative_image_asset_id": row["representative_image_asset_id"],
+        "representative_image_url": (
+            f"/stores/{store_id}/settings/store-images/{row['representative_image_asset_id']}/thumb"
+            if row["representative_image_asset_id"] else None
+        ),
         "role_code": role_code,
         "setup_progress": {
             "basic_info": row["has_basic_info"],

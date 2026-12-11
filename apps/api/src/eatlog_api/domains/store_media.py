@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import BaseModel
 
 from eatlog_api import auth
 from eatlog_api.domains.store_visit_writes import authorize
@@ -21,6 +22,10 @@ router = APIRouter(tags=["store-menu-images"])
 logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+
+class RepresentativeImageUpdate(BaseModel):
+    asset_id: UUID
 Image.MAX_IMAGE_PIXELS = 20_000_000
 
 
@@ -111,6 +116,15 @@ async def upload_menu_image(
     account: Annotated[dict, Depends(auth.current_account)],
     x_file_name: Annotated[str | None, Header(alias="X-File-Name")] = None,
 ) -> dict:
+    asset_id = await receive_image(store_id, request, account, x_file_name)
+    return {
+        "asset_id": asset_id,
+        "preview_url": f"/stores/{store_id}/settings/menu-images/{asset_id}/thumb",
+    }
+
+
+async def receive_image(store_id: UUID, request: Request, account: dict,
+                        x_file_name: str | None) -> UUID:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].lower().strip()
     if content_type not in ALLOWED_TYPES:
         raise HTTPException(415, detail={"code": "UNSUPPORTED_IMAGE_TYPE"})
@@ -129,10 +143,82 @@ async def upload_menu_image(
     original_name = Path(x_file_name or "menu-image").name[:120]
     asset_id = await asyncio.to_thread(persist_image, account["id"], store_id,
                                        original_name, full, preview)
-    return {
-        "asset_id": asset_id,
-        "preview_url": f"/stores/{store_id}/settings/menu-images/{asset_id}/thumb",
-    }
+    return asset_id
+
+
+@router.post("/stores/{store_id}/settings/store-images", status_code=201)
+async def upload_store_image(
+    store_id: UUID, request: Request,
+    account: Annotated[dict, Depends(auth.current_account)],
+    x_file_name: Annotated[str | None, Header(alias="X-File-Name")] = None,
+) -> dict:
+    asset_id = await receive_image(store_id, request, account, x_file_name)
+    return {"asset_id": asset_id,
+            "preview_url": f"/stores/{store_id}/settings/store-images/{asset_id}/thumb"}
+
+
+@router.put("/stores/{store_id}/settings/representative-image")
+def set_representative_image(store_id: UUID, request: RepresentativeImageUpdate,
+                             account: Annotated[dict, Depends(auth.current_account)]) -> dict:
+    with auth.service_connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+        authorize(conn, account["id"], store_id, "stores.settings.manage")
+        asset = conn.execute(
+            """SELECT 1 FROM media_assets WHERE id=%s AND store_id=%s
+               AND status='ready' AND (expires_at IS NULL OR expires_at>now())""",
+            (request.asset_id, store_id),
+        ).fetchone()
+        if not asset:
+            raise HTTPException(422, detail={"code": "STORE_IMAGE_UNAVAILABLE"})
+        conn.execute("DELETE FROM store_images WHERE store_id=%s AND display_order=0", (store_id,))
+        conn.execute(
+            "INSERT INTO store_images(id,store_id,asset_id,display_order) VALUES (%s,%s,%s,0)",
+            (uuid4(), store_id, request.asset_id),
+        )
+        conn.execute("UPDATE media_assets SET expires_at=NULL WHERE id=%s", (request.asset_id,))
+    return {"asset_id": request.asset_id,
+            "image_url": f"/stores/{store_id}/settings/store-images/{request.asset_id}/thumb"}
+
+
+@router.delete("/stores/{store_id}/settings/representative-image", status_code=204)
+def delete_representative_image(store_id: UUID,
+                                account: Annotated[dict, Depends(auth.current_account)]) -> None:
+    with auth.service_connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+        authorize(conn, account["id"], store_id, "stores.settings.manage")
+        conn.execute("DELETE FROM store_images WHERE store_id=%s AND display_order=0", (store_id,))
+
+
+@router.get("/stores/{store_id}/settings/store-images/{asset_id}/{variant}")
+def get_settings_store_image(store_id: UUID, asset_id: UUID, variant: Literal["thumb", "full"],
+                             account: Annotated[dict, Depends(auth.current_account)]):
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "stores.settings.read")
+        exists = conn.execute(
+            """SELECT 1 FROM store_images si JOIN media_assets a
+                 ON (a.id,a.store_id)=(si.asset_id,si.store_id)
+               WHERE si.store_id=%s AND si.asset_id=%s AND a.status='ready'""",
+            (store_id, asset_id),
+        ).fetchone()
+    if not exists:
+        raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
+    return send_image(asset_id, variant, public=False)
+
+
+@router.get("/customer/store-images/{asset_id}/{variant}")
+def get_public_store_image(asset_id: UUID, variant: Literal["thumb", "full"]):
+    with auth.connection() as conn:
+        exists = conn.execute(
+            """SELECT 1 FROM store_images si JOIN media_assets a
+                 ON (a.id,a.store_id)=(si.asset_id,si.store_id)
+               JOIN stores s ON s.id=si.store_id
+               WHERE si.asset_id=%s AND a.status='ready'
+                 AND s.status='active' AND s.is_published LIMIT 1""",
+            (asset_id,),
+        ).fetchone()
+    if not exists:
+        raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
+    return send_image(asset_id, variant, public=True)
 
 
 def send_image(asset_id: UUID, variant: Literal["thumb", "full"], *, public: bool) -> FileResponse:

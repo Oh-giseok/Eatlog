@@ -22,6 +22,7 @@ from .domains.review_replies import router as review_replies_router
 from .domains.review_media import router as review_media_router
 from .domains.pos_refunds import router as pos_refunds_router
 from .domains.store_memberships import router as store_memberships_router
+from .domains.store_campaigns import router as store_campaigns_router
 from .domains.notifications import router as notifications_router
 from .domains.discovery.store_reads import router as customer_stores_router
 from .domains.discovery.kakao_places import router as customer_places_router
@@ -38,6 +39,7 @@ from .domains.store_policies import router as store_policies_router
 from .domains.store_publication_readiness import router as store_publication_readiness_router
 from .domains.store_media import router as store_media_router
 from .domains.store_crm import router as store_crm_router
+from .domains.store_feedback_notifications import router as store_feedback_notifications_router
 from .domains.store_ai_conversation_categories import router as store_ai_conversation_categories_router
 from .social import router as social_router
 
@@ -72,6 +74,7 @@ app.include_router(store_waitlist_calls_router)
 app.include_router(store_visit_writes_router)
 app.include_router(pos_refunds_router)
 app.include_router(store_memberships_router)
+app.include_router(store_campaigns_router)
 app.include_router(notifications_router)
 app.include_router(create_store_operations_router(
     lambda role, permissions, action: (
@@ -94,6 +97,7 @@ app.include_router(store_policies_router)
 app.include_router(store_publication_readiness_router)
 app.include_router(store_media_router)
 app.include_router(store_crm_router)
+app.include_router(store_feedback_notifications_router)
 app.include_router(store_ai_conversation_categories_router)
 
 

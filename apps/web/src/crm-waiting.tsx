@@ -7,6 +7,7 @@ import {
 import { bookingRequest as request, localDate, type LiveTable, type StoreDay, type Waiting } from './crm-booking-data';
 import { settingsColors } from './crm-settings-theme';
 import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
+import { CrmGlyph } from './crm-review-ui';
 
 const strokes = {
   people: 'M16 10a4 4 0 1 0-8 0 4 4 0 1 0 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2M5 6a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6M2 18a4 4 0 0 1 3-4m17 4a4 4 0 0 0-3-4',
@@ -29,7 +30,7 @@ function Glyph({ name, size = 21 }: { name: Icon; size?: number }) {
   return <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={strokes[name]} /></svg>;
 }
 
-export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; onOpenPos: (id: string) => void; onExport: () => void }) {
+export function CrmWaiting({ storeId, onOpenPos }: { storeId: string; onOpenPos: (id: string) => void }) {
   const base = `/stores/${encodeURIComponent(storeId)}`;
   const [rows, setRows] = React.useState<Entry[]>([]);
   const [day, setDay] = React.useState<StoreDay | null>(null);
@@ -144,7 +145,7 @@ export function CrmWaiting({ storeId, onOpenPos, onExport }: { storeId: string; 
   return <Stack spacing={2.25} sx={{ p: crmPagePadding, minWidth: 0, color: settingsColors.navy }}>
     <CrmPageHeading title="웨이팅 관리" description="매장의 웨이팅 등록, 호출, 입장, 취소 현황을 확인하세요.">
       <Stack direction="row" gap={1} flexWrap="wrap">
-        <Button variant="outlined" onClick={() => void reload(true)}>새로고침</Button><Button variant="outlined" onClick={onExport}>내보내기</Button>
+        <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} onClick={() => void reload(true)}>새로고침</Button>
         <Button variant="outlined" startIcon={<Glyph name="phone" />} onClick={() => setDialog(true)}>현장 웨이팅 등록</Button>
         <Button variant="contained" startIcon={<Glyph name="qr" />} onClick={() => setNotice({ text: '현재 매장별 QR 웨이팅 기능은 연결되어 있지 않습니다. 고객은 앱 매장 상세에서 웨이팅을 신청할 수 있습니다.' })}>QR 웨이팅 안내</Button>
       </Stack>

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from eatlog_api import auth
 from eatlog_api.domains.review_media import owns_visit
+from eatlog_api.domains.store_crm import can_read_customer_profiles, customer_profiles
 from eatlog_api.domains.store_visit_writes import authorize
 
 
@@ -210,7 +211,15 @@ def public_reviews(store_id: UUID):
 @router.get("/stores/{store_id}/reviews")
 def store_reviews(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
     with auth.connection() as conn, conn.transaction():
-        authorize(conn, account["id"], store_id, "reviews.read")
+        staff = authorize(conn, account["id"], store_id, "reviews.read")
         ids = conn.execute("SELECT id FROM reviews WHERE store_id=%s ORDER BY created_at DESC LIMIT 100",
                            (store_id,)).fetchall()
-        return [detail(conn, row["id"], include_receipt=True) for row in ids]
+        rows = [detail(conn, row["id"], include_receipt=True) for row in ids]
+        profiles = customer_profiles(conn, store_id, [row["account_id"] for row in rows]) if can_read_customer_profiles(staff) else {}
+        read_ids = {row["review_id"] for row in conn.execute(
+            "SELECT review_id FROM store_review_reads WHERE store_id=%s AND account_id=%s",
+            (store_id, account["id"]),
+        ).fetchall()}
+        return [{**row, "customer_profile": profiles.get(row["account_id"]),
+                 "is_unread": row["status"] == "published" and row["id"] not in read_ids}
+                for row in rows]

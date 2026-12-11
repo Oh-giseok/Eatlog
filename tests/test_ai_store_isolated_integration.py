@@ -165,8 +165,8 @@ class IsolatedStoreReads(unittest.TestCase):
             (member_id, self.public, customer_id, 'a' * 64, self.owner),
         )
         self.conn.execute(
-            """INSERT INTO issued_coupons(id,store_id,membership_id,kind,status,issued_at,expires_at)
-               VALUES (%s,%s,%s,'welcome_1000','available',now(),now()+interval '30 days')""",
+            """INSERT INTO issued_coupons(id,store_id,membership_id,kind,name,discount_amount,minimum_payment_amount,status,issued_at,expires_at)
+               VALUES (%s,%s,%s,'welcome_1000','가입 축하 쿠폰',1000,10000,'available',now(),now()+interval '30 days')""",
             (coupon_id, self.public, member_id),
         )
         result = harness.dispatch('store_selected_customer_membership',

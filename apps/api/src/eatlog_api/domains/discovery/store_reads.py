@@ -146,8 +146,16 @@ def load_store_detail(store_id: UUID) -> StoreDetail | None:
             """SELECT service_date, is_closed, starts_at, ends_at FROM operating_exceptions
                WHERE store_id = %s ORDER BY service_date, starts_at, id""", (store_id,),
         ).fetchall()
+        images = conn.execute(
+            """SELECT '/customer/store-images/' || si.asset_id || '/full' AS image_url
+               FROM store_images si JOIN media_assets a
+                 ON (a.id,a.store_id)=(si.asset_id,si.store_id)
+               WHERE si.store_id=%s AND a.status='ready'
+               ORDER BY si.display_order""", (store_id,),
+        ).fetchall()
     return StoreDetail.model_validate({
-        **store, "menu": menu, "weekly_hours": hours, "image_urls": [],
+        **store, "menu": menu, "weekly_hours": hours,
+        "image_urls": [row["image_url"] for row in images],
         "hours_exceptions": [HoursException.model_validate({
             "service_date": row["service_date"],
             "is_closed": row["is_closed"],

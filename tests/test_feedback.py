@@ -2,6 +2,7 @@
 
 import os
 import io
+import json
 import sys
 import unittest
 from contextlib import closing
@@ -88,15 +89,57 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(outsider.get(f"/customer/me/complaints/{complaint_id}").status_code, 404)
         self.assertEqual(outsider.get(f"/stores/{self.store}/complaints").status_code, 403)
 
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                """INSERT INTO store_memberships(id,store_id,store_customer_id,phone_lookup_hash,registered_by_account_id)
+                   VALUES (%s,%s,%s,%s,%s)""",
+                (uuid4(), self.store, self.store_customer, 'b' * 64, self.owner),
+            )
+        directory = owner.get(f"/stores/{self.store}/complaints")
+        self.assertEqual(directory.status_code, 200, directory.text)
+        self.assertTrue(directory.json()[0]["is_unread"])
+        unread_path = f"/stores/{self.store}/feedback/unread"
+        read_path = f"/stores/{self.store}/feedback/complaints/{complaint_id}/read"
+        self.assertEqual(owner.get(unread_path).json()["complaints"], 1)
+        self.assertEqual(outsider.get(unread_path).status_code, 403)
+        self.assertEqual(outsider.patch(read_path).status_code, 403)
+        self.assertEqual(owner.patch(read_path).status_code, 200)
+        self.assertEqual(owner.patch(read_path).status_code, 200)
+        self.assertEqual(owner.get(unread_path).json()["complaints"], 0)
+        self.assertFalse(owner.get(f"/stores/{self.store}/complaints").json()[0]["is_unread"])
+        self.assertEqual(directory.json()[0]["customer_profile"]["store_customer_id"], str(self.store_customer))
+        self.assertTrue(directory.json()[0]["customer_profile"]["membership_linked"])
+        staff_id, staff_token = uuid4(), uuid4().hex
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','store','Staff')", (staff_id,))
+            conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,%s)",
+                         (auth.digest(staff_token), staff_id, self.now + timedelta(hours=1)))
+            conn.execute("""INSERT INTO store_staff(id,store_id,account_id,role_code,status,permissions)
+                            VALUES (%s,%s,%s,'hall','active',%s::jsonb)""",
+                         (uuid4(), self.store, staff_id, json.dumps({"complaints.read": True, "reviews.read": True})))
+        limited = TestClient(app)
+        limited.cookies.set(auth.COOKIE, staff_token)
+        self.assertIsNone(limited.get(f"/stores/{self.store}/complaints").json()[0]["customer_profile"])
+        self.assertEqual(limited.get(unread_path).json()["complaints"], 1)
+
         path = f"/stores/{self.store}/complaints/{complaint_id}"
         internal = owner.post(f"{path}/messages", json={
             "request_key": str(uuid4()), "visibility": "internal", "body": "Staff only",
         })
         self.assertEqual(internal.status_code, 201, internal.text)
+        public_key = str(uuid4())
         public = owner.post(f"{path}/messages", json={
-            "request_key": str(uuid4()), "visibility": "public", "body": "We have checked",
+            "request_key": public_key, "visibility": "public", "body": "We have checked",
         })
         self.assertEqual(public.status_code, 201, public.text)
+        inbox = customer.get("/customer/me/notifications").json()["notifications"]
+        self.assertEqual([(item["source_type"], item["source_id"], item["event_type"]) for item in inbox],
+                         [("complaint", complaint_id, "complaint_replied")])
+        self.assertEqual(outsider.get("/customer/me/notifications").json()["notifications"], [])
+        self.assertEqual(owner.post(f"{path}/messages", json={
+            "request_key": public_key, "visibility": "public", "body": "We have checked",
+        }).status_code, 201)
+        self.assertEqual(len(customer.get("/customer/me/notifications").json()["notifications"]), 1)
         self.assertEqual(len(owner.get(path).json()["messages"]), 2)
         visible = customer.get(f"/customer/me/complaints/{complaint_id}").json()
         self.assertEqual([message["body"] for message in visible["public_replies"]], ["We have checked"])
@@ -215,7 +258,18 @@ class FeedbackTests(unittest.TestCase):
         self.assertNotIn("account_id", public[0])
         self.assertNotIn(receipt, str(public))
         self.assertEqual(outsider.get(f"/stores/{self.store}/reviews").status_code, 403)
-        self.assertEqual(len(self.client(self.owner).get(f"/stores/{self.store}/reviews").json()), 1)
+        owner_reviews = self.client(self.owner).get(f"/stores/{self.store}/reviews").json()
+        self.assertEqual(len(owner_reviews), 1)
+        self.assertTrue(owner_reviews[0]["is_unread"])
+        unread_path = f"/stores/{self.store}/feedback/unread"
+        read_path = f"/stores/{self.store}/feedback/reviews/{review_id}/read"
+        self.assertEqual(self.client(self.owner).get(unread_path).json()["reviews"], 1)
+        self.assertEqual(self.client(self.outsider).patch(read_path).status_code, 403)
+        self.assertEqual(self.client(self.owner).patch(read_path).status_code, 200)
+        self.assertEqual(self.client(self.owner).patch(read_path).status_code, 200)
+        self.assertEqual(self.client(self.owner).get(unread_path).json()["reviews"], 0)
+        self.assertFalse(self.client(self.owner).get(f"/stores/{self.store}/reviews").json()[0]["is_unread"])
+        self.assertEqual(owner_reviews[0]["customer_profile"]["store_customer_id"], str(self.store_customer))
         owner = self.client(self.owner)
         reply_url = f"/stores/{self.store}/reviews/{review_id}/reply"
         reply = {"request_key": str(uuid4()), "body": "Thank you for visiting"}
@@ -224,6 +278,9 @@ class FeedbackTests(unittest.TestCase):
                                     json=reply).status_code, 403)
         created_reply = owner.post(reply_url, json=reply)
         self.assertEqual(created_reply.status_code, 201, created_reply.text)
+        inbox = customer.get("/customer/me/notifications").json()["notifications"]
+        self.assertEqual([(item["source_type"], item["source_id"], item["event_type"]) for item in inbox],
+                         [("review", review_id, "review_replied")])
         self.assertEqual(owner.post(reply_url, json=reply).json()["id"], created_reply.json()["id"])
         self.assertEqual(owner.post(reply_url, json={**reply, "body": "Changed"}).status_code, 409)
         self.assertEqual(owner.post(reply_url, json={**reply, "request_key": str(uuid4())}).status_code, 409)
@@ -241,6 +298,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertIsNone(outsider.get(f"/customer/stores/{self.store}/reviews").json()[0]["store_reply"])
         restored = owner.post(reply_url, json={"request_key": str(uuid4()), "body": "Reply again"})
         self.assertEqual(restored.status_code, 201, restored.text)
+        self.assertEqual(len(customer.get("/customer/me/notifications").json()["notifications"]), 2)
         self.assertEqual(restored.json()["id"], created_reply.json()["id"])
         self.assertEqual(outsider.get(f"/customer/stores/{self.store}/reviews").json()[0]["store_reply"]["body"],
                          "Reply again")

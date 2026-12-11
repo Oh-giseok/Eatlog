@@ -3,10 +3,12 @@ import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, Dia
 import { bookingRequest } from './crm-booking-data';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
+import { CustomerIdentityBadges, type CrmCustomerProfile } from './crm-customer-identity';
 import { settingsColors } from './crm-settings-theme';
 
 type Review = {
-  id: string; rating: number; body: string; status: string; created_at: string;
+  id: string; rating: number; body: string; status: string; created_at: string; is_unread: boolean;
+  customer_profile?: CrmCustomerProfile;
   store_reply: { id: string; body: string; updated_at: string } | null;
 };
 
@@ -91,12 +93,12 @@ export function CrmReviews({ storeId }: { storeId: string }) {
       if (sort === 'low') return a.rating - b.rating || byDate;
       return byDate;
     });
-  const selected = visible.find(review => review.id === selectedId) ?? visible[0];
+  const selected = visible.find(review => review.id === selectedId);
 
   const load = React.useCallback(async () => {
     const rows = await bookingRequest<Review[]>(base);
     setReviews(rows);
-    setSelectedId((current) => rows.some((row) => row.id === current) ? current : rows[0]?.id ?? '');
+    setSelectedId((current) => rows.some((row) => row.id === current) ? current : '');
   }, [base]);
 
   React.useEffect(() => {
@@ -105,13 +107,26 @@ export function CrmReviews({ storeId }: { storeId: string }) {
     void bookingRequest<Review[]>(base).then((rows) => {
       if (!active) return;
       setReviews(rows);
-      setSelectedId((current) => rows.some((row) => row.id === current) ? current : rows[0]?.id ?? '');
+      setSelectedId((current) => rows.some((row) => row.id === current) ? current : '');
     }).catch(() => { if (active) { setListFailed(true); setError('리뷰 목록을 불러오지 못했습니다. 매장 조회 권한을 확인해 주세요.'); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [base, refresh]);
 
   React.useEffect(() => { setDraft(selected?.store_reply?.body ?? ''); setEditingReply(false); }, [selected?.id, selected?.store_reply?.body]);
+
+  const selectReview = async (review: Review) => {
+    setSelectedId(review.id);
+    setEditingReply(false);
+    if (!review.is_unread) return;
+    try {
+      await bookingRequest(`/stores/${encodeURIComponent(storeId)}/feedback/reviews/${encodeURIComponent(review.id)}/read`, { method: 'PATCH' });
+      setReviews((current) => current.map((row) => row.id === review.id ? { ...row, is_unread: false } : row));
+      window.dispatchEvent(new Event('eatlog:crm-feedback-read'));
+    } catch {
+      setError('리뷰 확인 상태를 저장하지 못했습니다. 다시 눌러주세요.');
+    }
+  };
 
   const save = async () => {
     if (!selected || selected.status !== 'published' || !draft.trim()) return;
@@ -165,7 +180,6 @@ export function CrmReviews({ storeId }: { storeId: string }) {
     <CrmPageHeading title="리뷰" description="방문 고객의 리뷰를 확인하고 매장 답변을 관리하세요.">
       <Stack direction="row" gap={1}>
         <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={loading || busy} onClick={() => setRefresh(value => value + 1)}>새로고침</Button>
-        <Box component="span" title="리뷰 내보내기는 아직 연결되지 않았습니다."><Button variant="contained" startIcon={<CrmGlyph name="download" />} disabled>내보내기</Button></Box>
       </Stack>
     </CrmPageHeading>
 
@@ -211,11 +225,12 @@ export function CrmReviews({ storeId }: { storeId: string }) {
               detail={reviews.length ? '검색어나 필터를 변경해 보세요.' : '고객이 남긴 리뷰가 있으면 여기에 목록으로 표시됩니다.'} /> :
           <Stack component="ul" spacing={.75} sx={{ m: 0, p: 0, listStyle: 'none', minHeight: 0, overflowY: 'auto' }}>
             {visible.map(review => <Box component="li" key={review.id}>
-              <Button fullWidth variant="outlined" aria-pressed={selected?.id === review.id} disabled={busy} onClick={() => { setSelectedId(review.id); setEditingReply(false); }}
-                sx={{ justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: '11px', borderColor: selected?.id === review.id ? '#89ACF3' : 'divider', bgcolor: selected?.id === review.id ? '#ECF3FF' : '#fff', color: 'text.primary', p: 1 }}>
+              <Button fullWidth variant="outlined" aria-pressed={selected?.id === review.id} disabled={busy} onClick={() => { void selectReview(review); }}
+                sx={{ justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: '11px', borderColor: selected?.id === review.id ? '#89ACF3' : 'divider', bgcolor: review.is_unread ? '#FFF6D8' : selected?.id === review.id ? '#ECF3FF' : '#fff', color: 'text.primary', p: 1 }}>
                 {avatar}
                 <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography component="span" display="block" fontWeight={900}>방문 고객</Typography>
+                   <Typography component="span" display="block" fontWeight={900}>{review.customer_profile?.display_name || '방문 고객'}</Typography>
+                   <CustomerIdentityBadges profile={review.customer_profile} />
                   <Stack component="span" direction="row" flexWrap="wrap" alignItems="center" gap={1}>
                     <Stars rating={review.rating} /><Typography component="span" variant="caption" color="text.secondary">{date.format(new Date(review.created_at))} 작성</Typography>
                   </Stack>
@@ -230,7 +245,7 @@ export function CrmReviews({ storeId }: { storeId: string }) {
           {selected && !loading && !listFailed ? <Stack spacing={1.15} sx={{ minHeight: 0, overflowY: 'auto' }}>
             <Stack direction="row" gap={1} alignItems="center">
               {avatar}
-              <Box sx={{ flex: 1 }}><Typography component="h2" fontWeight={900}>방문 고객</Typography><Typography variant="caption" color="text.secondary">{date.format(new Date(selected.created_at))} 작성</Typography></Box>
+               <Box sx={{ flex: 1 }}><Typography component="h2" fontWeight={900}>{selected.customer_profile?.display_name || '방문 고객'}</Typography><CustomerIdentityBadges profile={selected.customer_profile} /><Typography variant="caption" color="text.secondary" display="block">{date.format(new Date(selected.created_at))} 작성</Typography></Box>
               <Status review={selected} />
             </Stack>
             <Divider />

@@ -1326,7 +1326,18 @@ def checkout_visit(store_id: UUID, visit_id: UUID, request: CheckoutRequest,
             raise conflict("VISIT_NO_AMOUNT_DUE")
         if len({order["currency"] for order in orders}) != 1:
             raise conflict("CHECKOUT_CURRENCY_MISMATCH")
-        discount = request.points_to_use + (1000 if request.coupon_id else 0)
+        coupon_discount = 0
+        if request.coupon_id:
+            coupon = conn.execute(
+                """SELECT discount_amount FROM issued_coupons
+                   WHERE id=%s AND store_id=%s AND status='available'
+                     AND valid_from<=%s AND expires_at>%s""",
+                (request.coupon_id, store_id, now, now),
+            ).fetchone()
+            if coupon is None:
+                raise conflict("COUPON_UNAVAILABLE")
+            coupon_discount = coupon["discount_amount"]
+        discount = request.points_to_use + coupon_discount
         if discount:
             target = next((order for order in orders if order["id"] == request.benefit_order_id), None)
             if request.benefit_order_id is None and len(orders) == 1:

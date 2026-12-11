@@ -368,11 +368,58 @@ class StoreReservationWriteTests(unittest.TestCase):
         self.assertEqual(self.client.get(base).status_code, 403)
         self.assertEqual(self.client.get(f"{base}/notes").status_code, 403)
         self.assertEqual(self.client.patch(f"{base}/notes/{note_id}", json={"body": "other's note"}).status_code, 403)
+        self.assertEqual(self.client.delete(f"{base}/notes/{note_id}").status_code, 403)
         own_note = self.client.post(f"{base}/notes", json={"body": "직원 메모"})
         self.assertEqual(own_note.status_code, 201, own_note.text)
         self.assertEqual(self.client.patch(f"{base}/notes/{own_note.json()['id']}", json={"body": "수정"}).status_code, 200)
+        deleted = self.client.delete(f"{base}/notes/{own_note.json()['id']}")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertTrue(deleted.json()["deleted"])
+        self.assertEqual(self.client.delete(f"{base}/notes/{own_note.json()['id']}").status_code, 404)
         self.conn.execute("UPDATE store_staff SET status='inactive' WHERE account_id=%s AND store_id=%s", (staff, self.store))
         self.assertEqual(self.client.post(f"{base}/notes", json={"body": "blocked"}).status_code, 403)
+
+    def test_crm_directory_keeps_anonymous_visits_separate_from_identified_people(self):
+        app_customer, walk_in_customer, anonymous_visit = uuid4(), uuid4(), uuid4()
+        self.conn.execute(
+            """INSERT INTO store_customers(id,store_id,current_account_id,display_name,status)
+               VALUES (%s,%s,%s,'App customer','active'),
+                      (%s,%s,NULL,'Unverified walk-in','active')""",
+            (app_customer, self.store, self.customer, walk_in_customer, self.store),
+        )
+        self.conn.execute(
+            """INSERT INTO store_memberships(id,store_id,store_customer_id,phone_lookup_hash,registered_by_account_id)
+               VALUES (%s,%s,%s,%s,%s)""",
+            (uuid4(), self.store, app_customer, 'a' * 64, self.owner),
+        )
+        self.conn.execute(
+            """INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status)
+               VALUES (%s,%s,2,'walk_in',%s,'seated')""",
+            (anonymous_visit, self.store, self.now),
+        )
+        self.conn.execute(
+            """INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at)
+               VALUES (%s,%s,%s,%s,'primary',%s)""",
+            (uuid4(), self.store, anonymous_visit, walk_in_customer, self.now),
+        )
+        customers = self.client.get(f"/stores/{self.store}/crm/customers")
+        self.assertEqual(customers.status_code, 200, customers.text)
+        linked = next(row for row in customers.json() if row['id'] == str(app_customer))
+        self.assertTrue(linked['app_linked'])
+        self.assertTrue(linked['membership_linked'])
+        visits = self.client.get(f"/stores/{self.store}/crm/anonymous-visits")
+        self.assertEqual(visits.status_code, 200, visits.text)
+        self.assertEqual([row['visit_id'] for row in visits.json()], [str(anonymous_visit)])
+        self.assertNotIn('display_name', visits.json()[0])
+        notes = self.client.get(f"/stores/{self.store}/crm/customers/{walk_in_customer}/notes")
+        self.assertEqual(notes.status_code, 403, notes.text)
+        self.assertEqual(notes.json()['error']['code'], 'CUSTOMER_IDENTITY_REQUIRED')
+        self.assertEqual(self.client.post(
+            f"/stores/{self.store}/crm/customers/{walk_in_customer}/notes", json={"body": "blocked"},
+        ).status_code, 403)
+        self.assertEqual(self.client.delete(
+            f"/stores/{self.store}/crm/customers/{walk_in_customer}/notes/{uuid4()}",
+        ).status_code, 403)
 
     def test_grace_expiry_releases_seat_once_without_a_visit_or_no_show(self):
         reservation_id, allocation_id = self.add_reservation()

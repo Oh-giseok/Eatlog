@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from eatlog_api import auth
+from eatlog_api.domains.store_crm import can_read_customer_profiles, customer_profiles
 from eatlog_api.domains.store_visit_writes import authorize
 
 
@@ -146,12 +147,19 @@ def list_store_complaints(
     store_id: UUID, account: Annotated[dict, Depends(auth.current_account)],
 ) -> list[dict]:
     with auth.connection() as conn, conn.transaction():
-        authorize(conn, account["id"], store_id, "complaints.read")
-        return conn.execute(
+        staff = authorize(conn, account["id"], store_id, "complaints.read")
+        rows = conn.execute(
             """SELECT id,store_id,submitted_by_account_id,visit_id,reservation_id,subject,status,
                       resolved_at,created_at FROM complaints WHERE store_id=%s
                ORDER BY created_at DESC,id LIMIT 100""", (store_id,),
         ).fetchall()
+        profiles = customer_profiles(conn, store_id, [row["submitted_by_account_id"] for row in rows]) if can_read_customer_profiles(staff) else {}
+        read_ids = {row["complaint_id"] for row in conn.execute(
+            "SELECT complaint_id FROM store_complaint_reads WHERE store_id=%s AND account_id=%s",
+            (store_id, account["id"]),
+        ).fetchall()}
+        return [{**row, "customer_profile": profiles.get(row["submitted_by_account_id"]),
+                 "is_unread": row["id"] not in read_ids} for row in rows]
 
 
 @router.get("/stores/{store_id}/complaints/{complaint_id}")
@@ -160,7 +168,7 @@ def get_store_complaint(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     with auth.connection() as conn, conn.transaction():
-        authorize(conn, account["id"], store_id, "complaints.read")
+        staff = authorize(conn, account["id"], store_id, "complaints.read")
         row = conn.execute(
             """SELECT id,store_id,submitted_by_account_id,visit_id,reservation_id,subject,body,status,
                       resolved_at,created_at FROM complaints WHERE id=%s AND store_id=%s""",
@@ -173,7 +181,8 @@ def get_store_complaint(
                FROM complaint_messages WHERE complaint_id=%s ORDER BY created_at,id""",
             (complaint_id,),
         ).fetchall()
-        return {**row, "messages": messages}
+        profile = customer_profiles(conn, store_id, [row["submitted_by_account_id"]]).get(row["submitted_by_account_id"]) if can_read_customer_profiles(staff) else None
+        return {**row, "messages": messages, "customer_profile": profile}
 
 
 @router.post("/stores/{store_id}/complaints/{complaint_id}/messages", status_code=201)

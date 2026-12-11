@@ -4,14 +4,15 @@ import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, Dia
 import type { StoreAccess } from './auth-client';
 import { bookingRequest as request, localDate, reservationName, reservationStatus, type Reservation, type StoreDay } from './crm-booking-data';
 import { CrmReservationLayout } from './crm-reservation-layout';
+import { CrmGlyph } from './crm-review-ui';
 import { settingsColors } from './crm-settings-theme';
 import { CrmEmptyState, CrmPageHeading, crmFilterStyle, crmPagePadding, crmSearchAdornment, crmTabStyle } from './crm-page-ui';
 
 type Table = { table_id: string; label: string; min_capacity: number; max_capacity: number };
 
-export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEditLayout, onExport }: {
+export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEditLayout }: {
   store: StoreAccess; onOpenPos: (visitId: string) => void;
-  initialLayout?: boolean; onEditLayout?: () => void; onExport?: () => void;
+  initialLayout?: boolean; onEditLayout?: () => void;
 }) {
   const base = `/stores/${encodeURIComponent(store.store_id)}`;
   const [reservations, setReservations] = React.useState<Reservation[]>([]);
@@ -88,15 +89,13 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
         || (/^[\d+()\s-]+$/.test(term) && /\d/.test(term)
           && (row.contact_phone_snapshot ?? '').replace(/\D/g, '').includes(term.replace(/\D/g, ''))));
   });
-  const refreshAll = () => { void reload(); setLayoutRefresh((value) => value + 1); };
-
   return <Stack spacing={2} sx={{ p: crmPagePadding, minWidth: 0 }}>
     <CrmPageHeading title="예약·좌석" description="매장 예약을 운영하고 발행된 좌석 배치도를 확인하세요.">
-      <Stack direction="row" gap={1} flexWrap="wrap"><Button variant="outlined" onClick={refreshAll}>새로고침</Button><Button variant="contained" onClick={onExport}>내보내기</Button></Stack>
+      <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={busy}
+        onClick={() => { void reload(); setLayoutRefresh((value) => value + 1); }}>새로고침</Button>
     </CrmPageHeading>
     <CrmNoticeBanner noticeId="booking-app-intake" severity="info">앱 예약·웨이팅은 자동으로 이 목록에 표시됩니다. 실제 입장 처리 후 방문·주문(POS)에 나타납니다.</CrmNoticeBanner>
     {message && <Alert severity="warning">{message}</Alert>}
-    {!layout && <Button variant="outlined" onClick={() => void reload()}>목록 새로고침</Button>}
 
       {!layout && <Card ref={phoneForm}><CardContent><Typography variant="h6" fontWeight={800} gutterBottom>전화 예약 접수</Typography>
         {tableError && <Alert severity="error" sx={{ mb: 1 }}>예약 가능한 테이블 목록을 불러오지 못했습니다.</Alert>}

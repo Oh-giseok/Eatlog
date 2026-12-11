@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 from eatlog_api import auth
 from eatlog_api.domains.membership_benefits import points_balance
-from eatlog_api.domains.store_visit_writes import operation
+from eatlog_api.domains.store_visit_writes import authorize, operation
 
 router = APIRouter(prefix="/stores/{store_id}/memberships", tags=["store-memberships"])
 
@@ -92,16 +92,93 @@ def public_member(conn, store_id: UUID, member_id: UUID) -> dict:
     if row is None:
         raise HTTPException(404, detail={"code": "MEMBERSHIP_NOT_FOUND"})
     coupons = conn.execute(
-        """SELECT id AS coupon_id,kind,expires_at FROM issued_coupons
+        """SELECT id AS coupon_id,kind,name,discount_amount,minimum_payment_amount,expires_at FROM issued_coupons
            WHERE store_id=%s AND membership_id=%s AND status='available'
-             AND expires_at>now() ORDER BY expires_at,id""", (store_id, member_id),
+             AND valid_from<=statement_timestamp() AND expires_at>statement_timestamp()
+           ORDER BY expires_at,id""", (store_id, member_id),
     ).fetchall() if row["status"] == "active" else []
     return {"membership_id": row["id"], "store_customer_id": row["store_customer_id"],
             "name": row["display_name"], "status": row["status"],
             "joined_at": row["joined_at"], "points_balance": points_balance(conn, store_id, member_id),
             "available_coupons": len(coupons),
-            "coupons": [{**coupon, "name": "가입 축하 쿠폰", "discount_amount": 1000,
-                         "minimum_payment_amount": 10000, "currency": "KRW"} for coupon in coupons]}
+            "coupons": [{**coupon, "currency": "KRW"} for coupon in coupons]}
+
+
+@router.get("/coupons")
+def list_store_coupons(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]) -> dict:
+    """Store membership coupons, including use and expiry."""
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        totals = conn.execute(
+            """SELECT count(*) FILTER (WHERE c.status<>'revoked') AS issued_total,
+                      count(*) FILTER (WHERE c.status='available' AND c.valid_from<=statement_timestamp()
+                        AND c.expires_at>statement_timestamp()
+                        AND m.status='active') AS available_total,
+                      count(*) FILTER (WHERE c.status='used') AS used_total,
+                      count(*) FILTER (WHERE c.status='used' AND
+                        (p.paid_at AT TIME ZONE s.timezone)::date =
+                        (statement_timestamp() AT TIME ZONE s.timezone)::date) AS used_today
+               FROM stores s JOIN issued_coupons c ON c.store_id=s.id
+               JOIN store_memberships m ON (m.id,m.store_id)=(c.membership_id,c.store_id)
+               LEFT JOIN payments p ON (p.id,p.store_id)=(c.used_payment_id,c.store_id)
+               WHERE s.id=%s""",
+            (store_id,),
+        ).fetchone()
+        coupons = conn.execute(
+            """SELECT c.id AS coupon_id,c.kind,c.name,c.discount_amount,c.minimum_payment_amount,
+                      c.campaign_id,scam.title AS campaign_title,c.valid_from,c.issued_at,c.expires_at,
+                      m.id AS membership_id,m.store_customer_id,sc.display_name AS customer_name,
+                      CASE WHEN c.status='used' THEN 'used'
+                           WHEN c.expires_at<=statement_timestamp() THEN 'expired'
+                           WHEN m.status<>'active' THEN 'member_inactive'
+                           WHEN c.valid_from>statement_timestamp() THEN 'upcoming'
+                           ELSE 'available' END AS display_status,
+                      p.paid_at AS used_at
+               FROM issued_coupons c JOIN store_memberships m
+                 ON (m.id,m.store_id)=(c.membership_id,c.store_id)
+               JOIN store_customers sc ON (sc.id,sc.store_id)=(m.store_customer_id,m.store_id)
+               LEFT JOIN store_campaigns scam ON (scam.id,scam.store_id)=(c.campaign_id,c.store_id)
+               LEFT JOIN payments p ON (p.id,p.store_id)=(c.used_payment_id,c.store_id)
+               WHERE c.store_id=%s AND c.status<>'revoked'
+               ORDER BY c.issued_at DESC,c.id LIMIT 100""",
+            (store_id,),
+        ).fetchall()
+        return {**totals, "coupons": coupons, "has_more": totals["issued_total"] > len(coupons)}
+
+
+@router.delete("/coupons/{coupon_id}", status_code=204)
+def delete_store_coupon(store_id: UUID, coupon_id: UUID,
+                        account: Annotated[dict, Depends(auth.current_account)]) -> None:
+    with operation(store_id, account["id"], "crm.campaigns.write") as (conn, now):
+        coupon = conn.execute(
+            "SELECT status FROM issued_coupons WHERE id=%s AND store_id=%s FOR UPDATE",
+            (coupon_id, store_id),
+        ).fetchone()
+        if coupon is None or coupon["status"] == "revoked":
+            return
+        if coupon["status"] == "used":
+            raise HTTPException(409, detail={"code": "USED_COUPON_CANNOT_BE_DELETED"})
+        conn.execute(
+            """UPDATE issued_coupons SET status='revoked',revoked_at=%s,revoked_by_account_id=%s
+               WHERE id=%s AND store_id=%s AND status='available'""",
+            (now, account["id"], coupon_id, store_id),
+        )
+
+
+@router.get("")
+def list_members(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]) -> dict:
+    with operation(store_id, account["id"], "crm.customers.read") as (conn, _):
+        rows = conn.execute(
+            """SELECT m.id AS membership_id, sc.display_name AS name
+               FROM store_memberships m JOIN store_customers sc
+                 ON (sc.id,sc.store_id)=(m.store_customer_id,m.store_id)
+               WHERE m.store_id=%s AND m.status='active'
+               ORDER BY sc.display_name,m.id LIMIT 100""", (store_id,),
+        ).fetchall()
+        total = conn.execute(
+            "SELECT count(*) AS total FROM store_memberships WHERE store_id=%s AND status='active'", (store_id,),
+        ).fetchone()["total"]
+        return {"members": rows, "total": total, "has_more": total > len(rows)}
 
 
 @router.post("", status_code=201)
@@ -158,8 +235,8 @@ def register_member(store_id: UUID, request: MemberRegistration,
         )
         conn.execute(
             """INSERT INTO issued_coupons
-               (id,store_id,membership_id,kind,status,issued_at,expires_at)
-               VALUES (%s,%s,%s,'welcome_1000','available',%s,%s)""",
+               (id,store_id,membership_id,kind,name,discount_amount,minimum_payment_amount,status,issued_at,expires_at)
+               VALUES (%s,%s,%s,'welcome_1000','가입 축하 쿠폰',1000,10000,'available',%s,%s)""",
             (coupon_id, store_id, member_id, now, now + timedelta(days=30)),
         )
         conn.execute(

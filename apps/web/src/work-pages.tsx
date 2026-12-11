@@ -166,7 +166,7 @@ const crmNavPaths = [
   'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4ZM9 9h6m-6 6h6', 'M3 4h18v13H9l-5 4v-4H3zM7 9h10m-10 4h7',
   'm12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
   'M3 14h4v7H3zm7-5h4v12h-4zm7-6h4v18h-4z',
-  'M9 3h6l1 3 3 1 2 4-2 2v3l-3 3-3-1-3 3-4-2v-3l-3-2V9l3-2 2-1zM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0Z',
+  'M9 3h6l.8 2.5 2 1.2 2.5-.5 1.5 2.6-1.6 1.9v2.4l1.6 1.9-1.5 2.6-2.5-.5-2 1.2L15 21H9l-.8-2.5-2-1.2-2.5.5-1.5-2.6 1.6-1.9v-2.4L2.2 8.8l1.5-2.6 2.5.5 2-1.2L9 3z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
 ];
 export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: StoreAccess; accountId: string; onExit: () => void; onLogin: () => void }) {
   const [newChatRequest, setNewChatRequest] = React.useState(0);
@@ -177,6 +177,27 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const [posOpen, setPosOpen] = React.useState(false);
   const [posFocusVisitId, setPosFocusVisitId] = React.useState<string | null>(null);
   const [reviewRefresh, setReviewRefresh] = React.useState(0);
+  const [feedbackUnread, setFeedbackUnread] = React.useState({ reviews: 0, complaints: 0 });
+  React.useEffect(() => {
+    let mounted = true;
+    const refreshFeedback = () => {
+      void bookingRequest<{ reviews: number; complaints: number }>(`/stores/${encodeURIComponent(store.store_id)}/feedback/unread`)
+        .then((counts) => { if (mounted) setFeedbackUnread(counts); })
+        .catch(() => { if (mounted) setFeedbackUnread({ reviews: 0, complaints: 0 }); });
+    };
+    setFeedbackUnread({ reviews: 0, complaints: 0 });
+    refreshFeedback();
+    const timer = window.setInterval(refreshFeedback, 15000);
+    window.addEventListener('focus', refreshFeedback);
+    window.addEventListener('eatlog:crm-feedback-read', refreshFeedback);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshFeedback);
+      window.removeEventListener('eatlog:crm-feedback-read', refreshFeedback);
+    };
+  }, [store.store_id, accountId]);
+  const feedbackMarker = (label: string) => label === '리뷰' ? feedbackUnread.reviews > 0 : label === '불편 접수' ? feedbackUnread.complaints > 0 : false;
   const [toast, setToast] = React.useState('');
   const [chatOpen, setChatOpen] = React.useState(false);
   const [chatRequest, setChatRequest] = React.useState<{ id: string; storeId: string; accountId: string }>();
@@ -252,7 +273,6 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   const aiScreenPage = active === '고객 CRM' ? 'crm_customers' : active === '예약·좌석' ? 'crm_reservations'
     : active === '웨이팅' ? 'crm_waitlist' : active === '분석 리포트' ? 'crm_sales' : 'dashboard';
   const openPos = (visitId: string | null) => { setPosFocusVisitId(visitId); setPosOpen(true); };
-  const exportNotice = () => setToast('내보내기 파일을 준비했습니다.');
   return (
     <Box className="crm-workspace" sx={{ minHeight: '100vh', bgcolor: settingsColors.background, display: 'flex' }}>
       <ThemeProvider theme={settingsTheme}>
@@ -265,12 +285,12 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
         </Box>
         <Stack component="nav" aria-label="매장 CRM 메뉴" spacing={0.5}>{crmNav.map((label, index) => <Button key={label} aria-current={active === label ? 'page' : undefined} onClick={() => openMenu(label)} variant={active === label ? 'contained' : 'text'}
           startIcon={<svg aria-hidden width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={crmNavPaths[index]} /></svg>}
-          sx={{ minHeight: 48, px: 2, fontSize: 16, justifyContent: 'flex-start', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55' } }}>{label}</Button>)}</Stack>
+          sx={{ minHeight: 48, px: 2, fontSize: 16, justifyContent: 'flex-start', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55' } }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: 'auto', fontWeight: 900, color: '#F9B933' }}>!</Box>}</Button>)}</Stack>
         <Box sx={{ mt: 'auto', pt: 3 }}><Typography variant="caption" color="#C4D2E0">{storeName} · {store.role_code}</Typography></Box>
       </Paper>
       <Box className="crm-main" sx={{ ml: { md: '230px' }, flex: 1, minWidth: 0, color: 'text.primary' }}>
         <Stack component="nav" aria-label="매장 CRM 메뉴" direction="row" spacing={1} sx={{ display: { xs: 'flex', md: 'none' }, overflowX: 'auto', pb: 1.5, mb: 1.5 }}>
-          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => openMenu(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}</Button>)}
+          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => openMenu(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: .5, fontWeight: 900, color: '#B87400' }}>!</Box>}</Button>)}
         </Stack>
         <Stack component="header" direction="row" justifyContent="space-between" alignItems="center" gap={2} sx={{ px: crmPagePadding, minHeight: 56, py: 1, bgcolor: '#fff', borderBottom: 1, borderColor: 'divider' }}>
           <Typography fontWeight={800}>EatLog / 매장 CRM</Typography>
@@ -283,22 +303,21 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
                 if (active === '고객 CRM' || active === '불편 접수') setReviewRefresh((value) => value + 1);
                 else setToast('최신 매장 정보를 불러왔습니다.');
               }}>새로고침</Button>
-              <Button variant="contained" startIcon={<CrmGlyph name="download" />} onClick={exportNotice}>내보내기</Button>
             </Stack>
           </CrmPageHeading>
         </Box>}
         {isDashboard ? (
-          <CrmDashboard storeId={store.store_id} storeName={storeName} onOpenPos={() => openPos(null)} onExport={exportNotice}
+          <CrmDashboard storeId={store.store_id} storeName={storeName}
             onReservations={() => openMenu('예약·좌석')} onWaitlist={() => openMenu('웨이팅')} onTables={() => { setInitialLayout(true); setActive('예약·좌석'); }} />
         ) : isReservations ? (
-          <CrmBookingPages store={currentStore} onOpenPos={openPos} onExport={exportNotice}
+          <CrmBookingPages store={currentStore} onOpenPos={openPos}
             initialLayout={initialLayout} onEditLayout={() => { setSettingsStart('1B'); setActive('매장 설정'); }} />
         ) : isWaiting ? (
-          <CrmWaiting key={store.store_id} storeId={store.store_id} onOpenPos={openPos} onExport={exportNotice} />
+          <CrmWaiting key={store.store_id} storeId={store.store_id} onOpenPos={openPos} />
         ) : active === '고객 CRM' ? (
           <Box sx={{ p: crmPagePadding }}><CrmPosPages active={active} store={currentStore} focusVisitId={posFocusVisitId} refresh={reviewRefresh} /></Box>
         ) : active === '이벤트·쿠폰' ? (
-          <Box sx={{ p: crmPagePadding }}><CrmCampaigns /></Box>
+           <Box sx={{ p: crmPagePadding }}><CrmCampaigns key={store.store_id} storeId={store.store_id} /></Box>
         ) : active === '불편 접수' ? (
           <Box sx={{ p: crmPagePadding }}><CrmComplaints key={store.store_id} storeId={store.store_id} refresh={reviewRefresh} /></Box>
         ) : isReviews ? (

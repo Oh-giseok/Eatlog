@@ -1,5 +1,15 @@
 # 물리 마이그레이션
 
+`0036_feedback_notifications.sql`은 리뷰·불편 접수의 직원별 읽음 기록을 매장과 원본 항목에 묶어 저장한다. 공개 불편 접수 답변과 리뷰 답변 생성·재공개 시 기존 고객 `notifications`에 원본 항목 ID를 담은 알림을 같은 트랜잭션에서 생성한다. 내부 메모와 리뷰 답변 수정·삭제는 새 알림을 만들지 않는다. 고객 알림 조회·읽음 API는 기존 경로를 사용한다.
+
+`0035_coupon_campaign_removal.sql`은 `issued_coupons`에 `revoked` 상태와 취소 시각·처리 계정을, `store_campaigns`에 `cancelled` 상태와 취소 시각·처리 계정을 추가한다. 삭제 API는 매장 목록에서 숨기되 결제·쿠폰 이력은 보존한다. 취소 이벤트의 사용 쿠폰을 환불할 때도 복원하지 않는다.
+
+`0034_campaign_coupon_link.sql`은 매장 이벤트에 쿠폰 조건·발행 상태를 추가하고 발행 쿠폰을 `campaign_id`로 연결한다. 회원별 중복 발행을 유일 인덱스로 막고 이벤트 사용 시작 시각을 쿠폰에 기록한다. 기존 가입 쿠폰 및 이전 독립 발행 쿠폰은 `campaign_id=NULL`로 유지한다. 새 쿠폰 발행은 이벤트 작성·발행 API에서만 수행한다.
+
+`0033_manual_member_coupons.sql`은 매장 멤버십 회원에게 직접 발행하는 정액 쿠폰의 이름·할인액·최소 결제액·발행자·요청 키를 `issued_coupons`에 추가한다. 기존 가입 축하 쿠폰은 1,000원 할인·10,000원 이상 결제로 이행하고, 수동 발행 요청 키의 매장별 유일 인덱스와 POS 결제 할인액 제약을 확장한다. 로컬 개발·테스트 DB에 적용했고 빈 스키마 전체 적용을 확인했다.
+
+`0032_store_campaign_drafts.sql`은 M10 매장 멤버십 전용 이벤트 초안을 저장한다. 고객 앱 공개와 쿠폰 자동 발급은 포함하지 않는다. 이벤트 생성은 `(store_id, created_by_account_id, request_key)`로 재시도를 중복 없이 처리한다. `scripts/migrate_auth.py`로 기존 DB에 순차 적용한다.
+
 `0024_store_memberships.sql`은 매장별 전화번호 고유 멤버십, 최초 가입 쿠폰 1회, 결제별 혜택 귀속과 포인트 원장을 추가합니다. 기존 `store_customers`의 전화번호 없는 앱/익명 연계 행은 그대로 보존합니다. `pgcrypto` 확장을 사용하며 API는 기존 `EATLOG_PERSON_KEY_SECRET`으로 전화번호 조회값과 암호문을 만듭니다. 각자 API 환경에 안정적인 32자 이상 비밀값을 유지하고 `scripts/migrate_auth.py`로 적용합니다. 화면 연결은 후속 작업입니다. [시연 계약](../../docs/architecture/store-membership-demo-contract-2026-12-09.md)을 참고합니다.
 
 `0019_ai_conversations.sql`은 C13/M16의 작성 계정·모드·매장 범위에 고정된 30일 대화, 요청 키별 진행 상태와 순서 있는 메시지를 만든다. 대화 삭제·만료 정리 시 하위 기록이 함께 삭제된다. 배포 환경에서는 `scripts/purge_ai_sessions.py`를 매일 실행해 API 트래픽이 없는 동안에도 만료 원문을 물리 삭제한다. [AI 1~2단계 계약](../../docs/architecture/ai-conversations-stage-1-2-contract.md)을 참고한다.

@@ -3,12 +3,12 @@ import React from 'react';
 import { MessageDialog } from './site-message';
 import { floorElementStorageKey, loadFloorElements, type FloorElement } from './floor-plan-elements';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
-import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
 import type { StoreAccess } from './auth-client';
 import { FreeFloorPlanDraft, type DraftTable } from './free-floor-plan-draft';
-import { settingsRequest, StoreSettingsRequestError, uploadMenuImage } from './store-settings-client';
+import { settingsRequest, StoreSettingsRequestError, uploadMenuImage, uploadStoreImage } from './store-settings-client';
 import type { FloorPlan, HoursException, StoreHours, StoreMenu, StorePolicy, StorePolicyState, StorePublicationReadiness, StoreSettings, StoreTable, WeeklyPeriod } from './store-settings-client';
 
 type Step = '1A' | '1B' | '1C' | '1D' | '1E' | '1F';
@@ -311,6 +311,19 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone }) });
   }, '기본 정보를 저장했습니다.');
 
+  const saveRepresentativeImage = (file?: File) => {
+    if (!file || !store || !canWrite) return;
+    void perform(async () => {
+      const uploaded = await uploadStoreImage(store.store_id, file);
+      await settingsRequest(`${base}/settings/representative-image`, {
+        method: 'PUT', body: JSON.stringify({ asset_id: uploaded.asset_id }),
+      });
+    }, '매장 대표 사진을 저장했습니다. 고객용 매장 상세에도 표시됩니다.');
+  };
+  const removeRepresentativeImage = () => void perform(async () => {
+    await settingsRequest(`${base}/settings/representative-image`, { method: 'DELETE' });
+  }, '매장 대표 사진을 삭제했습니다.');
+
   const saveTable = async (table: DraftTable, rememberId: (id: string) => void) => {
     const min_capacity = Number(table.minimum), max_capacity = Number(table.maximum);
     if (!table.name.trim() || !Number.isInteger(min_capacity) || !Number.isInteger(max_capacity)
@@ -536,14 +549,36 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     {loading && <Alert severity="info">매장 설정을 불러오는 중입니다…</Alert>}
     {error && <Alert severity="error">{error}</Alert>}
     {notice && <Alert severity="success">{notice}</Alert>}
-    <Box component="nav" aria-label="매장 설정 단계" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 1 }}>
+    <Tabs value={active} onChange={(_, step: Step) => selectStep(step)} variant="scrollable" scrollButtons="auto"
+      aria-label="매장 설정 단계" sx={{ borderBottom: '2px solid #C8D4E2', minHeight: 48,
+        '& .MuiTabs-indicator': { display: 'none' },
+        '& .MuiTabs-flexContainer': { alignItems: 'flex-end', gap: '3px' },
+        '& .MuiTab-root': { minHeight: 46, minWidth: 136, px: 2.5, textTransform: 'none', fontWeight: 800,
+          color: settingsColors.navy, bgcolor: '#E7EDF5', border: '1px solid #C8D4E2', borderBottom: 0,
+          borderRadius: '18px 18px 0 0',
+          '&:hover': { bgcolor: '#D7E2EF' } },
+        '& .MuiTab-root.Mui-selected': { color: '#fff', bgcolor: settingsColors.navy, '&:hover': { bgcolor: settingsColors.navy } },
+      }}>
       {stepInfo.filter((step) => step.id !== '1F' || !readiness?.is_published || active === '1F').map((step) =>
-        <Button key={step.id} onClick={() => selectStep(step.id)} variant={active === step.id ? 'contained' : 'outlined'} aria-current={active === step.id ? 'step' : undefined} sx={{ bgcolor: active === step.id ? undefined : '#fff', minHeight: 44, fontWeight: 800 }}>{step.id} {step.id === '1F' ? '초기 운영 준비' : step.title}</Button>)}
-    </Box>
+        <Tab key={step.id} value={step.id} label={`${step.id} ${step.id === '1F' ? '초기 운영 준비' : step.title}`} />)}
+    </Tabs>
 
     {active === '1A' && <><Card><CardContent><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
-      <Stack spacing={1}><Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.background, borderRadius: 2, display: 'grid', placeItems: 'center' }}><CrmEmptyState title="대표 사진 미지원" /></Box>
-        <Typography variant="h6" fontWeight={900}>{settings?.name || store?.name || '등록된 매장 정보 없음'}</Typography></Stack>
+      <Stack spacing={1}>
+        <Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.background, borderRadius: 2, display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
+          {settings?.representative_image_url
+            ? <Box component="img" src={`/api${settings.representative_image_url}`} alt={`${settings.name} 대표 사진`} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            : <CrmEmptyState title="대표 사진을 등록해 주세요" />}
+        </Box>
+        <Typography variant="h6" fontWeight={900}>{settings?.name || store?.name || '등록된 매장 정보 없음'}</Typography>
+        <Stack direction="row" gap={1} flexWrap="wrap">
+          <Button variant="outlined" component="label" disabled={!canWrite}>사진 {settings?.representative_image_url ? '변경' : '등록'}
+            <input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { saveRepresentativeImage(event.target.files?.[0]); event.target.value = ''; }} />
+          </Button>
+          {settings?.representative_image_url && <Button variant="outlined" color="error" disabled={!canWrite} onClick={removeRepresentativeImage}>사진 삭제</Button>}
+        </Stack>
+        <Typography variant="caption" color="text.secondary">JPEG·PNG·WebP, 최대 8MB</Typography>
+      </Stack>
       <Stack spacing={2}>
       {editing ? <>
       <TextField label="매장 이름" value={name} onChange={(event) => setName(event.target.value)} size="small" fullWidth />

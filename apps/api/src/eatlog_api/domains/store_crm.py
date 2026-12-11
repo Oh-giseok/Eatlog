@@ -31,6 +31,42 @@ def require_customer(conn, store_id: UUID, customer_id: UUID):
     return row
 
 
+def require_identified_customer(conn, store_id: UUID, customer_id: UUID):
+    customer = require_customer(conn, store_id, customer_id)
+    membership = conn.execute(
+        """SELECT 1 FROM store_memberships
+           WHERE store_id=%s AND store_customer_id=%s AND status='active'""",
+        (store_id, customer_id),
+    ).fetchone()
+    if customer["current_account_id"] is None and membership is None:
+        raise HTTPException(403, detail={"code": "CUSTOMER_IDENTITY_REQUIRED"})
+    return customer
+
+
+def can_read_customer_profiles(staff: dict) -> bool:
+    permissions = staff["permissions"] if isinstance(staff["permissions"], dict) else {}
+    return staff["role_code"] == "owner" or permissions.get("crm.customers.read") is True
+
+
+def customer_profiles(conn, store_id: UUID, account_ids: list[UUID]) -> dict[UUID, dict]:
+    if not account_ids:
+        return {}
+    rows = conn.execute(
+        """SELECT sc.current_account_id,sc.id AS store_customer_id,sc.display_name,
+                  EXISTS (SELECT 1 FROM store_memberships sm
+                          WHERE sm.store_id=sc.store_id AND sm.store_customer_id=sc.id
+                            AND sm.status='active') AS membership_linked
+           FROM store_customers sc
+           WHERE sc.store_id=%s AND sc.current_account_id=ANY(%s)""",
+        (store_id, account_ids),
+    ).fetchall()
+    return {row["current_account_id"]: {
+        "store_customer_id": row["store_customer_id"],
+        "display_name": row["display_name"],
+        "membership_linked": row["membership_linked"],
+    } for row in rows}
+
+
 def clean_body(value: str) -> str:
     body = value.strip()
     if not body:
@@ -369,18 +405,57 @@ def list_customers(
     store_id: UUID,
     account: Annotated[dict, Depends(auth.current_account)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    identified_only: bool = False,
 ) -> list[dict]:
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "crm.customers.read")
         return conn.execute(
             """SELECT sc.id,sc.store_id,sc.display_name,sc.current_account_id,
-                      sc.status,count(DISTINCT v.id) AS visit_count,
+                      sc.status,(sc.current_account_id IS NOT NULL) AS app_linked,
+                      EXISTS (SELECT 1 FROM store_memberships sm
+                              WHERE sm.store_id=sc.store_id AND sm.store_customer_id=sc.id
+                                AND sm.status='active') AS membership_linked,
+                      count(DISTINCT v.id) AS visit_count,
                       max(v.arrived_at) AS last_visited_at
                FROM store_customers sc LEFT JOIN visit_customers vc
                  ON (vc.store_customer_id,vc.store_id)=(sc.id,sc.store_id)
                LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id) AND v.status<>'cancelled'
-               WHERE sc.store_id=%s GROUP BY sc.id
+               WHERE sc.store_id=%s AND (NOT %s OR sc.current_account_id IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM store_memberships sm
+                            WHERE sm.store_id=sc.store_id AND sm.store_customer_id=sc.id
+                              AND sm.status='active'))
+               GROUP BY sc.id
                ORDER BY last_visited_at DESC NULLS LAST,sc.id LIMIT %s""",
+            (store_id, identified_only, limit),
+        ).fetchall()
+
+
+@router.get("/anonymous-visits")
+def list_anonymous_visits(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[dict]:
+    """Visit rows without an identified app or active store member; never person records."""
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        return conn.execute(
+            """SELECT v.id AS visit_id,v.arrived_at,v.party_size,v.status,v.entry_channel,
+                      (SELECT sr.label FROM seat_allocations sa
+                         JOIN seating_resources sr ON (sr.id,sr.store_id)=(sa.resource_id,sa.store_id)
+                        WHERE sa.visit_id=v.id AND sa.store_id=v.store_id
+                        ORDER BY sa.created_at DESC,sa.id LIMIT 1) AS table_label
+               FROM visits v
+               WHERE v.store_id=%s AND v.status<>'cancelled'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM visit_customers vc
+                   JOIN store_customers sc ON (sc.id,sc.store_id)=(vc.store_customer_id,vc.store_id)
+                   WHERE vc.visit_id=v.id AND vc.store_id=v.store_id
+                     AND (sc.current_account_id IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM store_memberships sm
+                       WHERE sm.store_id=sc.store_id AND sm.store_customer_id=sc.id
+                         AND sm.status='active')))
+               ORDER BY v.arrived_at DESC,v.id LIMIT %s""",
             (store_id, limit),
         ).fetchall()
 
@@ -425,7 +500,7 @@ def list_notes(
 ) -> list[dict]:
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "crm.notes.read")
-        require_customer(conn, store_id, customer_id)
+        require_identified_customer(conn, store_id, customer_id)
         return conn.execute(
             """SELECT id,store_id,store_customer_id,visit_id,author_account_id,
                       body,created_at,updated_at FROM customer_notes
@@ -443,7 +518,7 @@ def create_note(
     body = clean_body(request.body)
     with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "crm.notes.write")
-        require_customer(conn, store_id, customer_id)
+        require_identified_customer(conn, store_id, customer_id)
         note_id = uuid4()
         return conn.execute(
             """INSERT INTO customer_notes
@@ -463,7 +538,7 @@ def update_note(
     body = clean_body(request.body)
     with auth.service_connection() as conn, conn.transaction():
         staff = authorize(conn, account["id"], store_id, "crm.notes.write")
-        require_customer(conn, store_id, customer_id)
+        require_identified_customer(conn, store_id, customer_id)
         note = conn.execute(
             """SELECT id,author_account_id FROM customer_notes
                WHERE id=%s AND store_id=%s AND store_customer_id=%s FOR UPDATE""",
@@ -480,3 +555,27 @@ def update_note(
                          body,created_at,updated_at""",
             (body, note_id, store_id, customer_id),
         ).fetchone()
+
+
+@router.delete("/customers/{customer_id}/notes/{note_id}")
+def delete_note(
+    store_id: UUID, customer_id: UUID, note_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+) -> dict:
+    with auth.service_connection() as conn, conn.transaction():
+        staff = authorize(conn, account["id"], store_id, "crm.notes.write")
+        require_identified_customer(conn, store_id, customer_id)
+        note = conn.execute(
+            """SELECT id,author_account_id FROM customer_notes
+               WHERE id=%s AND store_id=%s AND store_customer_id=%s FOR UPDATE""",
+            (note_id, store_id, customer_id),
+        ).fetchone()
+        if note is None:
+            raise HTTPException(404, detail={"code": "NOTE_NOT_FOUND"})
+        if staff["role_code"] != "owner" and note["author_account_id"] != account["id"]:
+            raise HTTPException(403, detail={"code": "NOTE_EDIT_DENIED"})
+        conn.execute(
+            "DELETE FROM customer_notes WHERE id=%s AND store_id=%s AND store_customer_id=%s",
+            (note_id, store_id, customer_id),
+        )
+        return {"note_id": note_id, "deleted": True}

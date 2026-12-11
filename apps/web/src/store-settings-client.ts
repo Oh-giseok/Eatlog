@@ -1,5 +1,6 @@
 export type StoreSettings = {
   store_id: string; name: string; address: string; timezone: string; is_published: boolean;
+  representative_image_asset_id: string | null; representative_image_url: string | null;
   role_code: string;
   setup_progress: Record<string, boolean>;
 };
@@ -80,12 +81,20 @@ export async function settingsRequest<T>(path: string, init: RequestInit = {}): 
 }
 
 export async function uploadMenuImage(storeId: string, file: File): Promise<{ asset_id: string; preview_url: string }> {
+  return uploadSettingsImage(storeId, file, 'menu-images');
+}
+
+export async function uploadStoreImage(storeId: string, file: File): Promise<{ asset_id: string; preview_url: string }> {
+  return uploadSettingsImage(storeId, file, 'store-images');
+}
+
+async function uploadSettingsImage(storeId: string, file: File, kind: 'menu-images' | 'store-images'): Promise<{ asset_id: string; preview_url: string }> {
   const allowed = ['image/jpeg', 'image/png', 'image/webp'];
   if (!allowed.includes(file.type)) throw new Error('JPEG·PNG·WebP 이미지만 올릴 수 있습니다.');
   if (file.size > 8 * 1024 * 1024) throw new Error('이미지는 8MiB 이하여야 합니다.');
   let response: Response;
   try {
-    response = await fetch(`/api/stores/${encodeURIComponent(storeId)}/settings/menu-images`, {
+    response = await fetch(`/api/stores/${encodeURIComponent(storeId)}/settings/${kind}`, {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': file.type, 'X-File-Name': encodeURIComponent(file.name) }, body: file,
     });

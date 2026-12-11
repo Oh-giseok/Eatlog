@@ -43,10 +43,12 @@ def planned_discount(conn, *, store_id: UUID, order: dict, member: dict | None,
             "SELECT * FROM issued_coupons WHERE id=%s AND store_id=%s AND membership_id=%s FOR UPDATE",
             (coupon_id, store_id, member["id"]),
         ).fetchone()
-        if coupon is None or coupon["status"] != "available" or coupon["expires_at"] <= now:
+        if (coupon is None or coupon["status"] != "available" or coupon["valid_from"] > now
+                or coupon["expires_at"] <= now):
             conflict("COUPON_UNAVAILABLE")
-        coupon_discount = 1000
-        if order["gross_amount"] < Decimal(10000) or cash_amount + points_spent + coupon_discount < 10000:
+        coupon_discount = coupon["discount_amount"]
+        minimum = coupon["minimum_payment_amount"]
+        if order["gross_amount"] < Decimal(minimum) or cash_amount + points_spent + coupon_discount < minimum:
             conflict("COUPON_MINIMUM_NOT_MET")
     if points_spent:
         if points_spent % 100:
@@ -72,8 +74,8 @@ def apply_payment_benefits(conn, *, store_id: UUID, member: dict | None,
         updated = conn.execute(
             """UPDATE issued_coupons SET status='used',used_payment_id=%s
                WHERE id=%s AND store_id=%s AND membership_id=%s
-                 AND status='available' AND expires_at>%s RETURNING id""",
-            (payment_id, coupon_id, store_id, member["id"], now),
+                 AND status='available' AND valid_from<=%s AND expires_at>%s RETURNING discount_amount""",
+            (payment_id, coupon_id, store_id, member["id"], now, now),
         ).fetchone()
         if updated is None:
             conflict("COUPON_UNAVAILABLE")
@@ -81,7 +83,7 @@ def apply_payment_benefits(conn, *, store_id: UUID, member: dict | None,
         """INSERT INTO payment_benefits
            (payment_id,store_id,membership_id,coupon_id,coupon_discount,points_spent,points_earned,earn_rate_bps)
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (payment_id, store_id, member["id"], coupon_id, 1000 if coupon_id else 0,
+        (payment_id, store_id, member["id"], coupon_id, updated["discount_amount"] if coupon_id else 0,
          points_spent, earned, earn_rate),
     )
     if points_spent:
@@ -134,8 +136,25 @@ def apply_refund_benefits(conn, *, store_id: UUID, payment_id: UUID,
                  event_type, direction * difference, now),
             )
     if benefit["coupon_id"] and cumulative_refunded == payment_amount:
-        conn.execute(
-            """UPDATE issued_coupons SET status='available',used_payment_id=NULL
-               WHERE id=%s AND store_id=%s AND used_payment_id=%s AND expires_at>%s""",
-            (benefit["coupon_id"], store_id, payment_id, now),
-        )
+        coupon = conn.execute(
+            """SELECT c.campaign_id,c.expires_at,s.status AS campaign_status,
+                      s.cancelled_by_account_id
+               FROM issued_coupons c LEFT JOIN store_campaigns s
+                 ON (s.id,s.store_id)=(c.campaign_id,c.store_id)
+               WHERE c.id=%s AND c.store_id=%s AND c.used_payment_id=%s FOR UPDATE OF c""",
+            (benefit["coupon_id"], store_id, payment_id),
+        ).fetchone()
+        if coupon and coupon["expires_at"] > now:
+            if coupon["campaign_status"] == "cancelled":
+                conn.execute(
+                    """UPDATE issued_coupons SET status='revoked',used_payment_id=NULL,
+                              revoked_at=%s,revoked_by_account_id=%s
+                       WHERE id=%s AND store_id=%s AND used_payment_id=%s""",
+                    (now, coupon["cancelled_by_account_id"], benefit["coupon_id"], store_id, payment_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE issued_coupons SET status='available',used_payment_id=NULL
+                       WHERE id=%s AND store_id=%s AND used_payment_id=%s""",
+                    (benefit["coupon_id"], store_id, payment_id),
+                )
