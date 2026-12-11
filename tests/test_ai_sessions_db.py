@@ -49,6 +49,21 @@ class AISessionDBTests(unittest.TestCase):
         client.cookies.set(auth.COOKIE, self.tokens[account_id])
         return client
 
+    def test_history_header_uses_persisted_manual_title(self):
+        owner = self.client(self.owner)
+        session = owner.post("/ai/sessions", json={"mode":"merchant", "store_id":str(self.store),
+                                                  "request_key":str(uuid4())}).json()["id"]
+        history = f"/ai/sessions/{session}/messages"
+        with patch("eatlog_api.domains.ai.sessions.respond", return_value={"answer":"응답","tools_used":[]}):
+            for message in ("첫 질문", "후속 질문"):
+                self.assertEqual(owner.post(history, json={"message":message, "request_key":str(uuid4())}).status_code, 201)
+                self.assertIsNone(owner.get(history).json()["session"]["custom_title"])
+        title = "매장 운영 회의"
+        renamed = owner.patch(f"/stores/{self.store}/crm/ai-conversations/records/{session}/title",json={"title":title})
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(self.client(self.owner).get(history).json()["session"]["custom_title"], title)
+        self.assertEqual(self.client(self.other).get(history).status_code, 404)
+
     def test_report_full_history_scope_cache_and_revocation(self):
         from eatlog_api.domains.ai import conversation_reports as reports
         from test_ai_conversation_reports import sample

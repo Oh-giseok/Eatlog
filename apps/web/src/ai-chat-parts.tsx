@@ -779,8 +779,33 @@ const historyTitle = (value: string | null | undefined) => {
 const historyDay = (value: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
 const historyDate = (value: string) => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 
-export function AiNewConversationMenu({ onConfirm, onLoad, onDeleteCurrent, onRenameCurrent, accountId, storeId = null, mode = 'customer', currentSessionId, currentSessionMessageCount = 0, currentSessionTitle, currentSessionBusy = false }: { onConfirm: () => void; onLoad?: (id: string) => void; onDeleteCurrent?: (id: string) => Promise<void>; onRenameCurrent?: (id: string) => void; accountId?: string; storeId?: string | null; mode?: 'customer' | 'merchant'; currentSessionId?: string | null; currentSessionMessageCount?: number; currentSessionTitle?: string | null; currentSessionBusy?: boolean }) {
+function clearMenuPress(event: React.PointerEvent<HTMLDivElement>) {
+  event.currentTarget.querySelector('[data-touch-pressed]')?.removeAttribute('data-touch-pressed');
+}
+
+export function AiNewConversationMenu({ onConfirm, onLoad, onDeleteCurrent, accountId, storeId = null, mode = 'customer', currentSessionId, currentSessionMessageCount = 0, currentSessionTitle, currentSessionBusy = false }: { onConfirm: () => void; onLoad?: (id: string) => void; onDeleteCurrent?: (id: string) => Promise<void>; accountId?: string; storeId?: string | null; mode?: 'customer' | 'merchant'; currentSessionId?: string | null; currentSessionMessageCount?: number; currentSessionTitle?: string | null; currentSessionBusy?: boolean }) {
   const [open, setOpen] = React.useState(false);
+  const menuRoot = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!open || mode !== 'merchant') return;
+    const outside = (event: Event) => {
+      if (menuRoot.current && !event.composedPath().includes(menuRoot.current)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setOpen(false);
+      menuRoot.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', outside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [mode, open]);
   const [confirm, setConfirm] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [sessions, setSessions] = React.useState<AiSession[]>([]);
@@ -846,16 +871,20 @@ export function AiNewConversationMenu({ onConfirm, onLoad, onDeleteCurrent, onRe
     finally { setDeleteBusy(false); }
   };
   const dialog = <div className={`eatlog-ai-dialog-backdrop${mode === 'merchant' ? ' eatlog-ai-merchant-dialog-backdrop' : ''}`} role="presentation"><div className="eatlog-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="eatlog-ai-new-title"><h2 id="eatlog-ai-new-title">새 대화를 시작할까요?</h2><p>기존 대화는 서버에 보관됩니다. 새 대화에서는 이전 문맥을 사용하지 않아요.</p><div><button type="button" onClick={() => setConfirm(false)}>취소</button><button type="button" onClick={() => { setConfirm(false); onConfirm(); }}>새 대화 시작</button></div></div></div>;
-  return <div className={`eatlog-ai-header-menu eatlog-ai-header-menu-${mode}`}><button type="button" aria-label="AI 대화 메뉴" aria-expanded={open} aria-haspopup="menu" onClick={() => { if (!open && mode === 'customer') refreshHistory(); setHistoryOpen(false); setOpen(value => !value); }}><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="18" cy="12" r="2" /></svg></button>
-    {open && <div className="eatlog-ai-menu-popover" role="menu">
-      {mode === 'merchant' && <>
-        <button type="button" role="menuitem" disabled={!currentSessionId} onClick={() => { if (currentSessionId) onRenameCurrent?.(currentSessionId); setOpen(false); }}>대화 제목 변경</button>
-        <ReportFileMenu key={currentSessionId} sessionId={currentSessionId} storeId={storeId} />
-        <hr />
-        <button type="button" role="menuitem" disabled={!currentSessionId || currentSessionBusy} onClick={() => { if (currentSessionId) setDeleteTarget({ id: currentSessionId, title: currentSessionTitle || '현재 대화' }); setOpen(false); }}>대화 삭제</button>
-      </>}
-      {mode === 'customer' && <button type="button" role="menuitem" className="eatlog-ai-menu-delete" disabled={!currentSessionId || currentSessionBusy || deleteBusy || !onDeleteCurrent} onClick={() => { if (!currentSessionId) return; const target = sessions.find(item => item.id === currentSessionId); setDeleteError(''); setDeleteTarget({ id: currentSessionId, title: target?.title ? titleFor(target) : historyTitle(currentSessionTitle || titles[currentSessionId]) }); setOpen(false); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7Zm3-4h6l1 2h4v2H4V5h4l1-2Zm1 6v9h2V9h-2Zm4 0v9h2V9h-2Z" /></SvgIcon><span>현재 대화 삭제</span></button>}
+  return <div ref={menuRoot} className={`eatlog-ai-header-menu eatlog-ai-header-menu-${mode}`}><button type="button" aria-label="AI 대화 메뉴" aria-expanded={open} aria-haspopup="menu" onClick={() => { if (!open && mode === 'customer') refreshHistory(); setHistoryOpen(false); setOpen(value => !value); }}><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="18" cy="12" r="2" /></svg></button>
+    {(open || mode === 'merchant') && <div hidden={!open} className={open ? "eatlog-ai-menu-popover" : undefined} role={open ? "menu" : undefined}
+      onPointerDown={event => {
+        if (mode !== 'merchant' || event.pointerType !== 'touch') return;
+        const row = (event.target as Element).closest('button:enabled');
+        if (row) row.setAttribute('data-touch-pressed', '');
+      }}
+      onPointerUp={clearMenuPress} onPointerCancel={clearMenuPress} onPointerLeave={clearMenuPress}>
+      <button type="button" role="menuitem" className="eatlog-ai-menu-delete" disabled={!currentSessionId || currentSessionBusy || deleteBusy || !onDeleteCurrent} onClick={() => { if (!currentSessionId) return; const target = sessions.find(item => item.id === currentSessionId); setDeleteError(''); setDeleteTarget({ id: currentSessionId, title: target?.title ? titleFor(target) : historyTitle(currentSessionTitle || titles[currentSessionId]) }); setOpen(false); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7Zm3-4h6l1 2h4v2H4V5h4l1-2Zm1 6v9h2V9h-2Zm4 0v9h2V9h-2Z" /></SvgIcon><span>현재 대화 삭제</span></button>
+      {mode === 'merchant' && <hr />}
       <button type="button" role="menuitem" disabled={currentSessionBusy} onClick={() => { setOpen(false); setConfirm(true); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h10v2H5v14h14v-9h2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm14.7-2.7 4 4-9.8 9.8-4.5.5.5-4.5 9.8-9.8Z" /></SvgIcon><span>새 대화 시작</span></button>
+      {mode === 'merchant' && <>
+        <ReportFileMenu floating key={currentSessionId} sessionId={currentSessionId} storeId={storeId} menuOpen={open} />
+      </>}
       {mode === 'customer' && <button type="button" role="menuitem" aria-expanded={historyOpen} onClick={() => { refreshHistory(); setHistoryOpen(value => !value); }}><SvgIcon sx={{ fontSize: 19 }} viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-7.75 10H2.2A10 10 0 1 0 4.1 6.1L2 4v6h6L5.5 7.5A8 8 0 0 1 12 4Zm-1 3h2v5l3.5 2.1-1 1.7-4.5-2.7V7Z" /></SvgIcon><span>대화 기록</span><small>{sessions.length}건</small></button>}
       {mode === 'customer' && historyOpen && <div className="eatlog-ai-menu-history" tabIndex={0} role="group" aria-label="대화 기록">{historyError ? <span>기록을 불러오지 못했어요.</span> : sessions.length ? sessions.map((item, index) => {
         const day = historyDay(item.created_at);
