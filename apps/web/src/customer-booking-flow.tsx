@@ -76,6 +76,9 @@ const bookingErrorMessages: Record<string, string> = {
   'Published floor plan changed': '매장 좌석 배치가 바뀌었어요. 다시 선택해 주세요.',
   'Reservation policy changed': '매장 예약 조건이 바뀌었어요. 다시 시도해 주세요.',
   'Reservation cannot be cancelled': '이미 진행된 예약이라 취소할 수 없어요.',
+  'Reservation cannot be changed': '이미 진행됐거나 취소된 예약이라 변경할 수 없어요.',
+  'Reservation not found': '예약을 찾을 수 없어요. 예약 내역을 새로고침해 주세요.',
+  RESERVATION_POS_CALL_ACTIVE: '매장에서 입장을 준비 중인 예약이라 지금은 변경할 수 없어요. 매장에 문의해 주세요.',
 };
 const bookingErrorText = (cause: unknown, fallback: string) => {
   const key = (cause instanceof Error ? cause.message : String(cause)).trim();
@@ -117,6 +120,9 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [searchCompleted, setSearchCompleted] = React.useState(false);
   const searchSequence = React.useRef(0);
   const [confirmed, setConfirmed] = React.useState<Reservation | null>(null);
+  // C06 예약 변경: 값이 있으면 일정 선택→좌석 선택 흐름을 PATCH /customer/me/reservations/{id} 로 마친다.
+  const [changing, setChanging] = React.useState<Reservation | null>(null);
+  const [changedFrom, setChangedFrom] = React.useState<Reservation | null>(null);
   const [wait, setWait] = React.useState<WaitlistStatus | null>(null);
   const [waitlistEligibility, setWaitlistEligibility] = React.useState<WaitlistEligibility | null>(null);
   const [waitlistChecking, setWaitlistChecking] = React.useState(false);
@@ -292,13 +298,28 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     if (!store || !tableId) return;
     setError(''); setBusy(true);
     try {
-      const result = await call<Reservation>('/customer/me/reservations', { method: 'POST', body: JSON.stringify({
-        store_id: store.id, table_id: tableId, scheduled_start: new Date(start).toISOString(), party_size: party,
-      }) });
+      const selection = { table_id: tableId, scheduled_start: new Date(start).toISOString(), party_size: party };
+      const result = changing
+        ? await call<Reservation>(`/customer/me/reservations/${encodeURIComponent(changing.id)}`, { method: 'PATCH', body: JSON.stringify(selection) })
+        : await call<Reservation>('/customer/me/reservations', { method: 'POST', body: JSON.stringify({ store_id: store.id, ...selection }) });
+      setChangedFrom(changing); setChanging(null);
       setConfirmed(result); go('reservation-done');
-    } catch (e) { setError(bookingErrorText(e, '예약하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
+    } catch (e) { setError(bookingErrorText(e, changing ? '예약을 변경하지 못했어요. 기존 예약은 그대로 유지돼요.' : '예약하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
     finally { setBusy(false); }
   };
+  // 예약 내역의 `변경`: 같은 매장·기존 날짜·인원으로 일정 선택 화면을 연다. 기존 예약은 변경이 성공할 때까지 유지된다.
+  const startChange = (reservation: Reservation) => {
+    setError(''); setChangedFrom(null); setChanging(reservation);
+    setStore({ id: reservation.store_id, name: reservation.store_name, address: '' });
+    setParty(reservation.party_size);
+    setServiceDate(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(reservation.scheduled_start)));
+    void call<StoreDetail>(`/customer/stores/${encodeURIComponent(reservation.store_id)}`)
+      .then(value => { setStore({ id: value.id, name: value.name, address: value.address }); setDetail(value); })
+      .catch(() => undefined);
+    go('reservation');
+  };
+  // 예약·좌석 화면이 아닌 곳으로 나가면 변경 모드를 끝낸다(다음 예약이 변경으로 처리되지 않게).
+  React.useEffect(() => { if (!['reservation', 'reservation-form'].includes(page)) setChanging(null); }, [page]);
   const joinWaiting = async () => {
     if (!store || !waitingAllowed) return;
     setError(''); setBusy(true);
@@ -352,7 +373,13 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         {upcoming.map((r) => <RecordRow key={r.id} name={r.store_name} onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
           meta={<><DDayText value={r.scheduled_start} /> · {formatShortDateTime(r.scheduled_start)} · {r.party_size}명</>}
           badge={r.status === 'grace_expired' ? <RecordStatus tone={reservationStatusOf(r.status)} /> : undefined}
-          trailing={<RecordCancelButton label="예약 취소" busy={cancellingId === r.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'reservation', item: r })} />} />
+          trailingSpace={r.status === 'confirmed' ? 17 : 9}
+          trailing={<Stack direction="row" gap={0.5}>
+            {/* 변경 API는 확정(confirmed) 예약만 받는다. 도착 확인 중(grace_expired)은 취소만 가능. */}
+            {r.status === 'confirmed' && <RecordCancelButton label="변경" disabled={cancellingId !== null} onClick={() => startChange(r)} />}
+            <RecordCancelButton label="예약 취소" busy={cancellingId === r.id} disabled={cancellingId !== null} onClick={() => setCancelTarget({ kind: 'reservation', item: r })} />
+          </Stack>} />
+
         )}
       </RecordSection>}
       {!bookingLoading && past.length > 0 && <RecordSection title="지난 예약" count={past.length}>
@@ -376,12 +403,14 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       </Paper>
     </> : page === 'reservation-done' ? <>
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
-        <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약이 확정되었습니다</Typography>
+        <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changedFrom ? '예약이 변경되었습니다' : '예약이 확정되었습니다'}</Typography>
         {confirmed && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{confirmed.store_name}<br />{formatDateTime(confirmed.scheduled_start)} · {confirmed.party_size}명</Typography>}
+        {changedFrom && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, textDecoration: 'line-through' }}>변경 전 {formatDateTime(changedFrom.scheduled_start)} · {changedFrom.party_size}명</Typography>}
         <Button fullWidth variant="contained" sx={{ mt: 2.5, minHeight: 48 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
       </Paper>
     </> : page === 'reservation-form' ? <>
-      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">좌석 선택</Typography>
+      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changing ? '변경할 좌석 선택' : '좌석 선택'}</Typography>
+      {changing && <Alert severity="info" sx={{ mt: 1.25, borderRadius: 2 }}>지금 예약한 자리는 시간이 겹치면 예약 불가로 보일 수 있어요. 변경이 실패하면 기존 예약이 그대로 유지돼요.</Alert>}
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name ? `${store.name} · ` : ''}예약자는 로그인한 계정으로 기록됩니다.</Typography>
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.25 }}>매장 테이블 배치{start ? ` · ${new Date(start).toLocaleString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</Typography>
@@ -390,12 +419,13 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         <Stack spacing={1}>{tables.map(t => <Button key={t.table_id} variant={tableId === t.table_id ? 'contained' : 'outlined'} disabled={!t.is_available} onClick={() => setTableId(t.table_id)} sx={{ minHeight: 48, justifyContent: 'space-between' }}>{t.label}<Typography component="span" variant="caption" sx={{ color: tableId === t.table_id ? 'inherit' : 'text.secondary' }}>최대 {t.max_capacity}인 {t.is_available ? '' : '· 예약 불가'}</Typography></Button>)}</Stack>
         {tables.length === 0 && <Alert severity="info" sx={{ borderRadius: 2 }}>선택할 좌석이 없습니다.</Alert>}
       </Paper>
-      <Button fullWidth variant="contained" sx={{ mt: 1.5, minHeight: 48 }} disabled={busy || !tableId} onClick={() => void submit()}>예약 확정</Button>
+      <Button fullWidth variant="contained" sx={{ mt: 1.5, minHeight: 48 }} disabled={busy || !tableId} onClick={() => void submit()}>{changing ? '이 자리로 변경' : '예약 확정'}</Button>
     </> : page === 'reservation' ? <ReservationSchedulePicker
       storeName={store?.name ?? null} timeZone={detail?.timezone || 'Asia/Seoul'}
       serviceDate={serviceDate} onServiceDateChange={setServiceDate} party={party} onPartyChange={setParty}
       slots={slots} slotsLoading={slotsLoading} slotsError={slotsError} start={start} onStartChange={setStart}
-      busy={busy} onNext={() => void availability()} onFindStore={() => go('search')} />
+      busy={busy} onNext={() => void availability()} onFindStore={() => go('search')}
+      changeFrom={changing} />
     : page === 'detail' && !store && error ? <Stack spacing={1.5} sx={{ pt: 1 }}>
       {/* 매장을 찾지 못하면 검색 화면으로 넘어가지 않고 안내와 이동 버튼만 보여준다. */}
       <CustomerEmptyState title="매장 정보를 찾을 수 없어요" description="매장이 비공개로 바뀌었거나 주소가 잘못되었을 수 있어요." />
