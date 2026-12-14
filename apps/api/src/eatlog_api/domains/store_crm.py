@@ -448,6 +448,12 @@ def list_anonymous_visits(
                FROM visits v
                WHERE v.store_id=%s AND v.status<>'cancelled'
                  AND NOT EXISTS (
+                   SELECT 1 FROM reservations r
+                   WHERE (r.id,r.store_id)=(v.reservation_id,v.store_id)
+                     AND r.booked_by_account_id IS NULL AND r.store_customer_id IS NULL
+                     AND nullif(trim(r.contact_name_snapshot),'') IS NOT NULL
+                     AND nullif(regexp_replace(r.contact_phone_snapshot,'[^0-9]','','g'),'') IS NOT NULL)
+                 AND NOT EXISTS (
                    SELECT 1 FROM visit_customers vc
                    JOIN store_customers sc ON (sc.id,sc.store_id)=(vc.store_customer_id,vc.store_id)
                    WHERE vc.visit_id=v.id AND vc.store_id=v.store_id
@@ -456,6 +462,35 @@ def list_anonymous_visits(
                        WHERE sm.store_id=sc.store_id AND sm.store_customer_id=sc.id
                          AND sm.status='active')))
                ORDER BY v.arrived_at DESC,v.id LIMIT %s""",
+            (store_id, limit),
+        ).fetchall()
+
+
+@router.get("/phone-reservation-customers")
+def list_phone_reservation_customers(
+    store_id: UUID,
+    account: Annotated[dict, Depends(auth.current_account)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> list[dict]:
+    """Group store-scoped phone bookings by entered phone and name, without asserting identity."""
+    with auth.connection() as conn, conn.transaction():
+        authorize(conn, account["id"], store_id, "crm.customers.read")
+        return conn.execute(
+            """SELECT max(trim(r.contact_name_snapshot)) AS display_name,
+                      regexp_replace(r.contact_phone_snapshot,'[^0-9]','','g') AS phone,
+                      count(*) AS reservation_count,
+                      count(DISTINCT v.id) AS visit_count,
+                      max(v.arrived_at) AS last_visited_at,
+                      max(r.scheduled_start) AS last_reserved_at
+               FROM reservations r LEFT JOIN visits v
+                 ON (v.reservation_id,v.store_id)=(r.id,r.store_id) AND v.status<>'cancelled'
+               WHERE r.store_id=%s AND r.booked_by_account_id IS NULL
+                 AND r.store_customer_id IS NULL
+                 AND nullif(trim(r.contact_name_snapshot),'') IS NOT NULL
+                 AND nullif(regexp_replace(r.contact_phone_snapshot,'[^0-9]','','g'),'') IS NOT NULL
+               GROUP BY regexp_replace(r.contact_phone_snapshot,'[^0-9]','','g'),
+                        lower(trim(r.contact_name_snapshot))
+               ORDER BY last_visited_at DESC NULLS LAST,last_reserved_at DESC,phone LIMIT %s""",
             (store_id, limit),
         ).fetchall()
 

@@ -137,6 +137,91 @@ class StoreReservationWriteTests(unittest.TestCase):
         changed = self.client.post(f"/stores/{self.store}/reservations", json={**body, "contact_name": "다른 사람"})
         self.assertEqual(changed.status_code, 409, changed.text)
 
+    def test_phone_booking_of_existing_member_uses_membership_customer(self):
+        self.enterContext(patch.dict(os.environ, {"EATLOG_PERSON_KEY_SECRET": "demo-secret-" * 4}))
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=15 WHERE id=%s", (self.policy,))
+        registered = self.client.post(f"/stores/{self.store}/memberships", json={
+            "name": "김동규", "phone": "010-1234-5678", "customer_confirmed": True,
+        })
+        self.assertEqual(registered.status_code, 201, registered.text)
+        customer_id = registered.json()["store_customer_id"]
+        body = {"request_key": str(uuid4()), "contact_name": " 김동규 ",
+                "contact_phone": "01012345678", "table_id": str(self.table),
+                "scheduled_start": (self.now + timedelta(minutes=30)).isoformat(), "party_size": 2}
+        booked = self.client.post(f"/stores/{self.store}/reservations", json=body)
+        self.assertEqual(booked.status_code, 201, booked.text)
+        reservation_id = booked.json()["reservation_id"]
+        stored = self.conn.execute(
+            "SELECT store_customer_id,booked_by_account_id FROM reservations WHERE id=%s", (reservation_id,),
+        ).fetchone()
+        self.assertEqual(str(stored["store_customer_id"]), customer_id)
+        self.assertIsNone(stored["booked_by_account_id"])
+        self.assertEqual(self.client.get(
+            f"/stores/{self.store}/crm/phone-reservation-customers",
+        ).json(), [])
+        admitted = self.client.post(self.url(reservation_id, "admit"), json={})
+        self.assertEqual(admitted.status_code, 200, admitted.text)
+        linked = self.conn.execute(
+            "SELECT store_customer_id FROM visit_customers WHERE visit_id=%s",
+            (admitted.json()["visit_id"],),
+        ).fetchone()
+        self.assertEqual(str(linked["store_customer_id"]), customer_id)
+        crm = self.client.get(f"/stores/{self.store}/crm/customers?identified_only=true")
+        self.assertEqual(crm.status_code, 200, crm.text)
+        self.assertEqual(next(row for row in crm.json() if row["id"] == customer_id)["visit_count"], 1)
+
+    def test_same_phone_with_different_name_remains_unlinked_phone_booking(self):
+        self.enterContext(patch.dict(os.environ, {"EATLOG_PERSON_KEY_SECRET": "demo-secret-" * 4}))
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=15 WHERE id=%s", (self.policy,))
+        registered = self.client.post(f"/stores/{self.store}/memberships", json={
+            "name": "김동규", "phone": "010-1234-5678", "customer_confirmed": True,
+        })
+        self.assertEqual(registered.status_code, 201, registered.text)
+        booked = self.client.post(f"/stores/{self.store}/reservations", json={
+            "request_key": str(uuid4()), "contact_name": "김철수", "contact_phone": "01012345678",
+            "table_id": str(self.table), "scheduled_start": (self.now + timedelta(minutes=30)).isoformat(),
+            "party_size": 2,
+        })
+        self.assertEqual(booked.status_code, 201, booked.text)
+        stored = self.conn.execute(
+            "SELECT store_customer_id FROM reservations WHERE id=%s", (booked.json()["reservation_id"],),
+        ).fetchone()
+        self.assertIsNone(stored["store_customer_id"])
+        phone_rows = self.client.get(f"/stores/{self.store}/crm/phone-reservation-customers")
+        self.assertEqual(phone_rows.status_code, 200, phone_rows.text)
+        self.assertEqual(phone_rows.json()[0]["display_name"], "김철수")
+
+    def test_crm_groups_phone_bookings_without_linking_an_account(self):
+        first, second, other_name, app_booking, visit = (uuid4() for _ in range(5))
+        for booking_id, name, phone, account_id, status in (
+            (first, "김철수", "010-1234-5678", None, "admitted"),
+            (second, " 김철수 ", "01012345678", None, "confirmed"),
+            (other_name, "김영희", "010-1234-5678", None, "confirmed"),
+            (app_booking, "김철수", "010-1234-5678", self.customer, "confirmed"),
+        ):
+            self.conn.execute(
+                """INSERT INTO reservations(id,store_id,policy_id,booked_by_account_id,party_size,
+                       scheduled_start,scheduled_end,contact_name_snapshot,contact_phone_snapshot,status)
+                   VALUES (%s,%s,%s,%s,2,%s,%s,%s,%s,%s)""",
+                (booking_id, self.store, self.policy, account_id, self.now - timedelta(minutes=1),
+                 self.now + timedelta(minutes=30), name, phone, status),
+            )
+        self.conn.execute(
+            """INSERT INTO visits(id,store_id,reservation_id,party_size,entry_channel,arrived_at,status)
+               VALUES (%s,%s,%s,2,'reservation',%s,'arrived')""",
+            (visit, self.store, first, self.now),
+        )
+        response = self.client.get(f"/stores/{self.store}/crm/phone-reservation-customers")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()), 2)
+        customer = next(row for row in response.json() if row["display_name"] == "김철수")
+        self.assertEqual(customer["phone"], "01012345678")
+        self.assertEqual(int(customer["reservation_count"]), 2)
+        self.assertEqual(int(customer["visit_count"]), 1)
+        self.assertEqual(self.client.get(f"/stores/{self.store}/crm/anonymous-visits").json(), [])
+        self.assertEqual(self.client.get(f"/stores/{self.other_store}/crm/phone-reservation-customers").status_code, 403)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM store_customers WHERE store_id=%s", (self.store,)).fetchone()["n"], 0)
+
     def add_reservation(self, minutes_late=20):
         reservation_id = uuid4()
         start = self.now - timedelta(minutes=minutes_late)

@@ -126,7 +126,7 @@ def update_settings(
                     """SELECT EXISTS(
                          SELECT 1 FROM reservations
                          WHERE store_id=%s AND scheduled_end>now()
-                           AND status IN ('confirmed','grace_expired')
+                           AND status IN ('confirmed','called','grace_expired')
                        ) OR EXISTS(
                          SELECT 1 FROM waitlist_entries
                          WHERE store_id=%s AND is_active

@@ -227,7 +227,7 @@ def prepare(conn, store, account, request):
             after.update(changes)
     elif isinstance(p,ExpireArrival):
         res=reservations.lock_reservation(conn,store,p.reservation_id)
-        if res["status"]!="confirmed" or not res["grace_deadline"] or res["grace_deadline"]>row["now"]: conflict()
+        if res["status"] not in ("confirmed", "called") or not res["grace_deadline"] or res["grace_deadline"]>row["now"]: conflict()
         before.update(party_size=res["party_size"],scheduled_start=res["scheduled_start"],status=res["status"])
         after["status"]="grace_expired"
     return existing_preview(p.action,"업무 내용 확인",before,{**before,**after})

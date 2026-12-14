@@ -10,8 +10,13 @@ from eatlog_api.domains.store_crm_rules import (
 
 class StatusTransitionTest(unittest.TestCase):
     def test_exact_codes(self):
-        self.assertEqual({s.value for s in R}, {"confirmed", "grace_expired", "cancelled", "admitted", "no_show"})
+        self.assertEqual({s.value for s in R}, {"confirmed", "called", "grace_expired", "cancelled", "admitted", "no_show"})
         self.assertEqual({s.value for s in W}, {"waiting", "called", "call_expired", "cancelled", "admitted", "no_show"})
+
+    def test_reservation_call_lifecycle(self):
+        self.assertEqual(reservation_transition(R.CONFIRMED, R.CALLED).outcome, O.ALLOWED)
+        self.assertEqual(reservation_transition(R.CALLED, R.ADMITTED, admission_confirmed=True).outcome, O.ALLOWED)
+        self.assertEqual(reservation_transition(R.CALLED, R.GRACE_EXPIRED, grace_elapsed=True).outcome, O.ALLOWED)
 
     def test_late_reservation_admission(self):
         decision = reservation_transition(R.GRACE_EXPIRED, R.ADMITTED, seat_available=True, admission_confirmed=True)
@@ -52,7 +57,7 @@ class StatusTransitionTest(unittest.TestCase):
     def test_expiry_requires_elapsed_grace_and_releases_seat(self):
         for elapsed, outcome in ((False, O.DENIED), (None, O.UNDECIDED), (True, O.ALLOWED)):
             r = reservation_transition(R.CONFIRMED, R.GRACE_EXPIRED, grace_elapsed=elapsed)
-            w = waitlist_transition(W.CALLED, W.CANCELLED, grace_elapsed=elapsed)
+            w = waitlist_transition(W.CALLED, W.CALL_EXPIRED, grace_elapsed=elapsed)
             self.assertEqual((r.outcome, w.outcome), (outcome, outcome))
             self.assertEqual((r.release_seat, w.release_seat), (elapsed is True, elapsed is True))
 

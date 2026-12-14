@@ -53,22 +53,24 @@ def today_reservation_people(account_id: UUID, store_id: UUID, scope: str, offse
         today = now.astimezone(ZoneInfo(store["timezone"])).date()
         from .report_reads import _window
         _, start, end = _window(conn, store_id, today, today)
-        status = {"all": None, "not_admitted": "confirmed", "cancelled": "cancelled", "no_show": "no_show"}[scope]
+        status = {"all": None, "not_admitted": None, "cancelled": "cancelled", "no_show": "no_show"}[scope]
         count = conn.execute("""SELECT count(*) AS count FROM reservations r
             WHERE r.store_id=%s AND r.scheduled_start >= %s AND r.scheduled_start < %s
               AND (%s::varchar IS NULL OR r.status=%s)
+              AND (%s <> 'not_admitted' OR r.status IN ('confirmed','called'))
               AND (%s <> 'not_admitted' OR NOT EXISTS
                 (SELECT 1 FROM visits v WHERE v.store_id=r.store_id AND v.reservation_id=r.id))""",
-            (store_id, start, end, status, status, scope)).fetchone()["count"]
+            (store_id, start, end, status, status, scope, scope)).fetchone()["count"]
         rows = conn.execute("""SELECT r.id,r.status,r.party_size,r.scheduled_start,
                 coalesce(a.display_name,r.contact_name_snapshot) AS customer_label
             FROM reservations r LEFT JOIN accounts a ON a.id=r.booked_by_account_id
             WHERE r.store_id=%s AND r.scheduled_start >= %s AND r.scheduled_start < %s
               AND (%s::varchar IS NULL OR r.status=%s)
+              AND (%s <> 'not_admitted' OR r.status IN ('confirmed','called'))
               AND (%s <> 'not_admitted' OR NOT EXISTS
                 (SELECT 1 FROM visits v WHERE v.store_id=r.store_id AND v.reservation_id=r.id))
             ORDER BY r.scheduled_start,r.id LIMIT 21 OFFSET %s""",
-            (store_id, start, end, status, status, scope, offset)).fetchall()
+            (store_id, start, end, status, status, scope, scope, offset)).fetchall()
     return {"status": "ok" if count else "no_results", "scope": scope,
             "date": today.isoformat(), "timezone": store["timezone"],
             "total": int(count), "offset": offset,

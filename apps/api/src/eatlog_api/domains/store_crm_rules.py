@@ -13,6 +13,7 @@ from typing import Iterable
 
 class ReservationStatus(str, Enum):
     CONFIRMED = "confirmed"
+    CALLED = "called"
     GRACE_EXPIRED = "grace_expired"
     CANCELLED = "cancelled"
     ADMITTED = "admitted"
@@ -56,7 +57,9 @@ def reservation_transition(
     current, target = ReservationStatus(current), ReservationStatus(target)
     if current in {ReservationStatus.ADMITTED, ReservationStatus.CANCELLED, ReservationStatus.NO_SHOW}:
         return TransitionDecision(TransitionOutcome.DENIED)
-    if current == ReservationStatus.CONFIRMED and target == ReservationStatus.GRACE_EXPIRED:
+    if current == ReservationStatus.CONFIRMED and target == ReservationStatus.CALLED:
+        return TransitionDecision(TransitionOutcome.ALLOWED)
+    if current in {ReservationStatus.CONFIRMED, ReservationStatus.CALLED} and target == ReservationStatus.GRACE_EXPIRED:
         if grace_elapsed is not True:
             return TransitionDecision(TransitionOutcome.DENIED if grace_elapsed is False else TransitionOutcome.UNDECIDED)
         return TransitionDecision(TransitionOutcome.ALLOWED, release_seat=True)
@@ -66,7 +69,7 @@ def reservation_transition(
         if no_show_due is False or staff_confirmed_no_show is False:
             return TransitionDecision(TransitionOutcome.DENIED)
         return TransitionDecision(TransitionOutcome.UNDECIDED)
-    if current in {ReservationStatus.CONFIRMED, ReservationStatus.GRACE_EXPIRED} and target == ReservationStatus.ADMITTED:
+    if current in {ReservationStatus.CONFIRMED, ReservationStatus.CALLED, ReservationStatus.GRACE_EXPIRED} and target == ReservationStatus.ADMITTED:
         if admission_confirmed is not True:
             return TransitionDecision(TransitionOutcome.DENIED if admission_confirmed is False else TransitionOutcome.UNDECIDED)
         if current == ReservationStatus.GRACE_EXPIRED:
@@ -92,7 +95,7 @@ def waitlist_transition(
         if seat_available is not True or next_in_queue is not True:
             return TransitionDecision(TransitionOutcome.UNDECIDED)
         return TransitionDecision(TransitionOutcome.ALLOWED, reset_call_time=True)
-    if current == WaitlistStatus.CALLED and target == WaitlistStatus.CANCELLED:
+    if current == WaitlistStatus.CALLED and target == WaitlistStatus.CALL_EXPIRED:
         if grace_elapsed is not True:
             return TransitionDecision(TransitionOutcome.DENIED if grace_elapsed is False else TransitionOutcome.UNDECIDED)
         return TransitionDecision(TransitionOutcome.ALLOWED, release_seat=True)

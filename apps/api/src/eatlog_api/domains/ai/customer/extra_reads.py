@@ -54,7 +54,7 @@ def public_waitlist_policy(store_id: UUID) -> dict:
                 return {"status": "unavailable", "source": "customer_waitlist_policy", "store_id": str(store_id)}
             raise
         row = conn.execute("""SELECT waitlist_enabled,
-                                     CASE WHEN waitlist_enabled THEN 10 END AS waitlist_call_grace_minutes,
+                                     CASE WHEN waitlist_enabled THEN waitlist_call_grace_minutes END AS waitlist_call_grace_minutes,
                                      statement_timestamp() AS requested_at
                               FROM operating_policies WHERE id=%s AND store_id=%s
                                 AND effective_from <= statement_timestamp()

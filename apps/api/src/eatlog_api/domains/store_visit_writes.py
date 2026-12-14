@@ -15,7 +15,10 @@ from psycopg.types.json import Jsonb
 from eatlog_api import auth
 from eatlog_api.domains import membership_benefits
 from eatlog_api.domains.booking import booking_schedule, booking_storage
-from eatlog_api.domains.store_reservation_writes import admission_window_open, admit_reservation, conflict, AdmissionRequest
+from eatlog_api.domains.store_reservation_writes import (
+    AdmissionRequest, admission_window_open, admit_reservation, conflict,
+    expire_confirmed, lock_reservation,
+)
 
 
 router = APIRouter(prefix="/stores/{store_id}/visits", tags=["store-visits-pos"])
@@ -350,7 +353,7 @@ def list_pos_tables(
                  FROM seat_allocations a JOIN reservations booking
                    ON (booking.id,booking.store_id)=(a.reservation_id,a.store_id)
                  WHERE a.store_id=r.store_id AND a.resource_id=r.id AND a.is_blocking
-                   AND booking.status='confirmed' AND a.ends_at>statement_timestamp()
+                   AND booking.status IN ('confirmed','called') AND a.ends_at>statement_timestamp()
                  ORDER BY booking.scheduled_start LIMIT 1
                ) next_reservation ON true
                WHERE f.store_id=%s AND f.status='published'
@@ -511,8 +514,12 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                           r.scheduled_start,r.reservation_setup_minutes,pa.early_occupied_at,
                           v.id AS visit_id,
                           v.arrived_at,v.completed_at,
-                          coalesce(a.called_at,w.called_at) AS called_at,
+                          coalesce(a.called_at,
+                                   CASE WHEN r.status='called' THEN r.scheduled_start END,
+                                   w.called_at) AS called_at,
                           coalesce(a.call_expires_at,
+                                   CASE WHEN r.status='called' THEN
+                                     r.scheduled_start+rp.no_show_grace_minutes*interval '1 minute' END,
                                    w.called_at+p.waitlist_call_grace_minutes*interval '1 minute') AS call_expires_at,
                           coalesce(a.cancelled_at,w.cancelled_at,r.cancelled_at,
                                    CASE WHEN v.status='cancelled' THEN v.completed_at END) AS cancelled_at,
@@ -520,15 +527,17 @@ def list_pos_arrivals(store_id: UUID, account: Annotated[dict, Depends(auth.curr
                           seat.resource_id AS table_id,seat.label AS table_label,
                           CASE WHEN v.status='arrived' AND payable.has_retained_payment AND NOT payable.has_open THEN 'paid'
                                WHEN v.status IS NOT NULL THEN v.status
+                               WHEN r.status='grace_expired' THEN 'grace_expired'
                                WHEN a.cancelled_at IS NOT NULL OR r.status IN ('cancelled','no_show')
                                  OR w.status IN ('cancelled','call_expired','no_show') THEN 'cancelled'
-                               WHEN a.called_at IS NOT NULL OR w.status='called' THEN 'called'
+                               WHEN a.called_at IS NOT NULL OR r.status='called' OR w.status='called' THEN 'called'
                                ELSE 'waiting' END AS status,
                           coalesce(payable.has_open,false) AS has_open,
                           coalesce(payable.has_retained_payment,false) AS has_retained_payment
                    FROM receipts a
                    LEFT JOIN pos_arrivals pa ON pa.id=a.id AND pa.store_id=a.store_id
                    LEFT JOIN reservations r ON (r.id,r.store_id)=(a.reservation_id,a.store_id)
+                   LEFT JOIN operating_policies rp ON (rp.id,rp.store_id)=(r.policy_id,r.store_id)
                    LEFT JOIN waitlist_entries w ON (w.id,w.store_id)=(a.waitlist_entry_id,a.store_id)
                    LEFT JOIN operating_policies p ON (p.id,p.store_id)=(w.policy_id,w.store_id)
                    LEFT JOIN LATERAL (
@@ -638,7 +647,7 @@ def call_pos_arrival(store_id: UUID, arrival_id: UUID, request: PosArrivalCallRe
                 (row["reservation_id"], store_id),
             ).fetchone()
             setup_start = reservation["scheduled_start"] - timedelta(minutes=reservation["reservation_setup_minutes"])
-            if reservation["status"] not in ("confirmed", "grace_expired"):
+            if reservation["status"] not in ("confirmed", "called", "grace_expired"):
                 raise conflict("RESERVATION_STATE_CONFLICT")
             previous = conn.execute(
                 """SELECT id,resource_id FROM seat_allocations WHERE store_id=%s AND reservation_id=%s
@@ -720,10 +729,18 @@ def expire_pos_arrival(store_id: UUID, arrival_id: UUID,
                        account: Annotated[dict, Depends(auth.current_account)]) -> dict:
     with operation(store_id, account["id"], "seating.manage") as (conn, now):
         row = pos_arrival_for_update(conn, store_id, arrival_id)
-        if row["kind"] == "waitlist" or row["visit_id"] or row["called_at"] is None:
+        if row["kind"] == "waitlist" or row["visit_id"]:
             raise conflict("ARRIVAL_STATE_CONFLICT")
         if row["reservation_id"]:
             authorize(conn, account["id"], store_id, "reservations.manage")
+            if row["called_at"] is None:
+                reservation = lock_reservation(conn, store_id, row["reservation_id"])
+                if reservation["status"] not in ("called", "grace_expired"):
+                    raise conflict("ARRIVAL_STATE_CONFLICT")
+                expired = expire_confirmed(conn, reservation, account["id"], now)
+                return {**row, "status": expired["status"]}
+        if row["called_at"] is None:
+            raise conflict("ARRIVAL_STATE_CONFLICT")
         if row["cancellation_reason"] == "call_deadline_elapsed":
             return row
         if now < row["call_expires_at"]:
@@ -737,7 +754,7 @@ def expire_pos_arrival(store_id: UUID, arrival_id: UUID,
         if row["reservation_id"]:
             updated = conn.execute(
                 """UPDATE reservations SET status='cancelled',cancelled_at=%s
-                   WHERE store_id=%s AND id=%s AND status IN ('confirmed','grace_expired') RETURNING id""",
+                   WHERE store_id=%s AND id=%s AND status IN ('confirmed','called','grace_expired') RETURNING id""",
                 (now, store_id, row["reservation_id"]),
             ).fetchone()
             if not updated:
@@ -758,13 +775,26 @@ def admit_pos_arrival(store_id: UUID, arrival_id: UUID,
                       account: Annotated[dict, Depends(auth.current_account)]) -> dict:
     with operation(store_id, account["id"], "seating.manage") as (conn, now):
         row = pos_arrival_for_update(conn, store_id, arrival_id)
-        if row["kind"] == "waitlist" or row["cancelled_at"] or not row["called_at"]:
+        if row["kind"] == "waitlist" or row["cancelled_at"]:
             raise conflict("ARRIVAL_STATE_CONFLICT")
         if row["reservation_id"]:
             authorize(conn, account["id"], store_id, "reservations.manage")
         if row["visit_id"]:
             return visit_state(conn, visit_for_store(conn, store_id, row["visit_id"])).model_dump()
-        if now >= row["call_expires_at"]:
+        auto_called = False
+        if row["reservation_id"] and row["called_at"] is None:
+            reservation = conn.execute(
+                """SELECT r.status,r.scheduled_start,p.no_show_grace_minutes
+                   FROM reservations r JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
+                   WHERE r.store_id=%s AND r.id=%s FOR UPDATE OF r""",
+                (store_id, row["reservation_id"]),
+            ).fetchone()
+            auto_called = reservation is not None and reservation["status"] == "called"
+            if auto_called and now >= reservation["scheduled_start"] + timedelta(minutes=reservation["no_show_grace_minutes"]):
+                raise conflict("ARRIVAL_CALL_EXPIRED_PENDING")
+        if not row["called_at"] and not auto_called:
+            raise conflict("ARRIVAL_STATE_CONFLICT")
+        if row["call_expires_at"] is not None and now >= row["call_expires_at"]:
             raise conflict("ARRIVAL_CALL_EXPIRED_PENDING")
         reservation_id = row["reservation_id"]
         if reservation_id is None:

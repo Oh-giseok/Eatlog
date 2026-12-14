@@ -39,7 +39,7 @@ export function localDate(value: string, timezone?: string) {
 
 export const reservationName = (row: Reservation) => row.account_name || row.contact_name_snapshot || '예약 고객';
 export const reservationStatus = (status: string) => ({
-  pending: '접수', requested: '접수', confirmed: '확정', grace_expired: '유예 만료',
+  pending: '접수', requested: '접수', confirmed: '확정', called: '호출 중', grace_expired: '유예 만료',
   arrived: '입장', completed: '완료', cancelled: '취소', no_show: '노쇼',
 }[status] ?? status);
 

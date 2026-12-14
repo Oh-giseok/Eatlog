@@ -92,7 +92,7 @@ def reservation_setup_reached(
            JOIN reservations booking ON (booking.id,booking.store_id)=(a.reservation_id,a.store_id)
            JOIN seating_resources assigned ON (assigned.id,assigned.store_id)=(a.resource_id,a.store_id)
            JOIN seating_resources target ON target.id=%s AND target.store_id=%s
-           WHERE a.store_id=%s AND a.is_blocking AND booking.status='confirmed'
+           WHERE a.store_id=%s AND a.is_blocking AND booking.status IN ('confirmed','called')
              AND a.ends_at>%s
              AND (assigned.id=target.id OR assigned.parent_resource_id=target.id
                   OR target.parent_resource_id=assigned.id)
