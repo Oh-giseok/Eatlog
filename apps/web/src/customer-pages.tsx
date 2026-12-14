@@ -184,8 +184,8 @@ const PriceRangeSection = React.memo(function PriceRangeSection({ location, onSt
 
 type FoodCategory = (typeof foodCategories)[number];
 
-function FoodCategoryStores({ category, location, onStoreOpen }: {
-  category: FoodCategory; location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void;
+function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
+  category: FoodCategory; location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void; onReady?: () => void;
 }) {
   const region = location && 'region' in location ? location.region : undefined;
   const latitude = location && 'latitude' in location ? location.latitude : undefined;
@@ -214,6 +214,7 @@ function FoodCategoryStores({ category, location, onStoreOpen }: {
       .catch(() => { if (!controller.signal.aborted) setResult({ query, stores: [], failed: true }); });
     return () => controller.abort();
   }, [hasLocation, query, retry]);
+  React.useEffect(() => { onReady?.(); }, [result, onReady]);
 
   if (!hasLocation) return <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>지역을 선택해 주세요.</Typography>;
   if (result?.query !== query) return <Typography role="status" variant="body2" sx={{ py: 2 }}>매장을 불러오고 있어요.</Typography>;
@@ -244,8 +245,52 @@ function FoodCategoryStores({ category, location, onStoreOpen }: {
   </Swiper>;
 }
 
-function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
+// 홈 `오늘 뭐 먹지?`. 탭 상태를 이 섹션 안에 두어 탭을 눌러도 홈 전체가 다시 그려지지 않게 한다(슬라이드 시작 지연 방지).
+// 탭을 누르면 밑줄은 바로 옮기고 패널은 옆으로 밀려 들어온다. 패널 안 매장 목록이 가로 스와이프라 바깥 패널은 탭으로만 이동한다.
+const FoodCategorySection = React.memo(function FoodCategorySection({ location, onStoreOpen }: { location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void }) {
   const [foodCategory, setFoodCategory] = React.useState<FoodCategory>('전체');
+  const [visitedCategories, setVisitedCategories] = React.useState<FoodCategory[]>(['전체']);
+  const swiperRef = React.useRef<SwiperInstance | null>(null);
+  // 첫 탭('전체')을 그린 뒤 나머지 음식 종류를 미리 불러와, 탭을 누를 때 빈 패널→로딩→목록 두 박자가 생기지 않게 한다.
+  React.useEffect(() => {
+    if (!location) return;
+    const timer = window.setTimeout(() => setVisitedCategories([...foodCategories]), 200);
+    return () => window.clearTimeout(timer);
+  }, [location]);
+  // 목록이 도착하면 그때만 높이를 다시 맞춘다(observer로 슬라이드 도중 재계산하지 않게).
+  const fitHeight = React.useCallback(() => swiperRef.current?.updateAutoHeight(0), []);
+  const select = (category: FoodCategory) => {
+    swiperRef.current?.slideTo(foodCategories.indexOf(category));
+    setFoodCategory(category);
+  };
+
+  return <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
+    <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
+    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>음식 종류별로 이 지역의 매장을 둘러보세요.</Typography>
+    <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
+      <Swiper slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor aria-label="음식 종류" style={{ paddingRight: 16 }}>
+        {foodCategories.map((category) => {
+          const selected = category === foodCategory;
+          return <SwiperSlide key={category} style={{ width: 'auto' }}>
+            <Button aria-pressed={selected} disableRipple onClick={() => select(category)} sx={{ minWidth: 62, px: 1.25, borderRadius: 0, color: selected ? 'text.primary' : 'text.secondary', fontWeight: selected ? 800 : 500, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, '&:hover': { bgcolor: 'transparent' } }}>{category}</Button>
+          </SwiperSlide>;
+        })}
+      </Swiper>
+    </Box>
+    <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
+      <Swiper onSwiper={(swiper) => { swiperRef.current = swiper; }}
+        slidesPerView={1} spaceBetween={16} speed={180} autoHeight allowTouchMove={false} aria-label="음식 종류별 매장">
+        {foodCategories.map((category) => <SwiperSlide key={category}>
+          {visitedCategories.includes(category)
+            ? <FoodCategoryStores category={category} location={location} onStoreOpen={onStoreOpen} onReady={fitHeight} />
+            : <Box sx={{ height: 68 }} />}
+        </SwiperSlide>)}
+      </Swiper>
+    </Box>
+  </Box>;
+});
+
+function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const homeSearch = <HomeSearchBox onSearch={onSearch} />;
 
@@ -300,24 +345,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
         </Box>
 
         <HomeUpcoming enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('booking-list' as CustomerPage)} />
-        <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
-          <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>음식 종류별로 이 지역의 매장을 둘러보세요.</Typography>
-          <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
-            <Swiper slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor aria-label="음식 종류" style={{ paddingRight: 16 }}>
-              {foodCategories.map((category) => {
-                const selected = category === foodCategory;
-                return <SwiperSlide key={category} style={{ width: 'auto' }}>
-                  <Button aria-pressed={selected} disableRipple onClick={() => setFoodCategory(category)} sx={{ minWidth: 62, px: 1.25, borderRadius: 0, color: selected ? 'text.primary' : 'text.secondary', fontWeight: selected ? 800 : 500, borderBottom: `2px solid ${selected ? customerColors.navy : 'transparent'}`, '&:hover': { bgcolor: 'transparent' } }}>{category}</Button>
-                </SwiperSlide>;
-              })}
-            </Swiper>
-          </Box>
-
-          <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
-            <FoodCategoryStores key={foodCategory} category={foodCategory} location={location} onStoreOpen={onStoreOpen} />
-          </Box>
-        </Box>
+        <FoodCategorySection location={location} onStoreOpen={onStoreOpen} />
 
         <HomeReviewPrompt enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('history' as CustomerPage)} />
 

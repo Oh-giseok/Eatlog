@@ -43,10 +43,14 @@ type Props = {
   busy: boolean;
   onNext: () => void;
   onFindStore: () => void;
+  /** 예약 변경(C06)일 때 기존 예약. 제목·현재 예약 요약·`현재` 표시에만 쓴다. */
+  changeFrom?: { scheduled_start: string; party_size: number } | null;
 };
 
 export function ReservationSchedulePicker(props: Props) {
-  const { storeName, timeZone, serviceDate, onServiceDateChange, party, onPartyChange, slots, slotsLoading, slotsError, start, onStartChange, busy, onNext, onFindStore } = props;
+  const { storeName, timeZone, serviceDate, onServiceDateChange, party, onPartyChange, slots, slotsLoading, slotsError, start, onStartChange, busy, onNext, onFindStore, changeFrom } = props;
+  const currentDate = changeFrom ? new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(changeFrom.scheduled_start)) : '';
+  const isCurrent = (slotStart: string) => Boolean(changeFrom) && new Date(slotStart).getTime() === new Date(changeFrom!.scheduled_start).getTime();
   const today = todayInZone(timeZone);
   const dates = React.useMemo(() => Array.from({ length: DATE_CHIP_COUNT }, (_, i) => addDays(today, i)), [today]);
   const outsideChips = serviceDate && !dates.includes(serviceDate);
@@ -60,8 +64,13 @@ export function ReservationSchedulePicker(props: Props) {
   const setPartySafe = (value: number) => onPartyChange(Math.min(PARTY_MAX, Math.max(PARTY_MIN, value)));
 
   return <Box sx={{ pb: 10 }}>
-    <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약 일정 선택</Typography>
-    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2.5 }}>{storeName || '매장 선택 필요'}</Typography>
+    <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changeFrom ? '예약 변경' : '예약 일정 선택'}</Typography>
+    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: changeFrom ? 1.5 : 2.5 }}>{storeName || '매장 선택 필요'}</Typography>
+    {changeFrom && <Box sx={{ mb: 2.5, px: 1.5, py: 1.25, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>현재 예약</Typography>
+      <Typography variant="body2" fontWeight={700}>{Number(currentDate.slice(5, 7))}.{Number(currentDate.slice(8))}({weekdayOf(currentDate)}) · {timeLabel(changeFrom.scheduled_start, timeZone)} · {changeFrom.party_size}명</Typography>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>새 일정을 고르고 좌석까지 선택하면 변경돼요. 그전까지 기존 예약은 유지돼요.</Typography>
+    </Box>}
 
     {!storeName && <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={onFindStore}>매장 찾기</Button>}>예약할 매장을 먼저 선택해 주세요.</Alert>}
 
@@ -110,8 +119,10 @@ export function ReservationSchedulePicker(props: Props) {
           const selected = slot.scheduled_start === start;
           const full = slot.available_table_count === 0;
           return <ButtonBase key={slot.scheduled_start} role="radio" aria-checked={selected} disabled={full} onClick={() => onStartChange(slot.scheduled_start)}
-            sx={{ height: 40, borderRadius: '10px', fontFamily: 'inherit', fontWeight: 550, fontSize: 14, border: `1px solid ${selected ? customerColors.navy : customerColors.border}`, bgcolor: selected ? customerColors.navy : full ? customerColors.secondaryBackground : '#fff', color: selected ? '#fff' : full ? customerColors.disabledText : customerColors.text, textDecoration: full ? 'line-through' : 'none' }}>
+            // 전체 기본 글꼴(body)은 CRM 테마라 inherit하면 날짜(고객 테마 SUIT)와 달라진다. 고객 테마 글꼴을 직접 쓴다.
+            sx={{ height: 40, borderRadius: '10px', fontFamily: (theme) => theme.typography.fontFamily, fontWeight: 550, fontSize: 14, border: `1px solid ${selected ? customerColors.navy : customerColors.border}`, bgcolor: selected ? customerColors.navy : full ? customerColors.secondaryBackground : '#fff', color: selected ? '#fff' : full ? customerColors.disabledText : customerColors.text, textDecoration: full ? 'line-through' : 'none' }}>
             {timeLabel(slot.scheduled_start, timeZone)}
+            {isCurrent(slot.scheduled_start) && <Box component="span" sx={{ position: 'absolute', top: -7, right: 4, px: 0.5, borderRadius: '4px', fontSize: 10, fontWeight: 700, lineHeight: 1.5, bgcolor: customerColors.navy, color: '#fff', textDecoration: 'none' }}>현재</Box>}
           </ButtonBase>;
         })}
       </Box>
@@ -123,7 +134,7 @@ export function ReservationSchedulePicker(props: Props) {
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75, minHeight: 18 }}>
           {selectedSlot ? `${Number(serviceDate.slice(5, 7))}.${Number(serviceDate.slice(8))}(${weekdayOf(serviceDate)}) · ${timeLabel(selectedSlot.scheduled_start, timeZone)} · ${party}명 · 남은 테이블 ${selectedSlot.available_table_count}개` : '시간을 선택해 주세요.'}
         </Typography>
-        <Button fullWidth variant="contained" disabled={busy || !storeName || !selectedSlot} onClick={onNext} sx={{ minHeight: 48, borderRadius: '10px', fontWeight: 800 }}>{busy ? '좌석 확인 중…' : '좌석 선택하기'}</Button>
+        <Button fullWidth variant="contained" disabled={busy || !storeName || !selectedSlot} onClick={onNext} sx={{ minHeight: 48, borderRadius: '10px', fontWeight: 800 }}>{busy ? '좌석 확인 중…' : changeFrom ? '변경할 좌석 선택' : '좌석 선택하기'}</Button>
       </Box>
     </Box>
   </Box>;

@@ -15,7 +15,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from  uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
