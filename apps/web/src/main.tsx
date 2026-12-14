@@ -196,6 +196,10 @@ function App() {
         // 페이지 길이에 따라 세로 스크롤바가 생겼다 사라지며 가운데 정렬 화면이 좌우로 밀리지 않도록 자리를 항상 확보한다.
         html: { scrollbarGutter: 'stable' },
         '.customer-screen.MuiBox-root': { boxShadow: '0 0 20px #0000000d' },
+        // 전체 기본 글꼴(body)은 CRM 테마라, 고객 화면에서 Typography 밖에 바로 쓴 글자(ButtonBase 버튼 등)가 CRM 글꼴로 나왔다.
+        // 고객 화면 루트에 고객 테마 글꼴을 주고, 브라우저가 글꼴을 물려주지 않는 폼 요소도 따라가게 한다.
+        '.customer-screen': { fontFamily: customerTheme.typography.fontFamily },
+        '.customer-screen :is(button, input, textarea, select)': { fontFamily: 'inherit' },
         '.customer-screen .Mui-focusVisible': { outline: '2px solid #102841', outlineOffset: '-2px' },
         'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },
       }} />
