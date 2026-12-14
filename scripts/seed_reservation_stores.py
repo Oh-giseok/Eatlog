@@ -171,7 +171,7 @@ def seed_store(conn, spec, owner, root, folders):
         date = tomorrow + timedelta(days=offset)
         result = available_slots(conn, store_id, date, 2, public_only=True)
         if any(slot.available_table_count > 0 for slot in result.slots):
-            print(f"{key}: {store_id} {date} {len(result.slots)} slots")
+            print(f"{spec['name']}: {date} 예약 시간 {len(result.slots)}개 확인")
             return
     raise ValueError(f"{key}: no bookable two-person slot in the next week")
 
@@ -235,7 +235,7 @@ def refresh_store(conn, spec, owner, root, record, folders, retired):
                   assets=[folder.name for folder in folders[start:]])
 
 
-def run(args):
+def run(args, *, specs=None):
     dsn = os.environ["DATABASE_URL"]
     identity = local_database_identity(dsn)
     root = media_root()
@@ -246,6 +246,8 @@ def run(args):
     cleanup_folders = []
     committed = False
     pending_created = False
+    added = 0
+    retained = 0
     try:
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
             check_database(conn, identity)
@@ -287,11 +289,11 @@ def run(args):
                         del manifest[key]
                     print(f"{key}: cleanup checks passed")
             else:
-                data = json.loads(args.data.read_text(encoding="utf-8"))
+                data = specs if specs is not None else json.loads(args.data.read_text(encoding="utf-8"))
                 keys = [spec["key"] for spec in data]
                 if not keys or len(keys) != len(set(keys)):
                     raise ValueError("Dataset must contain unique store keys")
-                if args.owner is None or not conn.execute(
+                if args.owner is not None and not conn.execute(
                     "SELECT 1 FROM accounts WHERE id=%s AND status='active'", (args.owner,)
                 ).fetchone():
                     raise ValueError("Choose an existing active local account with --owner")
@@ -307,12 +309,15 @@ def run(args):
                                 refresh_store(conn, spec, args.owner, root, record, folders, cleanup_folders)
                             print(f"{key}: {'refreshed' if args.apply else 'would refresh'}")
                         else:
-                            print(f"{key}: already exists; skipped")
+                            print(f"{key}: 이미 등록된 매장 · 유지")
+                            retained += 1
                     elif key in manifest:
                         raise ValueError(f"{key}: ownership record exists but store is missing")
                     elif args.refresh_photos_and_layout:
                         raise ValueError(f"{key}: refresh requires an existing owned store")
                     elif args.apply:
+                        if args.owner is None:
+                            raise ValueError("신규 등록에 사용할 활성 계정을 지정해 주세요.")
                         start = len(folders)
                         seed_store(conn, spec, args.owner, root, folders)
                         manifest[key] = {
@@ -321,6 +326,7 @@ def run(args):
                             "seed_categories": [str(stable_id(f"category:{spec['category']}"))],
                             "photo_revision": 1,
                         }
+                        added += 1
                     else:
                         print(f"{key}: would add")
             if args.apply and (folders or cleanup_folders):
@@ -339,6 +345,7 @@ def run(args):
             if pending_created:
                 pending.unlink()
         raise
+    return added, retained
 
 
 if __name__ == "__main__":
