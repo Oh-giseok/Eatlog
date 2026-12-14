@@ -19,7 +19,14 @@ async function get<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export function CustomerBenefits({ mode }: { mode: 'membership' | 'coupons' }) {
+// 알림함의 이벤트 알림을 누르면 그 이벤트로 이동해 강조한다(C11). 페이지 이동 전에 이벤트 ID를 넘겨 둔다.
+const focusKey = 'eatlog:focus-campaign';
+export const openCampaign = (campaignId: string) => { try { sessionStorage.setItem(focusKey, campaignId); } catch { /* 저장소를 못 쓰면 강조만 생략 */ } };
+const takeFocusCampaign = () => { try { const id = sessionStorage.getItem(focusKey); sessionStorage.removeItem(focusKey); return id; } catch { return null; } };
+
+export function CustomerBenefits({ mode, onStoreOpen }: { mode: 'membership' | 'coupons'; onStoreOpen?: (storeId: string) => void }) {
+  const [focusId] = React.useState(() => mode === 'coupons' ? takeFocusCampaign() : null);
+  const focusRef = React.useRef<HTMLDivElement | null>(null);
   const [data, setData] = React.useState<Benefits | null>(null);
   const [error, setError] = React.useState('');
   const [loading, setLoading] = React.useState(true);
@@ -42,6 +49,8 @@ export function CustomerBenefits({ mode }: { mode: 'membership' | 'coupons' }) {
     return () => controller.abort();
   }, [mode, refresh]);
 
+  React.useEffect(() => { if (data && focusRef.current) focusRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, [data]);
+
   if (loading) return <Stack direction="row" alignItems="center" gap={1} role="status"><CircularProgress size={18} /><Typography>혜택을 불러오는 중입니다.</Typography></Stack>;
   if (error) return <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setRefresh(value => value + 1)}>다시 시도</Button>}>{error}</Alert>;
 
@@ -57,15 +66,27 @@ export function CustomerBenefits({ mode }: { mode: 'membership' | 'coupons' }) {
 
   const campaigns = data?.campaigns ?? [];
   const coupons = data?.coupons ?? [];
+  // 알림에서 온 이벤트가 목록에 없으면 종료·비공개·취소된 것이다. 서버가 열람 가능한 이벤트만 주므로 내용은 보여주지 않는다.
+  const focusMissing = Boolean(focusId) && !campaigns.some(campaign => campaign.campaign_id === focusId);
   return <Stack spacing={2}>
+    {focusMissing && <Alert severity="warning">알림의 이벤트는 종료됐거나 매장이 비공개로 바꿔 지금은 볼 수 없어요.</Alert>}
     {!memberships.length && <Alert severity="info">매장 멤버십에 연결되면 공개된 매장 이벤트와 본인 쿠폰을 확인할 수 있습니다.</Alert>}
     <Box><Typography component="h2" variant="h6" fontWeight={800} sx={{ mb: 1 }}>매장 이벤트</Typography>
-      {campaigns.length ? <Stack spacing={1.25}>{campaigns.map(campaign => <Card key={campaign.campaign_id} variant="outlined"><CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Typography fontWeight={800}>{campaign.title}</Typography>{campaign.my_coupon_id && <Chip size="small" color="success" label="내 쿠폰 발급됨" />}</Stack>
-        <Typography variant="body2" color="text.secondary">{campaign.store_name} · {date(campaign.starts_at)} ~ {date(campaign.ends_at)}</Typography>
-        {campaign.description && <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>{campaign.description}</Typography>}
-        {!campaign.my_coupon_id && <Typography variant="caption" color="text.secondary">쿠폰은 매장에서 대상 회원에게 별도로 발급합니다.</Typography>}
-      </CardContent></Card>)}</Stack> : <Typography variant="body2" color="text.secondary">현재 앱에 공개된 매장 이벤트가 없습니다.</Typography>}
+      {campaigns.length ? <Stack spacing={1.25}>{campaigns.map(campaign => {
+        const focused = campaign.campaign_id === focusId;
+        return <Card key={campaign.campaign_id} ref={focused ? focusRef : undefined} variant="outlined" sx={focused ? { borderColor: 'primary.main', borderWidth: 2 } : undefined}><CardContent>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
+            <Typography fontWeight={800}>{campaign.title}</Typography>
+            {/* 이벤트를 볼 수 있다는 것과 쿠폰을 실제로 받았다는 것은 다르다. 발급된 쿠폰이 있을 때만 `쿠폰 받음`. */}
+            <Chip size="small" color={campaign.my_coupon_id ? 'success' : 'default'} variant={campaign.my_coupon_id ? 'filled' : 'outlined'} label={campaign.my_coupon_id ? '쿠폰 받음' : '쿠폰 없음'} sx={{ flexShrink: 0 }} />
+          </Stack>
+          <Typography variant="body2" color="text.secondary">
+            {onStoreOpen ? <Box component="button" type="button" onClick={() => onStoreOpen(campaign.store_id)} sx={{ p: 0, border: 0, bgcolor: 'transparent', color: 'inherit', font: 'inherit', textDecoration: 'underline', textUnderlineOffset: 3, cursor: 'pointer' }}>{campaign.store_name}</Box> : campaign.store_name} · {date(campaign.starts_at)} ~ {date(campaign.ends_at)}
+          </Typography>
+          {campaign.description && <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>{campaign.description}</Typography>}
+          {!campaign.my_coupon_id && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>이벤트 안내만 받은 상태예요. 쿠폰은 매장에서 대상 회원에게 따로 발급해요.</Typography>}
+        </CardContent></Card>;
+      })}</Stack> : <Typography variant="body2" color="text.secondary">현재 앱에 공개된 매장 이벤트가 없습니다.</Typography>}
     </Box>
     <Box><Typography component="h2" variant="h6" fontWeight={800} sx={{ mb: 1 }}>내 쿠폰</Typography>
       {coupons.length ? <Stack spacing={1.25}>{coupons.map(coupon => <Card key={coupon.coupon_id} variant="outlined"><CardContent>
