@@ -7,7 +7,14 @@ import { customerColors } from './theme';
 // 2) POST /customer/me/visits/{visit_id}/review 로 별점·글·영수증 1장·현장 사진 1~8장을 등록한다.
 // 영수증은 방문 확인용이며 공개 리뷰 목록에는 나가지 않는다(백엔드가 제외).
 
-export type WrittenReview = { id: string; visit_id: string; rating: number; status: 'published' | 'deleted' };
+export type ReviewMedia = { asset_id: string; kind: 'receipt' | 'visit_photo'; position: number };
+// GET /customer/me/reviews 는 본인 리뷰라 영수증까지 포함한 전체 상세를 준다. 등록 직후 응답도 같은 모양이다.
+export type WrittenReview = {
+  id: string; visit_id: string; rating: number; status: 'published' | 'deleted';
+  body?: string; created_at?: string; updated_at?: string; media?: ReviewMedia[];
+  store_reply?: { id: string; body: string; created_at: string; updated_at: string } | null;
+};
+export const reviewImageUrl = (assetId: string, variant: 'thumb' | 'full' = 'thumb') => `/api/review-images/${encodeURIComponent(assetId)}/${variant}`;
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -23,6 +30,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   REVIEW_DUPLICATE_IMAGE: '같은 사진이 두 번 들어갔어요.',
   REVIEW_BODY_REQUIRED: '리뷰 내용을 입력해 주세요.',
   REVIEW_REQUEST_KEY_CONFLICT: '등록 중 내용이 바뀌었어요. 창을 닫고 다시 작성해 주세요.',
+  REVIEW_NOT_FOUND: '리뷰를 찾을 수 없어요. 목록을 새로고침해 주세요.',
+  REVIEW_DELETED: '이미 삭제한 리뷰예요.',
   UNSUPPORTED_IMAGE_TYPE: 'JPG, PNG, WebP 사진만 올릴 수 있어요.',
   IMAGE_TOO_LARGE: '사진은 한 장에 8MB까지 올릴 수 있어요.',
   INVALID_IMAGE: '사진 파일을 읽지 못했어요. 다른 사진을 골라 주세요.',
@@ -54,8 +63,13 @@ async function uploadImage(visitId: string, file: File): Promise<string> {
 
 type Photo = { key: string; previewUrl: string; status: 'uploading' | 'ready' | 'error'; assetId?: string; error?: string };
 
-function usePhotoUploads(visitId: string, upload = uploadImage) {
-  const [photos, setPhotos] = React.useState<Photo[]>([]);
+// 수정 모드에서는 이미 올린 사진을 그대로 다시 보낼 수 있다(서버가 기존 연결을 지운 뒤 다시 붙인다).
+const existingPhotos = (media: ReviewMedia[] | undefined, kind: ReviewMedia['kind']): Photo[] =>
+  (media ?? []).filter((item) => item.kind === kind).sort((a, b) => a.position - b.position)
+    .map((item) => ({ key: item.asset_id, previewUrl: reviewImageUrl(item.asset_id), status: 'ready', assetId: item.asset_id }));
+
+function usePhotoUploads(visitId: string, upload = uploadImage, initial: Photo[] = []) {
+  const [photos, setPhotos] = React.useState<Photo[]>(initial);
   const urls = React.useRef<string[]>([]);
   React.useEffect(() => () => urls.current.forEach((url) => URL.revokeObjectURL(url)), []);
   const add = (files: File[]) => files.forEach((file) => {
@@ -106,6 +120,8 @@ export type ReviewEvidence = {
 type ReviewDialogProps = {
   visit: { id: string; store_name: string; visited_at: string };
   initialRating?: number;
+  /** 있으면 수정 모드: PUT /customer/me/reviews/{id} 로 저장하고 onCreated로 수정된 리뷰를 돌려준다. */
+  existing?: WrittenReview;
   onClose: () => void;
   upload?: typeof uploadImage;
 } & (
@@ -113,13 +129,14 @@ type ReviewDialogProps = {
   | { onPrepare: (data: ReviewEvidence) => void; onCreated?: never }
 );
 
-export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, onCreated, onPrepare, upload }: ReviewDialogProps) {
+export function CustomerReviewWriteDialog({ visit, initialRating = 0, existing, onClose, onCreated, onPrepare, upload }: ReviewDialogProps) {
   const fullScreen = useMediaQuery('(max-width:600px)');
+  const editing = Boolean(existing);
   const requestKey = React.useRef(crypto.randomUUID());
-  const [rating, setRating] = React.useState(initialRating);
-  const [body, setBody] = React.useState('');
-  const receipt = usePhotoUploads(visit.id, upload);
-  const visitPhotos = usePhotoUploads(visit.id, upload);
+  const [rating, setRating] = React.useState(existing?.rating ?? initialRating);
+  const [body, setBody] = React.useState(existing?.body ?? '');
+  const receipt = usePhotoUploads(visit.id, upload, existingPhotos(existing?.media, 'receipt'));
+  const visitPhotos = usePhotoUploads(visit.id, upload, existingPhotos(existing?.media, 'visit_photo'));
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState('');
 
@@ -133,8 +150,10 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
     !receiptReady && '영수증 사진',
     readyPhotos.length === 0 && '현장 사진',
   ].filter(Boolean) as string[];
-  const dirty = rating > 0 || body.trim() !== '' || receipt.photos.length > 0 || visitPhotos.photos.length > 0;
-  const canSubmit = missing.length === 0 && !uploading && !hasFailed && !submitting;
+  const dirty = editing
+    ? rating !== existing?.rating || body !== (existing?.body ?? '') || receipt.photos.some((photo) => photo.key !== photo.assetId) || visitPhotos.photos.map((photo) => photo.assetId).join() !== existingPhotos(existing?.media, 'visit_photo').map((photo) => photo.assetId).join()
+    : rating > 0 || body.trim() !== '' || receipt.photos.length > 0 || visitPhotos.photos.length > 0;
+  const canSubmit = missing.length === 0 && !uploading && !hasFailed && !submitting && (!editing || dirty);
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -144,14 +163,15 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
     }
     setSubmitting(true); setError('');
     try {
-      const response = await fetch(`/api/customer/me/visits/${encodeURIComponent(visit.id)}/review`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      const path = existing ? `/api/customer/me/reviews/${encodeURIComponent(existing.id)}` : `/api/customer/me/visits/${encodeURIComponent(visit.id)}/review`;
+      const response = await fetch(path, {
+        method: existing ? 'PUT' : 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ request_key: requestKey.current, rating, body: body.trim(), receipt_asset_id: receipt.photos[0].assetId, photo_asset_ids: readyPhotos.map((photo) => photo.assetId) }),
       });
-      if (!response.ok) throw new Error(await errorMessage(response, '리뷰를 등록하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+      if (!response.ok) throw new Error(await errorMessage(response, existing ? '리뷰를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.' : '리뷰를 등록하지 못했어요. 잠시 후 다시 시도해 주세요.'));
       onCreated(await response.json() as WrittenReview);
     } catch (cause: unknown) {
-      setError(cause instanceof Error ? cause.message : '리뷰를 등록하지 못했어요.');
+      setError(cause instanceof Error ? cause.message : existing ? '리뷰를 수정하지 못했어요.' : '리뷰를 등록하지 못했어요.');
     } finally {
       setSubmitting(false);
     }
@@ -160,7 +180,7 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
   return <Dialog open fullScreen={fullScreen} fullWidth maxWidth="xs" scroll="paper" aria-labelledby="review-write-title"
     onClose={(_event, reason) => { if (submitting || (reason === 'backdropClick' && dirty)) return; onClose(); }}>
     <DialogTitle id="review-write-title" sx={{ pb: .5 }}>
-      <Typography component="span" display="block" fontWeight={800} fontSize={18}>리뷰 작성</Typography>
+      <Typography component="span" display="block" fontWeight={800} fontSize={18}>{editing ? '리뷰 수정' : '리뷰 작성'}</Typography>
       <Typography component="span" display="block" variant="caption" color="text.secondary">{visit.store_name} · {new Date(visit.visited_at).toLocaleString('ko-KR')} 방문</Typography>
     </DialogTitle>
     <DialogContent dividers sx={{ display: 'grid', gap: 3, borderColor: customerColors.border }}>
@@ -181,12 +201,12 @@ export function CustomerReviewWriteDialog({ visit, initialRating = 0, onClose, o
     </DialogContent>
     <DialogActions sx={{ px: 3, py: 1.5, gap: 1, flexDirection: 'column', alignItems: 'stretch' }}>
       {!canSubmit && !submitting && <Typography variant="caption" color="text.secondary" textAlign="center">
-        {uploading ? '사진을 올리는 중이에요.' : hasFailed ? '올리지 못한 사진을 빼고 다시 골라 주세요.' : `${missing.join(', ')}을(를) 입력해 주세요.`}
+        {uploading ? '사진을 올리는 중이에요.' : hasFailed ? '올리지 못한 사진을 빼고 다시 골라 주세요.' : missing.length ? `${missing.join(', ')}을(를) 입력해 주세요.` : '바뀐 내용이 없어요.'}
       </Typography>}
       <Stack direction="row" gap={1}>
         <Button fullWidth variant="outlined" onClick={onClose} disabled={submitting} sx={{ minHeight: 46, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border }}>{onPrepare ? '취소하기' : '닫기'}</Button>
         <Button fullWidth variant="contained" onClick={() => void submit()} disabled={!canSubmit} sx={{ minHeight: 46, borderRadius: 2, bgcolor: customerColors.navy, '&:hover': { bgcolor: customerColors.navyPressed } }}>
-          {submitting ? <CircularProgress size={20} color="inherit" /> : onPrepare ? '작성 내용 확인' : '리뷰 등록'}
+          {submitting ? <CircularProgress size={20} color="inherit" /> : onPrepare ? '작성 내용 확인' : editing ? '수정 완료' : '리뷰 등록'}
         </Button>
       </Stack>
     </DialogActions>

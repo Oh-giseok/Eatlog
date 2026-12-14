@@ -30,7 +30,7 @@ function Glyph({ name }: { name: IconName }) {
 
 // 하단 내비가 있는 고객 화면 공통 'EatLog AI' 버튼. 상세 화면은 하단 예약 바 위로 올린다.
 function CustomerAiFab({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
-  const bottom = page === 'detail' ? 'calc(148px + env(safe-area-inset-bottom))' : 'calc(76px + env(safe-area-inset-bottom))';
+  const bottom = page === 'detail' || page === 'reservation' ?'calc(148px + env(safe-area-inset-bottom))' : 'calc(76px + env(safe-area-inset-bottom))';
   return <IconButton aria-label="EatLog AI에게 물어보기" title="EatLog AI에게 물어보기" onClick={() => onNavigate('ai')} sx={{ position: 'fixed', zIndex: 1199, right: 'max(16px, calc((100vw - 480px) / 2 + 16px))', bottom, width: 56, height: 56, bgcolor: customerColors.navy, color: '#fff', border: '1px solid rgba(255,255,255,.9)', boxShadow: '0 4px 14px rgba(16,40,65,.2)', '&&:hover, &&:active': { bgcolor: customerColors.navyPressed } }}>
     <Glyph name="spark" />
   </IconButton>;

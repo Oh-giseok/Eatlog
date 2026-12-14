@@ -30,6 +30,7 @@ const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
 };
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
+import { ReservationSchedulePicker } from './customer-reservation-picker';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
@@ -383,26 +384,12 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         {tables.length === 0 && <Alert severity="info" sx={{ borderRadius: 2 }}>선택할 좌석이 없습니다.</Alert>}
       </Paper>
       <Button fullWidth variant="contained" sx={{ mt: 1.5, minHeight: 48 }} disabled={busy || !tableId} onClick={() => void submit()}>예약 확정</Button>
-    </> : page === 'reservation' ? <>
-      <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">예약 일정 선택</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>{store?.name || '매장 선택 필요'} · 영업일과 인원을 선택해 주세요.</Typography>
-      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
-        <Stack spacing={1.5}>
-          <TextField fullWidth label="방문 날짜" type="date" value={serviceDate} onChange={e => setServiceDate(e.target.value)} InputLabelProps={{ shrink: true }} />
-          <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1 }} />
-          <Typography variant="subtitle2" fontWeight={800}>예약 가능한 시간</Typography>
-          {slotsLoading && <Typography variant="body2" color="text.secondary">시간을 확인하고 있어요.</Typography>}
-          {!slotsLoading && slotsError && <Alert severity="error">{slotsError}</Alert>}
-          {!store && <Alert severity="info" action={<Button color="inherit" size="small" onClick={() => go('search')}>매장 찾기</Button>}>예약할 매장을 먼저 선택해 주세요.</Alert>}
-          {store && !slotsLoading && !slotsError && party >= 1 && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없습니다. 다른 영업일을 선택해 주세요.</Alert>}
-          {!slotsLoading && !slotsError && slots.length > 0 && slots.every(slot => slot.available_table_count === 0) && <Alert severity="info">이 날짜에는 예약 가능한 테이블이 없습니다. 날짜나 인원을 바꿔 주세요.</Alert>}
-          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
-            {slots.map(slot => <Button key={slot.scheduled_start} variant={start === slot.scheduled_start ? 'contained' : 'outlined'} disabled={slot.available_table_count === 0} onClick={() => setStart(slot.scheduled_start)} sx={{ minWidth: 0, minHeight: 48, flexDirection: 'column', fontWeight: 800 }}>{new Date(slot.scheduled_start).toLocaleTimeString('ko-KR', { timeZone: detail?.timezone || 'Asia/Seoul', hour: '2-digit', minute: '2-digit' })}<Typography component="span" variant="caption" sx={{ color: 'inherit' }}>테이블 {slot.available_table_count}개</Typography></Button>)}
-          </Box>
-          <Button fullWidth variant="contained" disabled={busy || !store || !start || party < 1} onClick={() => void availability()} sx={{ minHeight: 48 }}>{busy ? '좌석 확인 중…' : '가능한 좌석 확인'}</Button>
-        </Stack>
-      </Paper>
-    </> : page === 'detail' && !store && error ? <Stack spacing={1.5} sx={{ pt: 1 }}>
+    </> : page === 'reservation' ? <ReservationSchedulePicker
+      storeName={store?.name ?? null} timeZone={detail?.timezone || 'Asia/Seoul'}
+      serviceDate={serviceDate} onServiceDateChange={setServiceDate} party={party} onPartyChange={setParty}
+      slots={slots} slotsLoading={slotsLoading} slotsError={slotsError} start={start} onStartChange={setStart}
+      busy={busy} onNext={() => void availability()} onFindStore={() => go('search')} />
+    : page === 'detail' && !store && error ? <Stack spacing={1.5} sx={{ pt: 1 }}>
       {/* 매장을 찾지 못하면 검색 화면으로 넘어가지 않고 안내와 이동 버튼만 보여준다. */}
       <CustomerEmptyState title="매장 정보를 찾을 수 없어요" description="매장이 비공개로 바뀌었거나 주소가 잘못되었을 수 있어요." />
       <Button fullWidth variant="outlined" onClick={() => go('search')} sx={{ minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontWeight: 700 }}>매장 검색으로 가기</Button>
