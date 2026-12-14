@@ -4,6 +4,7 @@ import { Swiper, SwiperSlide } from 'swiper/react';
 import 'swiper/css';
 import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
+import { StoreInterestButton } from './customer-store-interest';
 
 // C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
@@ -153,7 +154,11 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 
     {/* 기본 정보 */}
     <Box sx={{ px: 2, pt: 2.25, pb: 2 }}>
-      <Typography component="h1" fontWeight={800} sx={{ fontSize: 22, letterSpacing: '-0.03em' }}>{name}</Typography>
+      <Stack direction="row" alignItems="flex-start" gap={1}>
+        <Typography component="h1" fontWeight={800} sx={{ flex: 1, minWidth: 0, fontSize: 22, letterSpacing: '-0.03em' }}>{name}</Typography>
+        {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 버튼. 데모·카카오 매장은 이 상세 데이터가 없어 표시되지 않는다. */}
+        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestButton storeId={detail.id} storeName={detail.name} /></Box>}
+      </Stack>
       <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ mt: 0.75, columnGap: 0.75, fontSize: 14 }}>
         {rating !== null ? <>
           <Typography component="span" sx={{ color: customerColors.benefit, fontWeight: 800, fontSize: 14 }}>★ {rating.toFixed(1)}</Typography>

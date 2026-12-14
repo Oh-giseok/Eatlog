@@ -5,9 +5,9 @@ import { customerColors } from './theme';
 
 // GET /api/customer/me/notifications 응답 한 건.
 export type CustomerNotification = { id: string; store_id: string; store_name: string; source_type: string; source_id: string; event_type: string; created_at: string; read_at: string | null };
-export type NotificationTarget = 'booking-list' | 'history' | 'support';
+export type NotificationTarget = 'booking-list' | 'history' | 'support' | 'coupons';
 
-type Tone = 'call' | 'reservation' | 'warning' | 'muted' | 'reply';
+type Tone = 'call' | 'reservation' | 'warning' | 'muted' | 'reply' | 'event';
 type Kind = { title: string; tone: Tone; target: NotificationTarget };
 
 // 현재 백엔드가 만드는 알림은 예약·웨이팅 이벤트뿐이다(0023 마이그레이션 트리거).
@@ -28,6 +28,8 @@ const kinds: Record<string, Kind> = {
 const bySource: Record<string, Kind> = {
   review: { title: '사장님이 리뷰에 답글을 남겼어요', tone: 'reply', target: 'history' },
   complaint: { title: '불편 접수에 답변이 등록되었어요', tone: 'reply', target: 'support' },
+  // C11 관심 매장 이벤트 공개 알림(백엔드 미구현). 계약상 source_id가 이벤트 ID다. source_type 값은 백엔드 확정 시 맞춘다.
+  campaign: { title: '관심 매장에 새 이벤트가 열렸어요', tone: 'event', target: 'coupons' },
 };
 
 export function notificationKind(item: Pick<CustomerNotification, 'event_type' | 'source_type'>): Kind {
@@ -40,6 +42,7 @@ const tones: Record<Tone, { bg: string; fg: string; icon: string }> = {
   warning: { bg: '#FDECEE', fg: '#C8323F', icon: 'M12 3 2 20h20L12 3Z M12 10v4 M12 17h.01' },
   muted: { bg: customerColors.secondaryBackground, fg: customerColors.secondaryText, icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M9 9l6 6 M15 9l-6 6' },
   reply: { bg: '#E8F6EF', fg: '#178A5A', icon: 'M4 5h16v11H8l-4 4V5Z M8 9h8 M8 12h5' },
+  event: { bg: customerColors.benefitBackground, fg: customerColors.benefit, icon: 'M3 10h18v4H3z M5 14h14v7H5z M12 10v11 M12 10c-2-4-6-4-6-1.5S10 10 12 10Zm0 0c2-4 6-4 6-1.5S14 10 12 10Z' },
 };
 
 export function relativeTime(iso: string, now = Date.now()) {
@@ -85,7 +88,7 @@ async function markRead(id: string) {
   return (await response.json() as { read_at: string }).read_at;
 }
 
-export function CustomerNotifications({ onOpen }: { onOpen: (target: NotificationTarget) => void }) {
+export function CustomerNotifications({ onOpen }: { onOpen: (target: NotificationTarget, item: CustomerNotification) => void }) {
   const [items, setItems] = React.useState<CustomerNotification[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -109,7 +112,7 @@ export function CustomerNotifications({ onOpen }: { onOpen: (target: Notificatio
   // 알림을 누르면 읽음으로 바꾸고 관련 화면으로 이동한다. 읽음 처리가 실패해도 이동은 막지 않는다.
   const open = (item: CustomerNotification) => {
     if (!item.read_at) void markRead(item.id).then((readAt) => { applyRead(item.id, readAt); window.dispatchEvent(new Event(changedEvent)); }).catch(() => undefined);
-    onOpen(notificationKind(item).target);
+    onOpen(notificationKind(item).target, item);
   };
 
   const readAll = async () => {
