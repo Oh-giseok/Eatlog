@@ -1,6 +1,5 @@
 """Windows launcher for local demo-store registration."""
 
-import argparse
 from contextlib import redirect_stdout
 from datetime import datetime
 from io import StringIO
@@ -53,16 +52,7 @@ def compose_database_url():
 
 
 def ensure_local_docker():
-    context = os.environ.get("DOCKER_CONTEXT")
-    endpoint = os.environ.get("DOCKER_HOST") if not context else None
-    if not endpoint:
-        context = context or docker("context", "show", capture_output=True, text=True).stdout.strip()
-        endpoint = docker(
-            "context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}",
-            capture_output=True, text=True,
-        ).stdout.strip()
-    if not endpoint.startswith(("npipe:////./pipe/", "unix:///")):
-        raise LaunchError("현재 Docker 연결이 로컬 엔진이 아닙니다. 로컬 Docker Desktop을 선택해 주세요.")
+    seed.local_docker_context()
     docker("info", "--format", "{{.ServerVersion}}", capture_output=True, text=True)
 
 
@@ -122,31 +112,6 @@ def backup(container):
     print(f"백업 확인 완료 (.private/{name})")
 
 
-def choose_owner(conn):
-    owners = conn.execute(
-        """SELECT DISTINCT a.id,a.display_name FROM accounts a JOIN store_staff s ON s.account_id=a.id
-           WHERE a.status='active' AND s.role_code='owner' AND s.status='active' AND s.ended_at IS NULL
-           ORDER BY a.display_name,a.id"""
-    ).fetchall()
-    if len(owners) == 1:
-        print("현재 로컬 매장 소유자 계정을 사용합니다.")
-        return owners[0]["id"]
-    if not owners:
-        owners = conn.execute(
-            "SELECT id,display_name FROM accounts WHERE status='active' ORDER BY display_name,id"
-        ).fetchall()
-    if not owners:
-        raise LaunchError("활성 로컬 계정이 없습니다. EatLog에 로그인해 계정을 만든 뒤 다시 실행해 주세요.")
-    print("테스트 매장의 CRM 권한을 받을 로컬 계정을 선택해 주세요.")
-    for index, account in enumerate(owners, 1):
-        name = "".join(char for char in account["display_name"] if char.isprintable())
-        print(f"  {index}. {name} ({str(account['id'])[-8:]})")
-    selection = input("계정 번호 (Enter: 종료) ").strip()
-    if not selection.isdecimal() or not 1 <= int(selection) <= len(owners):
-        raise LaunchError("등록할 계정을 선택하지 않았습니다.")
-    return owners[int(selection) - 1]["id"]
-
-
 def main():
     stage = "환경 확인"
     try:
@@ -175,26 +140,13 @@ def main():
                 backup(container)
                 stage = "마이그레이션 적용"
                 with redirect_stdout(StringIO()):
-                    migrate_auth.main()
+                    migrate_auth.main(seed_demo=False)
                 for name in pending:
                     print(f"마이그레이션 적용 완료 · {name}")
             else:
                 print("마이그레이션이 모두 적용돼 있습니다.")
             stage = "테스트 매장 등록"
-            datasets = sorted((seed.ROOT / "scripts").glob("demo_reservation_stores*.json"))
-            specs = [item for path in datasets for item in json.loads(path.read_text(encoding="utf-8"))]
-            keys = [spec["key"] for spec in specs]
-            if not keys or len(set(keys)) != len(keys):
-                raise LaunchError("매장 데이터가 비어 있거나 고유 키가 중복되어 중단했습니다.")
-            missing = conn.execute(
-                """SELECT count(*) AS count FROM unnest(%s::uuid[]) AS targets(store_id)
-                   WHERE NOT EXISTS (SELECT 1 FROM stores s WHERE s.id=targets.store_id)""",
-                ([seed.stable_id(key) for key in keys],),
-            ).fetchone()["count"]
-            added, retained = seed.run(argparse.Namespace(
-                data=datasets[0], owner=choose_owner(conn) if missing else None, apply=True,
-                cleanup=None, refresh_photos_and_layout=False,
-            ), specs=specs)
+            added, retained = seed.register_development_stores()
             print(f"신규 등록 {added}곳 · 기존 매장 유지 {retained}곳")
     except LaunchError as exc:
         print(f"{stage} 오류: {exc}", file=sys.stderr)

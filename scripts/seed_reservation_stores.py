@@ -34,28 +34,44 @@ def stable_id(key):
     return uuid5(NAMESPACE, key)
 
 
+def local_docker_context():
+    def query(*args):
+        return subprocess.check_output(
+            ["docker", "context", *args], cwd=ROOT, text=True, stderr=subprocess.PIPE, timeout=5,
+        ).strip()
+
+    context = os.environ.get("DOCKER_CONTEXT")
+    endpoint = os.environ.get("DOCKER_HOST") if not context else None
+    if not endpoint:
+        context = context or query("show")
+        endpoint = query("inspect", context, "--format", "{{.Endpoints.docker.Host}}")
+    if not endpoint.startswith(("npipe:////./pipe/", "unix:///")):
+        raise ValueError("Docker is not connected to a local engine")
+
+
 def local_database_identity(dsn):
     endpoint = urlsplit(dsn)
     if (endpoint.scheme not in ("postgresql", "postgres")
             or endpoint.hostname not in ("localhost", "127.0.0.1", "::1")
             or endpoint.path != "/eatlog" or endpoint.query or endpoint.fragment):
         raise ValueError("DATABASE_URL must identify the local eatlog database without connection options")
+    local_docker_context()
     endpoint_port = endpoint.port or 5432
     output = subprocess.check_output(
-        ["docker", "compose", "ps", "-q", "postgres"], cwd=ROOT, text=True
+        ["docker", "compose", "ps", "-q", "postgres"], cwd=ROOT, text=True, stderr=subprocess.PIPE, timeout=5,
     ).splitlines()
     if len(output) != 1:
         raise ValueError("Expected one running PostgreSQL container for this checkout")
     container = output[0]
     ports = subprocess.check_output(
-        ["docker", "port", container, "5432/tcp"], text=True
+        ["docker", "port", container, "5432/tcp"], text=True, stderr=subprocess.PIPE, timeout=5,
     ).splitlines()
     if not any(line.endswith(f":{endpoint_port}") for line in ports):
         raise ValueError("DATABASE_URL port differs from local Compose PostgreSQL")
     return subprocess.check_output(
         ["docker", "exec", container, "psql", "-XAt", "-U", "eatlog", "-d", "eatlog",
          "-c", "SELECT system_identifier FROM pg_control_system()"],
-        text=True,
+        text=True, stderr=subprocess.PIPE, timeout=5,
     ).strip()
 
 
@@ -122,8 +138,9 @@ def seed_store(conn, spec, owner, root, folders):
     insert(conn, "stores", id=store_id, name=spec["name"],
            address=f"경기도 수원시 {spec['area']} (가상 매장)", timezone="Asia/Seoul",
            status="active", introduction=spec["intro"], is_published=False)
-    insert(conn, "store_staff", id=stable_id(f"{key}:owner"), store_id=store_id,
-           account_id=owner, role_code="owner", status="active")
+    if owner is not None:
+        insert(conn, "store_staff", id=stable_id(f"{key}:owner"), store_id=store_id,
+               account_id=owner, role_code="owner", status="active")
     insert(conn, "store_food_categories", id=stable_id(f"{key}:category"),
            store_id=store_id, food_category_id=category)
     insert(conn, "store_images", id=stable_id(f"{key}:cover"), store_id=store_id,
@@ -164,8 +181,9 @@ def seed_store(conn, spec, owner, root, folders):
     if not readiness["ready"]:
         raise ValueError(f"{key}: {readiness['missing']}")
     conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store_id,))
-    insert(conn, "store_publication_events", id=stable_id(f"{key}:publication"),
-           store_id=store_id, actor_account_id=owner, previous_is_published=False, new_is_published=True)
+    if owner is not None:
+        insert(conn, "store_publication_events", id=stable_id(f"{key}:publication"),
+               store_id=store_id, actor_account_id=owner, previous_is_published=False, new_is_published=True)
     tomorrow = datetime.now(ZoneInfo("Asia/Seoul")).date() + timedelta(days=1)
     for offset in range(7):
         date = tomorrow + timedelta(days=offset)
@@ -235,7 +253,7 @@ def refresh_store(conn, spec, owner, root, record, folders, retired):
                   assets=[folder.name for folder in folders[start:]])
 
 
-def run(args, *, specs=None):
+def run(args, *, specs=None, allow_unowned=False):
     dsn = os.environ["DATABASE_URL"]
     identity = local_database_identity(dsn)
     root = media_root()
@@ -316,7 +334,7 @@ def run(args, *, specs=None):
                     elif args.refresh_photos_and_layout:
                         raise ValueError(f"{key}: refresh requires an existing owned store")
                     elif args.apply:
-                        if args.owner is None:
+                        if args.owner is None and not allow_unowned:
                             raise ValueError("신규 등록에 사용할 활성 계정을 지정해 주세요.")
                         start = len(folders)
                         seed_store(conn, spec, args.owner, root, folders)
@@ -346,6 +364,17 @@ def run(args, *, specs=None):
                 pending.unlink()
         raise
     return added, retained
+
+
+def register_development_stores():
+    specs = []
+    for path in sorted((ROOT / "scripts").glob("demo_reservation_stores*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError(f"{path.name}: expected a list of store specifications")
+        specs.extend(data)
+    args = argparse.Namespace(owner=None, apply=True, cleanup=None, refresh_photos_and_layout=False)
+    return run(args, specs=specs, allow_unowned=True)
 
 
 if __name__ == "__main__":

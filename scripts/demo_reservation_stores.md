@@ -1,18 +1,23 @@
 # 로컬 예약 검증 매장
 
-## Windows에서 실행
+## 기존 마이그레이션 명령으로 자동 등록
 
-프로젝트 루트의 `RegisterDemoStores.cmd`를 더블클릭한다. 이 프로젝트의 가상환경을
-사용하고, 가상환경이 없으면 설치된 `uv`로 준비한다. Docker Desktop은 실행돼 있어야 한다.
-기존 `.env`를 그대로 사용하고, 별도 DB 주소가 없으면 프로젝트 Docker Compose의 로컬
-개발 설정을 사용한다. 개발 DB 연결이 확인되면 미적용 마이그레이션이 있을 때만
-`.private`에 검증한 백업을 남기고 기존 마이그레이션 실행기를 실행한다.
+프로젝트의 기존 방식으로 Docker PostgreSQL을 시작하고 로컬 `.env`를 로드한 뒤,
+프로젝트 루트에서 같은 명령을 실행한다.
 
-신규 매장은 유일한 활성 로컬 매장 소유자에게 연결한다. 소유자가 여러 명이거나
-아직 매장 소유자가 없으면 등록할 활성 계정을 번호로 선택한다. 활성 계정이 없으면
-EatLog에서 계정을 만든 후 다시 실행한다. 이미 등록된 매장만 있으면 계정 선택 없이
-종료된다. 신규 데이터 파일은 `scripts/demo_reservation_stores*.json` 이름으로
-추가하고 해당 사진을 `demo_reservation_images`에 넣으면 같은 실행 파일이 함께 읽는다.
+```powershell
+uv run --project apps/api python scripts/migrate_auth.py
+```
+
+현재 프로젝트의 로컬 Docker DB `eatlog`가 확인된 경우에만, 마이그레이션 완료 후
+신규 테스트 매장을 자동 등록한다. 고객 조회·예약을 위한 매장이므로 계정 선택이나
+CRM 소유자 부여가 필요 없다. 이미 연결된 매장 소유자와 직원 권한은 그대로 유지한다.
+신규 데이터는 `scripts/demo_reservation_stores*.json` 이름으로 추가하고 사진은
+`demo_reservation_images`에 넣는다. 적용할 SQL이 없어도 같은 명령이 신규 매장을 확인한다.
+
+등록 실패는 별도로 표시되며 완료된 마이그레이션은 유지된다. SQL만 적용하려면
+실행할 셸에서 `EATLOG_SEED_DEMO_STORES=0`을 설정한다. Windows의 기존
+`RegisterDemoStores.cmd`도 계속 사용할 수 있다.
 
 ## 명령줄에서 실행
 
@@ -20,6 +25,8 @@ EatLog에서 계정을 만든 후 다시 실행한다. 이미 등록된 매장�
 `DATABASE_URL`과 설정된 경우 `EATLOG_MEDIA_ROOT`를 현재 프로세스에 로드한다.
 이 프로젝트의 Docker Compose PostgreSQL 및 저장소와 일치하는 마이그레이션 이력이 필요하다.
 `--owner`에는 매장 권한을 부여할 기존 활성 로컬 계정 UUID를 지정한다.
+처음부터 CRM 소유자가 필요한 환경에서는 자동 등록을 끈 상태로 마이그레이션을
+실행한 뒤 아래 명령으로 매장을 생성한다.
 
 ```powershell
 uv run --project apps/api python scripts/seed_reservation_stores.py --owner <account-uuid>
