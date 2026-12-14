@@ -18,6 +18,8 @@
 
 **2026-12-14 A02·M01 직원 합류·권한:** 1번 와이어프레임의 로그인 후 매장 모드·소속 확인 흐름에 CRM `직원 관리`와 로그인 후 초대 수락을 연결한다. 점주가 역할과 명시 권한을 선택해 일회용 링크를 만들고, 직원이 로그인해 수락하면 `store_staff`가 생성·재활성화된다. 매장 API는 요청마다 현재 소속·권한을 재검사한다. API `store_staff.py`·`auth.py`, 화면 `crm-staff.tsx`·`staff-invite.tsx`·`main.tsx`, 엔터티 `store_staff`·`store_staff_invitations`(0041), [계약](../architecture/store-staff-invitation-2026-12-14.md), [검증](verification-scenarios.md). 기존 아래 A02·M01 기본 행의 직원 합류 `미구현` 표기는 이 변경으로 대체한다. 이메일·카톡 자동 발송은 미구현이다.
 
+**2026-12-14 A02·M01 직원 관리 화면 정리:** `work-pages.tsx`의 사이드바 아이콘을 직원증 모양으로 교체하고 `crm-staff.tsx`에서 직원·초대 상태 요약과 접히는 권한 편집으로 정보 밀도를 줄였다. API `store_staff.py`와 `store_staff`·`store_staff_invitations`는 그대로 사용한다. 기존 초대·수정·취소 기능을 유지하며 TypeScript·Vite 빌드 통과, 실제 브라우저 클릭 시연은 대기. [화면 대조](wireframe-reconciliation.md).
+
 **2026-12-14 M05 범위 정정:** QR 웨이팅 접수는 사용자 설계 요구가 아닌 와이어프레임 제안이므로 시연 범위에서 제외한다. 아래 M05 기본 행의 `QR 미구현`은 앞으로 구현할 결함으로 집계하지 않는다. 고객 앱 신청과 직원 현장 접수는 유지한다. [결정](../decisions/open-questions.md).
 
 **2026-12-11 M02·M03·M04·M07·M11·M13·CX02 화면 버튼:** CRM 대시보드(`crm-dashboard.tsx`), 예약·좌석(`crm-booking-pages.tsx`), 웨이팅(`crm-waiting.tsx`)에 같은 `CrmGlyph(refresh)` 아이콘을 사용한다. 예약·좌석에는 제목 영역의 단일 새로고침을 두고 목록·배치도 재조회를 연결한다. 웨이팅·고객 CRM·이벤트 쿠폰·불편 접수·리뷰의 내보내기 버튼을 제거한다(`work-pages.tsx`, `crm-reviews.tsx`). API·엔터티 변경은 없다. [V80](verification-scenarios.md).
