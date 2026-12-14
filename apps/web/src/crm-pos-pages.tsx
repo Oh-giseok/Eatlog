@@ -29,6 +29,8 @@ const posDialogButton = { minHeight: 48, borderRadius: '10px', fontWeight: 800 }
 type PosVisitTotals = { visit_count: number; visitor_count: number };
 type Customer = { id: string; display_name: string; visit_count: number | string; last_visited_at?: string | null; status: string; app_linked?: boolean; membership_linked?: boolean };
 type AnonymousVisit = { visit_id: string; arrived_at: string; party_size: number; table_label?: string | null; status: string; entry_channel: string };
+type PhoneReservationCustomer = { display_name: string; phone: string; reservation_count: number | string; visit_count: number | string; last_visited_at: string | null; last_reserved_at: string };
+const phoneReservationKey = (row: PhoneReservationCustomer) => `${row.phone}:${row.display_name.trim().toLocaleLowerCase()}`;
 type Note = { id: string; author_account_id: string; body: string; created_at: string; updated_at: string };
 type VisitCustomer = { visit_customer_id: string; store_customer_id: string; display_name: string; party_role: string; personal_payments?: { currency: string; amount: string }[] };
 type CrmVisit = { visit: Visit; customers: VisitCustomer[]; orders: { id: string; status: string; currency: string; net_amount: string; paid_amount: string }[]; payment_totals_by_currency: { currency: string; paid_amount: string; attributed_amount: string; unattributed_amount: string }[] };
@@ -151,9 +153,11 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [posVisit, setPosVisit] = React.useState<PosVisit | null>(null);
   const [customers, setCustomers] = React.useState<Customer[]>([]);
   const [anonymousVisits, setAnonymousVisits] = React.useState<AnonymousVisit[]>([]);
+  const [phoneReservations, setPhoneReservations] = React.useState<PhoneReservationCustomer[]>([]);
   const [customerTypeFilter, setCustomerTypeFilter] = React.useState('all');
   const [customerPage, setCustomerPage] = React.useState(1);
   const [selectedAnonymousVisitId, setSelectedAnonymousVisitId] = React.useState('');
+  const [selectedPhoneReservationKey, setSelectedPhoneReservationKey] = React.useState('');
   const [memberDialogOpen, setMemberDialogOpen] = React.useState(false);
   const [noteToDelete, setNoteToDelete] = React.useState<Note | null>(null);
   const [memberName, setMemberName] = React.useState('');
@@ -411,16 +415,18 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const loadCustomers = React.useCallback(async () => {
     setLoading(true); setError(''); setCustomersDenied(false);
     try {
-      const [rows, visits] = await Promise.all([
+      const [rows, visits, phoneRows] = await Promise.all([
         api<Customer[]>(`/stores/${pathId(store.store_id)}/crm/customers?limit=100&identified_only=true`),
         api<AnonymousVisit[]>(`/stores/${pathId(store.store_id)}/crm/anonymous-visits?limit=100`),
+        api<PhoneReservationCustomer[]>(`/stores/${pathId(store.store_id)}/crm/phone-reservation-customers?limit=100`),
       ]);
       const identified = rows.filter((row) => row.app_linked || row.membership_linked);
-      setCustomers(rows); setAnonymousVisits(visits);
+      setCustomers(rows); setAnonymousVisits(visits); setPhoneReservations(phoneRows);
       setSelectedAnonymousVisitId((current) => current && visits.some((visit) => visit.visit_id === current) ? current : '');
+      setSelectedPhoneReservationKey((current) => current && phoneRows.some((row) => phoneReservationKey(row) === current) ? current : '');
       setSelectedCustomerId((current) => current && identified.some((row) => row.id === current) ? current : '');
     } catch (cause) {
-      setCustomers([]); setAnonymousVisits([]); setSelectedCustomerId('');
+      setCustomers([]); setAnonymousVisits([]); setPhoneReservations([]); setSelectedCustomerId(''); setSelectedPhoneReservationKey('');
       if (cause instanceof CrmApiError && cause.status === 403) setCustomersDenied(true);
       setError(errorText(cause, 'crm.customers.read'));
     } finally { setLoading(false); }
@@ -775,9 +781,15 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     && (!customerQuery.trim() || '익명 방문'.includes(customerQuery.trim()))
     && (!visitFilter || Number(visitFilter) <= 1)
     && (!periodFilter || Date.parse(visit.arrived_at) >= recentThreshold));
+  const visiblePhoneReservations = phoneReservations.filter((row) =>
+    (customerTypeFilter === 'all' || customerTypeFilter === 'phone')
+    && (!customerQuery.trim() || `${row.display_name} ${row.phone}`.toLocaleLowerCase().includes(customerQuery.trim().toLocaleLowerCase()))
+    && (!visitFilter || Number(row.visit_count) >= Number(visitFilter))
+    && (!periodFilter || !!row.last_visited_at && Date.parse(row.last_visited_at) >= recentThreshold));
   const filteredDirectoryRows = [
     ...visibleCustomers.map((customer) => ({ kind: 'customer' as const, customer, timestamp: customer.last_visited_at })),
     ...visibleAnonymousVisits.map((visit) => ({ kind: 'anonymous' as const, visit, timestamp: visit.arrived_at })),
+    ...visiblePhoneReservations.map((phone) => ({ kind: 'phone' as const, phone, timestamp: phone.last_visited_at || phone.last_reserved_at })),
   ].sort((a, b) => (b.timestamp ? Date.parse(b.timestamp) : 0) - (a.timestamp ? Date.parse(a.timestamp) : 0));
   const customerPageCount = Math.max(1, Math.ceil(filteredDirectoryRows.length / 10));
   const activeCustomerPage = Math.min(customerPage, customerPageCount);
@@ -786,10 +798,11 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const activeNotePage = Math.min(notePage, notePageCount);
   const pageNotes = notes.slice((activeNotePage - 1) * 10, activeNotePage * 10);
   const clearCustomerSelection = () => {
-    setSelectedCustomerId(''); setSelectedAnonymousVisitId(''); setNotes([]); setNoteDraft('');
+    setSelectedCustomerId(''); setSelectedAnonymousVisitId(''); setSelectedPhoneReservationKey(''); setNotes([]); setNoteDraft('');
   };
   const selectedAnonymousVisit = anonymousVisits.find((visit) => visit.visit_id === selectedAnonymousVisitId);
-  const selectedCustomer = selectedAnonymousVisitId ? undefined : identifiedCustomers.find((customer) => customer.id === selectedCustomerId);
+  const selectedPhoneReservation = phoneReservations.find((row) => phoneReservationKey(row) === selectedPhoneReservationKey);
+  const selectedCustomer = selectedAnonymousVisitId || selectedPhoneReservationKey ? undefined : identifiedCustomers.find((customer) => customer.id === selectedCustomerId);
   const customerMetric = (count: number) => (loading || customersDenied || (!customers.length && error)) ? '—' : count;
 
   return <Stack spacing={2}>
@@ -1179,14 +1192,14 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
       </Dialog>
     </> : <>
       <CrmMetricCards items={[
-        { label: '전체 고객', value: customerMetric(identifiedCustomers.length), detail: '앱·매장 멤버십 고객, 익명 방문 제외', icon: 'people' },
-        { label: '재방문 고객', value: customerMetric(identifiedCustomers.filter((customer) => Number(customer.visit_count) >= 2).length), detail: '조회 고객 중 2회 이상 방문', icon: 'refresh' },
-        { label: '최근 방문', value: customerMetric(identifiedCustomers.filter(isRecent).length), detail: '조회 고객 중 최근 7일 내 방문', icon: 'calendar' },
+        { label: '고객·전화예약 기록', value: customerMetric(identifiedCustomers.length + phoneReservations.length), detail: '앱·매장 멤버십 고객과 전화예약 묶음', icon: 'people' },
+        { label: '재방문 고객', value: customerMetric(identifiedCustomers.filter((customer) => Number(customer.visit_count) >= 2).length), detail: '앱·멤버십 고객 중 2회 이상 방문', icon: 'refresh' },
+        { label: '최근 방문', value: customerMetric(identifiedCustomers.filter(isRecent).length), detail: '앱·멤버십 고객 중 최근 7일 방문', icon: 'calendar' },
       ]} />
       <Stack direction="row" gap={1.25} flexWrap="wrap">
-        <TextField size="small" label="고객명 검색" value={customerQuery} onChange={(event) => { setCustomerQuery(event.target.value); setCustomerPage(1); clearCustomerSelection(); }} InputProps={crmSearchAdornment} sx={{ flex: '0 1 345px' }} />
+        <TextField size="small" label="고객명·전화번호 검색" value={customerQuery} onChange={(event) => { setCustomerQuery(event.target.value); setCustomerPage(1); clearCustomerSelection(); }} InputProps={crmSearchAdornment} sx={{ flex: '0 1 345px' }} />
         <TextField size="small" select label="고객 유형" value={customerTypeFilter} onChange={(event) => { setCustomerTypeFilter(event.target.value); setCustomerPage(1); clearCustomerSelection(); }} sx={{ minWidth: 150 }}>
-          <MenuItem value="all">전체</MenuItem><MenuItem value="app">앱 이용자</MenuItem><MenuItem value="membership">매장 멤버십</MenuItem><MenuItem value="anonymous">익명 방문</MenuItem>
+          <MenuItem value="all">전체</MenuItem><MenuItem value="app">앱 이용자</MenuItem><MenuItem value="membership">매장 멤버십</MenuItem><MenuItem value="phone">전화예약</MenuItem><MenuItem value="anonymous">익명 방문</MenuItem>
         </TextField>
         <TextField size="small" select label="방문 기간" value={periodFilter} onChange={(event) => { setPeriodFilter(event.target.value); setCustomerPage(1); clearCustomerSelection(); }} InputLabelProps={{ shrink: true }} sx={{ minWidth: 145 }}>
           <MenuItem value="">전체</MenuItem><MenuItem value="recent">최근 7일 방문</MenuItem>
@@ -1197,22 +1210,24 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
         <Button variant="outlined" disabled startIcon={<CrmGlyph name="note" />}>메모 유무</Button>
       </Stack>
       <Box sx={crmReviewColumns}>
-        <CrmReviewCard title={`매장 고객 (${customerMetric(visibleCustomers.length + visibleAnonymousVisits.length)})`} stretch>
-          {!loading && !error && !visibleCustomers.length && !visibleAnonymousVisits.length ? <CrmReviewEmpty icon="people" height={310} title={identifiedCustomers.length || anonymousVisits.length ? '조건에 맞는 기록이 없습니다.' : '조회 가능한 고객과 방문이 없습니다.'} detail="앱·멤버십 고객과 익명 방문 건을 이곳에서 확인합니다." /> : <>
-            {pageDirectoryRows.map((row) => row.kind === 'customer' ? <Button key={row.customer.id} variant="outlined" aria-pressed={!selectedAnonymousVisitId && selectedCustomerId === row.customer.id} onClick={() => { setSelectedAnonymousVisitId(''); setSelectedCustomerId(row.customer.id); }} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: !selectedAnonymousVisitId && selectedCustomerId === row.customer.id ? 'background.default' : 'white' }}>
+        <CrmReviewCard title={`매장 고객 (${customerMetric(visibleCustomers.length + visiblePhoneReservations.length + visibleAnonymousVisits.length)})`} stretch>
+          {!loading && !error && !visibleCustomers.length && !visiblePhoneReservations.length && !visibleAnonymousVisits.length ? <CrmReviewEmpty icon="people" height={310} title={identifiedCustomers.length || phoneReservations.length || anonymousVisits.length ? '조건에 맞는 기록이 없습니다.' : '조회 가능한 고객과 방문이 없습니다.'} detail="앱·멤버십 고객, 전화예약 기록과 익명 방문 건을 이곳에서 확인합니다." /> : <>
+            {pageDirectoryRows.map((row) => row.kind === 'customer' ? <Button key={row.customer.id} variant="outlined" aria-pressed={!selectedAnonymousVisitId && !selectedPhoneReservationKey && selectedCustomerId === row.customer.id} onClick={() => { setSelectedAnonymousVisitId(''); setSelectedPhoneReservationKey(''); setSelectedCustomerId(row.customer.id); }} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: !selectedAnonymousVisitId && !selectedPhoneReservationKey && selectedCustomerId === row.customer.id ? 'background.default' : 'white' }}>
               <Box component="span"><Typography component="span" fontWeight={800} display="block">{row.customer.display_name || '이름 미등록'}</Typography><Typography component="span" variant="caption" color="text.secondary">최근 방문 {toLocalTime(row.customer.last_visited_at)}</Typography><Stack component="span" direction="row" gap={0.5} mt={0.5}>{row.customer.app_linked && <Chip component="span" size="small" label="앱 이용자" sx={{ bgcolor: '#E4EEFF', color: '#174A8B', fontWeight: 800 }} />}{row.customer.membership_linked && <Chip component="span" size="small" variant="outlined" label="매장 멤버십" sx={{ bgcolor: '#FFF5DD', borderColor: '#E8B954', color: '#805500', fontWeight: 800 }} />}</Stack></Box><Chip component="span" size="small" label={`${row.customer.visit_count}회 방문`} />
-            </Button> : <Button key={row.visit.visit_id} variant="outlined" aria-pressed={selectedAnonymousVisitId === row.visit.visit_id} onClick={() => { setSelectedAnonymousVisitId(row.visit.visit_id); setSelectedCustomerId(''); setNotes([]); }} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: selectedAnonymousVisitId === row.visit.visit_id ? 'background.default' : 'white' }}>
+            </Button> : row.kind === 'phone' ? <Button key={phoneReservationKey(row.phone)} variant="outlined" aria-pressed={selectedPhoneReservationKey === phoneReservationKey(row.phone)} onClick={() => { setSelectedPhoneReservationKey(phoneReservationKey(row.phone)); setSelectedAnonymousVisitId(''); setSelectedCustomerId(''); setNotes([]); }} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: selectedPhoneReservationKey === phoneReservationKey(row.phone) ? 'background.default' : 'white' }}>
+              <Box component="span"><Typography component="span" fontWeight={800} display="block">{row.phone.display_name}</Typography><Typography component="span" variant="caption" color="text.secondary">{row.phone.phone} · 예약 {row.phone.reservation_count}건 · 방문 {row.phone.visit_count}회</Typography></Box><Chip component="span" size="small" label="전화예약" sx={{ bgcolor: '#EAF1E4', color: '#365B23', fontWeight: 800 }} />
+            </Button> : <Button key={row.visit.visit_id} variant="outlined" aria-pressed={selectedAnonymousVisitId === row.visit.visit_id} onClick={() => { setSelectedAnonymousVisitId(row.visit.visit_id); setSelectedPhoneReservationKey(''); setSelectedCustomerId(''); setNotes([]); }} sx={{ justifyContent: 'space-between', textAlign: 'left', gap: 2, py: 1, bgcolor: selectedAnonymousVisitId === row.visit.visit_id ? 'background.default' : 'white' }}>
               <Box component="span"><Typography component="span" fontWeight={800} display="block">익명 방문</Typography><Typography component="span" variant="caption" color="text.secondary">{toLocalTime(row.visit.arrived_at)} · {row.visit.table_label || '테이블 미확인'} · {row.visit.party_size}명</Typography></Box><Chip component="span" size="small" label="방문 기록" />
             </Button>)}
             {filteredDirectoryRows.length > 10 && <Stack alignItems="center" spacing={0.75} sx={{ pt: 1 }}>
               <Pagination count={customerPageCount} page={activeCustomerPage} showFirstButton showLastButton color="primary" onChange={(_, page) => { setCustomerPage(page); clearCustomerSelection(); }} aria-label="매장 고객 목록 페이지" />
             </Stack>}
-            {(customers.length === 100 || anonymousVisits.length === 100) && <Typography variant="caption" color="text.secondary">최근 고객·방문 각 최대 100건까지 표시합니다.</Typography>}
+            {(customers.length === 100 || phoneReservations.length === 100 || anonymousVisits.length === 100) && <Typography variant="caption" color="text.secondary">고객·전화예약·익명 방문은 각 최대 100건까지 표시합니다.</Typography>}
           </>}
         </CrmReviewCard>
         <Stack spacing={2}>
         <CrmReviewCard title="고객 메모">
-          {selectedAnonymousVisit ? <CrmReviewEmpty icon="note" title="익명 방문은 고객 메모를 작성할 수 없습니다." detail="확인된 앱 계정이나 매장 멤버십이 연결된 고객만 메모를 관리합니다." /> : selectedCustomer ? <>
+          {selectedPhoneReservation ? <CrmReviewEmpty icon="note" title="전화예약 기록은 고객 메모를 작성할 수 없습니다." detail="활성 매장 멤버십과 연결되지 않은 전화예약입니다. 멤버십 고객의 기록은 해당 고객 카드에서 확인합니다." /> : selectedAnonymousVisit ? <CrmReviewEmpty icon="note" title="익명 방문은 고객 메모를 작성할 수 없습니다." detail="확인된 앱 계정이나 매장 멤버십이 연결된 고객만 메모를 관리합니다." /> : selectedCustomer ? <>
             <Stack direction="row" spacing={1} sx={{ mt: 1, mb: 2 }}><TextField fullWidth multiline minRows={2} maxRows={5} label="응대 메모" value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} inputProps={{ maxLength: 2000 }} /><Button variant="contained" disabled={busy || !noteDraft.trim()} onClick={() => void createNote()}>메모 저장</Button></Stack>
             {notes.length === 0 && !loading ? <Typography color="text.secondary">등록된 메모가 없습니다.</Typography> : pageNotes.map((note) => <NoteEditor key={note.id} note={note} busy={busy} onSave={(body) => void updateNote(note, body)} onDelete={() => setNoteToDelete(note)} />)}
             {notes.length > 10 && <Stack alignItems="center" spacing={0.75} sx={{ pt: 1 }}>
@@ -1221,7 +1236,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
           </> : customersDenied ? <CrmNoticeBanner noticeId="crm-customer-permission" severity="warning">고객 목록 조회에 `crm.customers.read` 권한이 필요합니다.</CrmNoticeBanner> : <CrmReviewEmpty icon="note" title="고객을 선택하면 메모를 확인할 수 있습니다." detail="목록에서 고객을 선택해 메모를 관리하세요." />}
         </CrmReviewCard>
         <CrmReviewCard title="고객 방문 요약">
-          {selectedCustomer ? <Stack spacing={1}><Typography fontWeight={800}>{selectedCustomer.display_name || '이름 미등록'}</Typography><Typography>방문 {selectedCustomer.visit_count}회</Typography><Typography color="text.secondary">최근 방문 {toLocalTime(selectedCustomer.last_visited_at)}</Typography>{selectedCustomer.app_linked && !selectedCustomer.membership_linked && <Button variant="outlined" onClick={() => { setMemberName(selectedCustomer.display_name || ''); setMemberPhone(''); setMemberConfirmed(false); setMemberDialogOpen(true); }}>매장 멤버십 연결</Button>}</Stack> : selectedAnonymousVisit ? <Stack spacing={1}><Typography fontWeight={800}>익명 방문</Typography><Typography>방문 {toLocalTime(selectedAnonymousVisit.arrived_at)}</Typography><Typography>테이블 {selectedAnonymousVisit.table_label || '미확인'} · {selectedAnonymousVisit.party_size}명</Typography></Stack> :
+          {selectedCustomer ? <Stack spacing={1}><Typography fontWeight={800}>{selectedCustomer.display_name || '이름 미등록'}</Typography><Typography>방문 {selectedCustomer.visit_count}회</Typography><Typography color="text.secondary">최근 방문 {toLocalTime(selectedCustomer.last_visited_at)}</Typography>{selectedCustomer.app_linked && !selectedCustomer.membership_linked && <Button variant="outlined" onClick={() => { setMemberName(selectedCustomer.display_name || ''); setMemberPhone(''); setMemberConfirmed(false); setMemberDialogOpen(true); }}>매장 멤버십 연결</Button>}</Stack> : selectedPhoneReservation ? <Stack spacing={1}><Typography fontWeight={800}>{selectedPhoneReservation.display_name} · 전화예약</Typography><Typography>{selectedPhoneReservation.phone}</Typography><Typography>예약 {selectedPhoneReservation.reservation_count}건 · 실제 방문 {selectedPhoneReservation.visit_count}회</Typography><Typography color="text.secondary">최근 방문 {selectedPhoneReservation.last_visited_at ? toLocalTime(selectedPhoneReservation.last_visited_at) : '없음'}</Typography><Typography variant="caption" color="text.secondary">같은 매장에 입력된 전화번호·이름 기준의 기록 묶음이며, 본인 확인된 고객 계정은 아닙니다.</Typography></Stack> : selectedAnonymousVisit ? <Stack spacing={1}><Typography fontWeight={800}>익명 방문</Typography><Typography>방문 {toLocalTime(selectedAnonymousVisit.arrived_at)}</Typography><Typography>테이블 {selectedAnonymousVisit.table_label || '미확인'} · {selectedAnonymousVisit.party_size}명</Typography></Stack> :
             <CrmReviewEmpty icon="chart" title="고객을 선택하면 방문 요약을 확인할 수 있습니다." detail="방문 횟수와 최근 방문 시각을 확인하세요." />}
         </CrmReviewCard>
         </Stack>

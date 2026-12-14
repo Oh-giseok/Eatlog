@@ -13,6 +13,7 @@ import { CrmDashboard } from './crm-dashboard';
 import { CrmReport } from './crm-report';
 import { ThemeProvider } from '@mui/material/styles';
 import { CrmStoreSettings } from './crm-store-settings';
+import { CrmStaff } from './crm-staff';
 import { settingsColors, settingsTheme } from './crm-settings-theme';
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmWaiting } from './crm-waiting';
@@ -114,9 +115,9 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
 
 export function CustomerWorkPage({ page, onNavigate, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; onNavigate: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) { return <CustomerContent page={page} go={onNavigate} onAiStoreNavigate={onAiStoreNavigate} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} user={user} stores={stores} onEnterStore={onEnterStore} onSelectStore={onSelectStore} onRegisterStore={onRegisterStore} onLogout={onLogout} />; }
 
-const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '리뷰', '분석 리포트', '매장 설정'];
+const crmNav = ['대시보드', '예약·좌석', '웨이팅', '고객 CRM', '이벤트·쿠폰', '불편 접수', '리뷰', '분석 리포트', '매장 설정', '직원 관리'];
 const reviewMenus = new Map([
-  ['waiting', '웨이팅'], ['customers', '고객 CRM'], ['campaigns', '이벤트·쿠폰'], ['complaints', '불편 접수'], ['reviews', '리뷰'], ['reports', '분석 리포트'], ['assistant', '분석 리포트'],
+  ['waiting', '웨이팅'], ['customers', '고객 CRM'], ['campaigns', '이벤트·쿠폰'], ['complaints', '불편 접수'], ['reviews', '리뷰'], ['reports', '분석 리포트'], ['assistant', '분석 리포트'], ['staff', '직원 관리'],
 ]);
 const crmNavPaths = [
   'm2 11 10-9 10 9M5 10v11h5v-7h4v7h5V10', 'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18',
@@ -248,14 +249,14 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
             sx={{ display: 'block', p: 0, border: 0, bgcolor: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left' }}>EatLog Biz</Typography>
           <Typography variant="caption" sx={{ color: '#C4D2E0' }}>매장 운영</Typography>
         </Box>
-        <Stack component="nav" aria-label="매장 CRM 메뉴" spacing={0.5}>{crmNav.map((label, index) => <Button key={label} aria-current={active === label ? 'page' : undefined} onClick={() => openMenu(label)} variant={active === label ? 'contained' : 'text'}
-          startIcon={<svg aria-hidden width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={crmNavPaths[index]} /></svg>}
-          sx={{ minHeight: 48, px: 2, fontSize: 16, justifyContent: 'flex-start', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55' } }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: 'auto', fontWeight: 900, color: '#F9B933' }}>!</Box>}</Button>)}</Stack>
+        <Stack component="nav" aria-label="매장 CRM 메뉴" spacing={0.5}>{crmNav.map((label, index) => label !== '직원 관리' || store.role_code === 'owner' ? <Button key={label} aria-current={active === label ? 'page' : undefined} onClick={() => openMenu(label)} variant={active === label ? 'contained' : 'text'}
+          startIcon={<svg aria-hidden width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={crmNavPaths[index] || 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m14-7a4 4 0 1 0-8 0 4 4 0 0 0 8 0m4 1v6m-3-3h6'} /></svg>}
+          sx={{ minHeight: 48, px: 2, fontSize: 16, justifyContent: 'flex-start', color: active === label ? settingsColors.navy : '#DCE6F0', bgcolor: active === label ? settingsColors.selected : 'transparent', '&:hover': { bgcolor: active === label ? settingsColors.selected : '#233C55' } }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: 'auto', fontWeight: 900, color: '#F9B933' }}>!</Box>}</Button> : null)}</Stack>
         <Box sx={{ mt: 'auto', pt: 3 }}><Typography variant="caption" color="#C4D2E0">{storeName} · {store.role_code}</Typography></Box>
       </Paper>
       <Box className="crm-main" sx={{ ml: { md: '230px' }, flex: 1, minWidth: 0, color: 'text.primary' }}>
         <Stack component="nav" aria-label="매장 CRM 메뉴" direction="row" spacing={1} sx={{ display: { xs: 'flex', md: 'none' }, overflowX: 'auto', pb: 1.5, mb: 1.5 }}>
-          {crmNav.map((label) => <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => openMenu(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: .5, fontWeight: 900, color: '#B87400' }}>!</Box>}</Button>)}
+          {crmNav.map((label) => label !== '직원 관리' || store.role_code === 'owner' ? <Button key={label} size="small" variant={active === label ? 'contained' : 'outlined'} onClick={() => openMenu(label)} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{label}{feedbackMarker(label) && <Box component="span" aria-label="미확인 항목 있음" sx={{ ml: .5, fontWeight: 900, color: '#B87400' }}>!</Box>}</Button> : null)}
         </Stack>
         <Stack component="header" direction="row" justifyContent="space-between" alignItems="center" gap={2} sx={{ px: crmPagePadding, minHeight: 56, py: 1, bgcolor: '#fff', borderBottom: 1, borderColor: 'divider' }}>
           <Typography fontWeight={800}>EatLog / 매장 CRM</Typography>
@@ -289,6 +290,8 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
           <CrmReviews key={store.store_id} storeId={store.store_id} />
         ) : isReport ? (
           <CrmReport storeId={store.store_id} accountId={accountId} canManageFolders={store.role_code === 'owner'} onLoadAi={loadChatHistory} onDeleteAi={forgetChatHistory} onOpenAi={() => setChatOpen(true)} />
+        ) : active === '직원 관리' ? (
+          <CrmStaff key={store.store_id} storeId={store.store_id} />
         ) : active === '매장 설정' ? (
           <CrmStoreSettings store={store} initialStep={settingsStart} onStoreNameChange={setStoreName} navigationGuard={settingsNavigation} onStart={() => setActive('대시보드')} />
         ) : null}

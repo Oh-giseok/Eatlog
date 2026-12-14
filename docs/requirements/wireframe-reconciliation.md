@@ -1,8 +1,12 @@
+**2026-12-14 C07 호출 유예시간 대조:** 고객 매장 상세의 웨이팅 안내와 고객 웨이팅 내역·AI 고객 안내는 1번 와이어프레임의 같은 매장 호출 흐름을 공유한다. 10분 고정 표시는 매장별 운영 정책과 맞지 않아 `waitlist_call_grace_minutes`로 수정한다. 화면 배치는 유지한다. [V90](verification-scenarios.md).
+
 **2026-12-11 C05/M04-M06-M08 setup and early arrival:** Keep current CRM policy, reservation list, and POS floor-plan layout. Add a store setting for setup minutes, show reservation time on POS and setup start on the reservation list, and label early occupied arrival as waiting. A free table admits the reserved guest early; an occupied table waits until setup starts and the seat is actually vacated. [Contract](../architecture/reservation-setup-window-2026-12-11.md), V82.
 
 **2026-12-11 C09-C10/M07-M10 event visibility screen decision:** Keep the current CRM event card and customer My page. Add a store-controlled app visibility button; show published store events and issued personal coupons in the customer coupon page, and point balance in the membership page. This supersedes the older blanket customer non-publication note for opted-in events only. [Contract](../architecture/customer-store-membership-events-2026-12-11.md), V81.
 
 # 와이어프레임 1·2 대조 및 개발 기준안
+
+2026-12-14 A02·M01 직원 초대 후속 대조: 1번 매장 진입·소속 확인 흐름에 기존 점주 등록뿐 아니라 로그인한 직원의 일회용 링크 수락→`store_staff` 소속 재조회→매장 선택·진입을 추가한다. CRM 직원 관리에서 역할 이름과 업무 권한을 분리해 지정한다. 2번 CRM 대시보드 배치는 참고만 한다. 실제 카톡·이메일 발송은 화면 동작으로 간주하지 않고 점주의 링크 복사 전달로 한정한다. [계약](../architecture/store-staff-invitation-2026-12-14.md).
 
 2026-12-11 M02·M03·M04·M07·M11·M13·CX02 새로고침·내보내기 표시: CRM 대시보드·예약좌석·웨이팅의 새로고침 버튼에 같은 `CrmGlyph(refresh)` 회전 아이콘을 사용한다. 예약 목록 내부의 중복 새로고침은 유지하지 않고 화면 제목 오른쪽에 단일 버튼을 둔다. 예약 목록·배치도는 같은 버튼으로 다시 조회한다. 웨이팅·고객 CRM·이벤트 쿠폰·불편 접수·리뷰의 내보내기 버튼은 사용자 요청에 따라 제거한다. 기존 자동 갱신과 API 권한 규칙은 그대로 적용된다.
 
@@ -151,3 +155,9 @@ Latest supplied customer/merchant status screens: dedicated customer chat with c
 2026-12-08 CX02 공개 답변 대조: 2번 이미지 09의 이용기록 리뷰 제안과 1번 고객 매장 상세 흐름을 연결해 고객 매장 상세에 리뷰/매장 답변 목록을 배치했다. 매장 CRM에는 리뷰 응대 탭을 추가하되 기존 머티리얼 대시보드 구조를 따른다. 고객 글 작성·수정 화면과 브라우저 연속 시현은 별도 확인이 필요하며, 작업 중 와이어프레임을 최종 승인 화면으로 간주하지 않는다. [V53](verification-scenarios.md).
 2026-12-09 C04/C07 웨이팅 버튼 대조: 1번 고객 매장 상세→인원 선택→웨이팅 신청 흐름에서 정책 사용 여부와 현재 좌석·영업 조건을 조회해 신청 버튼을 제어한다. 2번은 화면 배치 참고다. `GET /customer/stores/{id}`의 `waitlist_enabled`와 새 eligibility API를 추가하고 고객 상세·웨이팅 화면에 인원별 조회를 연결했다. 조회 결과가 불가이거나 실패하면 신청 버튼을 비활성화한다. 버튼 표시만으로 신청 성공을 보장하지 않고 POST에서 같은 DB 기준을 재검사한다. `stores`·`operating_policies`·영업시간/예외·테이블·좌석 배정·`waitlist_entries` 및 [V60](verification-scenarios.md)을 대조한다.
 2026-12-10 M01·M05/C07 호출 유예시간 대조: 1번 매장 설정의 유예시간 선택과 매장 웨이팅 호출·입장/만료 화면을 같은 발행 정책 버전의 값으로 연결한다. 화면 배치는 변경하지 않고 서버가 10분으로 덮어쓰던 구현 오류만 정정한다. 2번 와이어프레임은 배치 참고안이며 고정 10분 정책의 근거가 아니다. [V64](verification-scenarios.md).
+**2026-12-14 C05·C07/M04·M05 자동 호출 대조:** 예약 시작 시 고객에게 앱 내 알림을 남기고, 매장 배치도에서 이용 가능한 테이블이 생기면 대기 순서에 맞는 앱·현장 웨이팅을 자동 호출한다. 고객 예약·웨이팅 내역과 매장 CRM/POS의 기존 화면 구조는 유지하고 같은 상태·좌석 데이터를 다시 조회한다. 현장 익명 고객은 CRM/POS의 호출 상태를 본 직원이 직접 안내하며, 실제 입장 버튼은 수동으로 유지한다. [V91](verification-scenarios.md).
+
+**2026-12-14 예약 호출 상태 보완:** 예약 시작 시 매장 CRM 예약 목록과 고객 예약 내역을 `호출 중`으로 표시한다. 입장 전 자리 보호와 매장 유예시간은 유지한다. [V91](verification-scenarios.md).
+**2026-12-14 M09 고객 CRM 전화예약 대조:** 기존 고객 CRM의 고객 유형 필터와 10건 페이지 목록을 유지하고 `전화예약` 유형을 추가한다. 활성 매장 멤버십과 번호·이름이 일치하는 직원 전화예약은 멤버십 고객 이력에 표시하고, 연결되지 않은 전화예약만 별도 유형으로 표시한다. 본인 확인이 없는 방문 메모는 열지 않으며 같은 예약 방문을 `익명 방문`에 중복 표시하지 않는다. [V92](verification-scenarios.md).
+
+**2026-12-14 C11·CX01·M10 관심 매장 홍보 대조:** 고객 마이페이지의 `관심사 · 홍보 수신`은 현재 준비 중이며 관심 매장 버튼도 구현되지 않았다. CRM 이벤트 카드의 `앱 공개`는 이미 있으나 알림을 만들지 않는다. 고객의 관심 등록과 매장별 홍보 동의를 별도 입력으로 두고, 공개 알림을 누르면 해당 이벤트를 열람하도록 화면을 연결한다. 멤버십 전용 쿠폰과 이벤트 홍보를 구분한다. 현재는 계약 확정·화면 및 API **미구현**이다. [계약](../architecture/customer-store-interest-promotion-contract-2026-12-14.md).

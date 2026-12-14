@@ -15,6 +15,7 @@ type Kind = { title: string; tone: Tone; target: NotificationTarget };
 const kinds: Record<string, Kind> = {
   reservation_created: { title: '예약이 확정되었어요', tone: 'reservation', target: 'booking-list' },
   reservation_changed: { title: '예약 내용이 변경되었어요', tone: 'reservation', target: 'booking-list' },
+  reservation_start_called: { title: '예약 시간이 되었어요', tone: 'call', target: 'booking-list' },
   reservation_cancelled: { title: '예약이 취소되었어요', tone: 'muted', target: 'booking-list' },
   reservation_cancelled_by_store: { title: '매장에서 예약을 취소했어요', tone: 'warning', target: 'booking-list' },
   reservation_grace_expired: { title: '예약 시간이 지났어요', tone: 'warning', target: 'booking-list' },

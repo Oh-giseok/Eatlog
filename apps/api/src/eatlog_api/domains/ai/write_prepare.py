@@ -349,11 +349,11 @@ def prepare_merchant_reservation(conn, store_id, context, proposal):
     now = context['now']
     if proposal.action == 'staff_cancel_reservation':
         from ..store_reservation_writes import existing_visit
-        if row['status'] not in ('confirmed', 'grace_expired') or existing_visit(conn, store_id, row['id']):
+        if row['status'] not in ('confirmed', 'called', 'grace_expired') or existing_visit(conn, store_id, row['id']):
             reject('RESERVATION_STATE_CONFLICT')
         before = {'reservation_id': row['id'], 'store_name': context['name'], 'status': row['status'],
                   'scheduled_start': row['scheduled_start'], 'party_size': row['party_size']}
-        if row['status'] == 'confirmed':
+        if row['status'] in ('confirmed', 'called'):
             seat = conn.execute("SELECT r.label,a.resource_id FROM seat_allocations a JOIN seating_resources r ON r.id=a.resource_id AND r.store_id=a.store_id WHERE a.store_id=%s AND a.reservation_id=%s AND a.is_blocking", (store_id,row['id'])).fetchone()
             if seat:
                 before.update(table_label=seat['label'],table_id=seat['resource_id'])
@@ -361,7 +361,7 @@ def prepare_merchant_reservation(conn, store_id, context, proposal):
                                 {**before, 'status': 'cancelled', 'reason': proposal.reason.strip()})
     if row['status'] == 'grace_expired':
         reject('LATE_ADMISSION_TABLE_REQUIRED')
-    if row['status'] != 'confirmed':
+    if row['status'] not in ('confirmed', 'called'):
         reject('RESERVATION_STATE_CONFLICT')
     if now < row['scheduled_start']:
         reject('RESERVATION_NOT_STARTED')

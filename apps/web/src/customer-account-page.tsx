@@ -20,7 +20,7 @@ function useAccountSummary(enabled: boolean) {
     const controller = new AbortController();
     const settle = <T,>(promise: Promise<T>, pick: (value: T) => number) => promise.then(pick).catch(() => null);
     void Promise.all([
-      settle(getJson<{ status: string }[]>('/customer/me/reservations', controller.signal), (rows) => rows.filter((row) => ['confirmed', 'grace_expired'].includes(row.status)).length),
+      settle(getJson<{ status: string }[]>('/customer/me/reservations', controller.signal), (rows) => rows.filter((row) => ['confirmed', 'called', 'grace_expired'].includes(row.status)).length),
       settle(getJson<{ status: string }[]>('/customer/me/waitlist', controller.signal), (rows) => rows.filter((row) => ['waiting', 'called', 'call_expired'].includes(row.status)).length),
       settle(getJson<unknown[]>('/customer/me/visits', controller.signal), (rows) => rows.length),
       settle(getJson<{ status?: string }[]>('/customer/me/reviews', controller.signal), (rows) => rows.filter((row) => row.status !== 'deleted').length),

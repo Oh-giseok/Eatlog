@@ -8,6 +8,9 @@ import { CrmStoreSettings } from './crm-store-settings';
 import { crmTheme, customerTheme } from './theme';
 import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, registerStore, StoreAccess } from './auth-client';
 import { clearAiSessionOnLogout } from './ai-chat-client';
+import { StaffInvite } from './staff-invite';
+
+const pendingInviteKey = 'eatlog:pending-staff-invite';
 
 function App() {
   const [page, setPage] = React.useState<CustomerPage>('login');
@@ -17,6 +20,15 @@ function App() {
   const [authNotice, setAuthNotice] = React.useState('');
   const [crm, setCrm] = React.useState(false);
   const [settingsPreview, setSettingsPreview] = React.useState(false);
+  const [inviteToken, setInviteToken] = React.useState(() => {
+    const token = new URLSearchParams(window.location.hash.slice(1)).get('staff-invite');
+    if (token) {
+      sessionStorage.setItem(pendingInviteKey, token);
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    }
+    return token || sessionStorage.getItem(pendingInviteKey) || '';
+  });
+  const closeInvite = () => { sessionStorage.removeItem(pendingInviteKey); setInviteToken(''); };
 
   const writeCustomerRoute = React.useCallback((nextPage: CustomerPage, replace = false, catalogStoreId?: string) => {
     const params = new URLSearchParams(window.location.search);
@@ -163,6 +175,18 @@ function App() {
   const logout = async () => {
     try { await logoutLocal(); } finally { if (user) clearAiSessionOnLogout(user.account.id); setUser(null); setSelectedStore(null); writeCustomerRoute('login'); }
   };
+  const acceptStaffInvite = async (storeId: string) => {
+    try {
+      const fresh = await getCurrentUser(); setUser(fresh);
+      const store = findStore(fresh, storeId);
+      if (!store) throw new AuthApiError(403, 'STORE_ACCESS_DENIED', '직원 소속을 확인하지 못했습니다.');
+      await checkStoreAccess(storeId);
+      openCrmForStore(store);
+    } catch (cause) {
+      setAuthNotice(cause instanceof Error ? cause.message : '소속을 다시 불러오지 못했습니다. 매장 모드에서 재확인해 주세요.');
+      writeCustomerRoute('account', true);
+    }
+  };
 
   return (
     <ThemeProvider theme={crmTheme}>
@@ -176,6 +200,8 @@ function App() {
         'button:hover, button:active, a:hover, a:active, .MuiButtonBase-root:hover, .MuiButtonBase-root:active': { backgroundImage: 'none !important' },
       }} />
       <Box sx={{ minHeight: '100dvh', width: '100%', bgcolor: '#fff' }}>
+        {!loading && inviteToken && !user && <Alert severity="info" sx={{ maxWidth: 480, mx: 'auto' }}>직원 초대를 받으려면 EatLog 계정으로 먼저 로그인해 주세요.</Alert>}
+        {!loading && inviteToken && user && <StaffInvite token={inviteToken} onClose={closeInvite} onAccepted={acceptStaffInvite} />}
         {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : settingsPreview ? (
           <ThemeProvider theme={crmTheme}><CrmStoreSettings store={selectedStore} previewOnly={!selectedStore} /></ThemeProvider>
         ) : crm && selectedStore ? (

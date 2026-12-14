@@ -145,7 +145,7 @@ def get_cancel_reservation(contract: WriteContract):
                          released_status=contract.released_status)
         storage.store_reservation_cancellation(
             store_id=reservation["store_id"], account_id=account_id, reservation_id=reservation_id,
-            allowed_statuses=frozenset({"confirmed", "grace_expired"}), cancelled_status="cancelled",
+            allowed_statuses=frozenset({"confirmed", "called", "grace_expired"}), cancelled_status="cancelled",
             released_status=contract.released_status, event_type=contract.reservation_cancelled_event,
         )
         return ReservationSummary.model_validate(reservation_row(account_id, reservation_id))

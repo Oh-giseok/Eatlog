@@ -32,6 +32,7 @@ from .domains.store_waitlist_calls import router as store_waitlist_calls_router
 from .domains.store_visit_writes import router as store_visit_writes_router
 from .domains.store_operations import create_store_operations_router
 from .domains.store_onboarding import router as store_onboarding_router
+from .domains.store_staff import router as store_staff_router
 from .domains.store_settings import router as store_settings_router
 from .domains.store_hours import pos_router as store_pos_hours_router, router as store_hours_router
 from .domains.store_layout import router as store_layout_router
@@ -42,9 +43,10 @@ from .domains.store_media import router as store_media_router
 from .domains.store_crm import router as store_crm_router
 from .domains.store_feedback_notifications import router as store_feedback_notifications_router
 from .domains.store_ai_conversation_categories import router as store_ai_conversation_categories_router
+from .domains.booking_expiry import booking_expiry_lifespan
 from .social import router as social_router
 
-app = FastAPI(title="EatLog API", version="0.1.0")
+app = FastAPI(title="EatLog API", version="0.1.0", lifespan=booking_expiry_lifespan)
 web_origins = [part.strip() for part in os.environ.get("EATLOG_WEB_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if part.strip()]
 write_origins = set(web_origins) | {os.environ.get("EATLOG_API_PUBLIC_URL", "http://localhost:8000").rstrip("/")}
 app.add_middleware(
@@ -82,7 +84,7 @@ app.include_router(create_store_operations_router(
     lambda role, permissions, action: (
         action in {"reservations.read", "waitlist.read", "visits.read"}
         and (role == "owner" or (
-            role == "hall" and isinstance(permissions, dict)
+            isinstance(permissions, dict)
             and permissions.get({"reservations.read": "reservations.manage",
                                  "waitlist.read": "reservations.manage",
                                  "visits.read": "visits.read"}[action]) is True
@@ -90,6 +92,7 @@ app.include_router(create_store_operations_router(
     ), include_visit_detail=False
 ))
 app.include_router(store_onboarding_router)
+app.include_router(store_staff_router)
 app.include_router(store_settings_router)
 app.include_router(store_hours_router)
 app.include_router(store_pos_hours_router)

@@ -33,7 +33,7 @@ function useUpcoming(enabled: boolean) {
         names.set(storeId, store?.name || '매장 웨이팅');
       }));
       const next = reservations
-        .filter((r) => ['confirmed', 'grace_expired'].includes(r.status))
+        .filter((r) => ['confirmed', 'called', 'grace_expired'].includes(r.status))
         .sort((a, b) => new Date(a.scheduled_start).getTime() - new Date(b.scheduled_start).getTime())[0];
       if (controller.signal.aborted) return;
       setItems([
@@ -72,7 +72,7 @@ const tones = {
 function UpcomingCard({ item, onOpen }: { item: Item; onOpen: () => void }) {
   const isWait = item.kind === 'waitlist';
   const days = isWait ? 0 : dDayOf(item.reservation.scheduled_start);
-  const urgent = isWait ? item.entry.is_called : days <= 1;
+  const urgent = isWait ? item.entry.is_called : item.reservation.status === 'called' || days <= 1;
   const tone = urgent ? tones.urgent : isWait ? tones.waitlist : tones.reservation;
   const figureTop = isWait ? '대기' : '예약';
   const figure = isWait
@@ -90,7 +90,7 @@ function UpcomingCard({ item, onOpen }: { item: Item; onOpen: () => void }) {
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" alignItems="center" gap={0.6} sx={{ minWidth: 0 }}>
         <Typography noWrap sx={{ minWidth: 0, fontSize: 14.5, fontWeight: 800, letterSpacing: '-0.02em', color: customerColors.text }}>{item.storeName}</Typography>
-        <Box component="span" sx={{ flexShrink: 0, fontSize: 11, fontWeight: 700, color: tone.fg }}>{isWait ? (item.entry.is_called ? '호출됨' : '웨이팅 중') : item.reservation.status === 'grace_expired' ? '도착 확인 중' : '예약 확정'}</Box>
+        <Box component="span" sx={{ flexShrink: 0, fontSize: 11, fontWeight: 700, color: tone.fg }}>{isWait ? (item.entry.is_called ? '호출됨' : '웨이팅 중') : item.reservation.status === 'grace_expired' ? '도착 확인 중' : item.reservation.status === 'called' ? '호출 중' : '예약 확정'}</Box>
       </Stack>
       {isWait
         ? <Typography noWrap sx={{ mt: 0.25, fontSize: 11.5, color: customerColors.secondaryText }}>

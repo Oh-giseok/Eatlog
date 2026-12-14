@@ -347,7 +347,7 @@ def booking_status_list(account_id, store_id, kind, status, days=7, start_day=No
         raise HTTPException(422, detail={"code": "INVALID_OFFSET"})
     if kind not in ("reservation", "waitlist"):
         raise HTTPException(422, detail={"code": "INVALID_BOOKING_KIND"})
-    allowed = {"reservation": {"confirmed", "grace_expired", "admitted", "cancelled", "no_show"},
+    allowed = {"reservation": {"confirmed", "called", "grace_expired", "admitted", "cancelled", "no_show"},
                "waitlist": {"waiting", "called", "call_expired", "admitted", "cancelled"}}
     if status is not None and status not in allowed[kind]:
         raise HTTPException(422, detail={"code": "INVALID_BOOKING_STATUS"})

@@ -14,6 +14,7 @@ type StoreDetail = CustomerStoreDetailData;
 // 예약 상태 코드(confirmed·grace_expired·admitted·cancelled·no_show)를 고객용 한국어 라벨과 색으로 바꾼다.
 const reservationStatus: Record<string, { label: string; bg: string; fg: string }> = {
   confirmed: { label: '예약 확정', bg: '#E8F0FB', fg: '#1F5FBF' },
+  called: { label: '호출 중', bg: '#FFF1E8', fg: '#E8590C' },
   grace_expired: { label: '도착 확인 중', bg: '#FFF3E0', fg: '#C46A00' },
   admitted: { label: '방문 완료', bg: '#E6F6EF', fg: '#17825A' },
   cancelled: { label: '취소됨', bg: '#F1F3F5', fg: '#6B7684' },
@@ -262,6 +263,12 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   }, [page, bookingReload]);
 
   React.useEffect(() => {
+    if (page !== 'booking-list') return;
+    const timer = window.setInterval(() => setBookingReload(value => value + 1), 10000);
+    return () => window.clearInterval(timer);
+  }, [page]);
+
+  React.useEffect(() => {
     if (page !== 'detail' || !store || detail?.id === store.id) return;
     let active = true;
     setDetail(null); setDetailLoading(true);
@@ -341,8 +348,8 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
 
 
   // 취소 가능한(확정·도착 확인 중) 예약은 위에, 나머지는 '지난 예약'으로 나눈다.
-  const upcoming = history.filter((r) => ['confirmed', 'grace_expired'].includes(r.status));
-  const past = history.filter((r) => !['confirmed', 'grace_expired'].includes(r.status));
+  const upcoming = history.filter((r) => ['confirmed', 'called', 'grace_expired'].includes(r.status));
+  const past = history.filter((r) => !['confirmed', 'called', 'grace_expired'].includes(r.status));
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
     <Box sx={{ px: 2, pt: '76px', pb: 11 }}>

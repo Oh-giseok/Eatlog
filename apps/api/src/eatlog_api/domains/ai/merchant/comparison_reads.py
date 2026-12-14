@@ -54,7 +54,7 @@ def store_today_operations(account_id, store_id):
         authorize(conn, account_id, store_id, "visits.read")
         reservations = conn.execute(
             """SELECT count(*) AS total,
-                      count(*) FILTER (WHERE status='confirmed') AS not_admitted
+                      count(*) FILTER (WHERE status IN ('confirmed','called')) AS not_admitted
                FROM reservations WHERE store_id=%s AND scheduled_start >= %s AND scheduled_start < %s""",
             (store_id, start, end),
         ).fetchone()

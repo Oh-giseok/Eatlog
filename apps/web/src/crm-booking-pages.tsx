@@ -140,14 +140,14 @@ export function CrmBookingPages({ store, onOpenPos, initialLayout = false, onEdi
         <TableCell><Chip label={r.status === 'confirmed' && r.early_occupied_at && Date.now() < Date.parse(r.setup_starts_at) ? '조기 도착 · 확보 시간 대기' : r.status === 'confirmed' && Date.now() >= Date.parse(r.setup_starts_at) && Date.now() < Date.parse(r.scheduled_start) ? '예약 좌석 확보 중' : reservationStatus(r.status)} size="small" />
           {r.status === 'confirmed' && r.reservation_setup_minutes > 0 && <Typography variant="caption" display="block" color="text.secondary">확보 시작 {new Date(r.setup_starts_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</Typography>}
         </TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>
-        {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'grace_expired') &&
+        {r.visit_id ? <Button onClick={() => onOpenPos(r.visit_id!)}>POS 방문 열기</Button> : (r.status === 'confirmed' || r.status === 'called' || r.status === 'grace_expired') &&
           <Stack direction="row" spacing={1} alignItems="center">
             {r.status === 'grace_expired' && selectTable(r.reservation_id, r.party_size)}
-            <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id]) || (r.status === 'confirmed' && !!r.grace_deadline && Date.now() >= Date.parse(r.grace_deadline))}
+            <Button variant="contained" disabled={busy || (r.status === 'grace_expired' && !selectedTables[r.reservation_id]) || ((r.status === 'confirmed' || r.status === 'called') && !!r.grace_deadline && Date.now() >= Date.parse(r.grace_deadline))}
               onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/admit`, {
                 method: 'POST', body: JSON.stringify(r.status === 'grace_expired' ? { table_id: selectedTables[r.reservation_id] } : {}),
               }), '입장 처리했습니다. POS에서 방문을 확인할 수 있습니다.')}>입장 처리</Button>
-            {r.status === 'confirmed' && <Button variant="outlined" disabled={busy || !r.grace_deadline || Date.now() < Date.parse(r.grace_deadline)}
+            {(r.status === 'confirmed' || r.status === 'called') && <Button variant="outlined" disabled={busy || !r.grace_deadline || Date.now() < Date.parse(r.grace_deadline)}
               title={r.grace_deadline ? `유예 종료: ${new Date(r.grace_deadline).toLocaleString('ko-KR', { timeZone: timezone })}` : '도착 유예시간이 설정되지 않았습니다.'}
               onClick={() => void perform(() => request(`${base}/reservations/${encodeURIComponent(r.reservation_id)}/grace-expire`, { method: 'POST' }), '예약 유예가 만료되어 좌석 배정을 해제했습니다.')}>유예 만료 처리</Button>}
             {r.status === 'grace_expired' && <Button variant="outlined" color="error" disabled={busy} onClick={() => { setNoShowId(r.reservation_id); setNoShowReason(''); setMessage(''); }}>노쇼 확정</Button>}

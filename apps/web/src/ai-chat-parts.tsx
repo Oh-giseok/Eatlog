@@ -86,11 +86,11 @@ const fieldLabels: Record<string, string> = {
   last_visited_at: '최근 방문', service_date: '이용일', wait_minutes: '대기시간',
 };
 const waitlistStatuses: Record<string, string> = {
-  confirmed: '확정', grace_expired: '지각 유예 만료', pending: '접수', completed: '완료',
+  confirmed: '확정', called: '호출 중', grace_expired: '지각 유예 만료', pending: '접수', completed: '완료',
   active: '활성', inactive: '비활성', published: '게시', deleted: '삭제',
   open: '접수', resolved: '처리 완료', failed: '실패', paid: '결제 완료',
   refunded: '환불 완료', partially_refunded: '부분 환불',
-  waiting: '대기 중', called: '호출 중', admitted: '입장 완료',
+  waiting: '대기 중', admitted: '입장 완료',
   available: '가능', unavailable: '불가', used: '사용 완료',
   cancelled: '취소', no_show: '노쇼', call_expired: '호출 만료',
 };
@@ -271,7 +271,7 @@ export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, on
     : view.kind.startsWith('my_complaint') ? 'support' : null;
   const cancelBooking = (row: Record<string, unknown>, kind: 'reservation' | 'waitlist') => {
     const id = row[kind === 'reservation' ? 'reservation_id' : 'entry_id'];
-    const states = kind === 'reservation' ? ['confirmed', 'grace_expired'] : ['waiting', 'called', 'call_expired'];
+    const states = kind === 'reservation' ? ['confirmed', 'called', 'grace_expired'] : ['waiting', 'called', 'call_expired'];
     if (!onSelection || typeof id !== 'string' || !states.includes(String(row.status))) return null;
     return <Button size="small" onClick={() => onSelection(`선택한 ${kind === 'reservation' ? '예약' : '웨이팅'}의 취소 내용을 보여 주세요.`,
       { page: kind === 'reservation' ? 'reservations' : 'waitlist', selected_booking_ref: id, selected_booking_kind: kind })}>취소 내용 확인</Button>;

@@ -264,7 +264,7 @@ class StoreWaitlistCallTests(unittest.TestCase):
         self.assertEqual(early.json()["error"]["code"], "WAITLIST_TURN_NOT_READY")
         self.assertEqual(self.client.post(self.url(first, "call"), json={"table_id": str(self.table)}).status_code, 200)
 
-    def test_expiry_cancels_and_prevents_recall_without_visit(self):
+    def test_expiry_marks_call_expired_without_visit(self):
         entry_id = self.add_entry(account_id=self.customer)
         self.assertEqual(self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)}).status_code, 200)
         self.assertEqual(self.client.post(self.url(entry_id, "call-expire")).status_code, 409)
@@ -284,12 +284,12 @@ class StoreWaitlistCallTests(unittest.TestCase):
         for _ in range(2):
             expired = self.client.post(self.url(entry_id, "call-expire"))
             self.assertEqual(expired.status_code, 200, expired.text)
-            self.assertEqual(expired.json()["status"], "cancelled")
+            self.assertEqual(expired.json()["status"], "call_expired")
         self.assertFalse(self.conn.execute("SELECT is_active FROM waitlist_entries WHERE id=%s", (entry_id,)).fetchone()["is_active"])
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking", (entry_id,)).fetchone()["n"], 0)
         recovery = self.client.get(f"/stores/{self.store}/waitlist/recovery")
         self.assertEqual(recovery.status_code, 200, recovery.text)
-        self.assertEqual(recovery.json(), [])
+        self.assertEqual([item["entry_id"] for item in recovery.json()], [str(entry_id)])
         recalled = self.client.post(self.url(entry_id, "call"), json={"table_id": str(self.table)})
         self.assertEqual(recalled.status_code, 409, recalled.text)
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s", (entry_id,)).fetchone()["n"], 1)

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from eatlog_api import auth
+from eatlog_api.domains.ai.customer.extra_reads import public_waitlist_policy
 from eatlog_api.main import app
 
 
@@ -245,6 +246,7 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         self.assertEqual(policy_response.status_code, 200)
         self.assertEqual(policy_response.json()["reservation_duration_minutes"], 60)
         self.assertEqual(policy_response.json()["waitlist_call_grace_minutes"], 7)
+        self.assertEqual(public_waitlist_policy(store)["waitlist_call_grace_minutes"], 7)
         own_status = self.client.get(f"/customer/me/waitlist/{entries[1]}")
         self.assertEqual(own_status.status_code, 200)
         self.assertEqual(own_status.json()["position"], 2)
@@ -258,3 +260,8 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         self.assertEqual(history.status_code, 200)
         self.assertEqual([row["id"] for row in history.json()], [str(visits[1])])
         self.assertEqual(history.json()[0]["menu_items"], [{"name": "Personal meal"}])
+        self.conn.execute(
+            "UPDATE waitlist_entries SET status='called',called_at=now()-interval '8 minutes' WHERE id=%s",
+            (entries[1],),
+        )
+        self.assertFalse(self.client.get(f"/customer/me/waitlist/{entries[1]}").json()["is_called"])

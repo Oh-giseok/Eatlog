@@ -329,6 +329,73 @@ def list_recovery(
         return [RecoveryItem.model_validate(item) for item in rows]
 
 
+def call_waiting_entry(conn, row, table_id: UUID, now: datetime, actor_id: UUID | None) -> CallState:
+    """Call one queued party under the store lock; shared by staff and the scheduler."""
+    store_id, entry_id = row["store_id"], row["id"]
+    if row["status"] == WaitlistStatus.CALLED.value:
+        grace, _ = require_call_policy(row)
+        if row["called_at"] is None or now >= row["called_at"] + timedelta(minutes=grace):
+            raise conflict("WAITLIST_CALL_EXPIRED_PENDING")
+        allocation = blocking_allocation(conn, store_id, entry_id)
+        if allocation and allocation["resource_id"] == table_id:
+            return state(row, table_id)
+        raise conflict("WAITLIST_ALREADY_CALLED")
+    first_call = row["status"] == WaitlistStatus.WAITING.value and row["is_active"]
+    if not first_call:
+        raise conflict("WAITLIST_STATE_CONFLICT")
+    grace, occupancy = require_call_policy(row)
+    end = now + timedelta(minutes=max(grace, occupancy))
+    if not admission_window_open(conn, store_id, now, end):
+        raise conflict("STORE_NOT_OPEN_FOR_CALL")
+    if booking_storage.reservation_setup_reached(
+        conn, store_id=store_id, table_id=table_id, now=now, expected_end=end,
+    ):
+        raise conflict("TABLE_UNAVAILABLE")
+    plan_id = booking_schedule.published_plan_id(conn, store_id, now)
+    plan = booking_storage.load_registered_floor_plan(
+        conn, store_id=store_id, floor_plan_id=plan_id,
+        starts_at=now, ends_at=end, party_size=row["party_size"],
+    )
+    candidate = next((table for table in plan.tables if table.table_id == table_id), None) if plan else None
+    if candidate is None or not candidate.is_available:
+        raise conflict("TABLE_UNAVAILABLE")
+    resource = conn.execute(
+        "SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s",
+        (table_id, store_id),
+    ).fetchone()
+    require_waiting_turn(conn, row, table_id, resource["min_capacity"], candidate.max_capacity)
+    decision = waitlist_transition(
+        WaitlistStatus.WAITING, WaitlistStatus.CALLED,
+        seat_available=True, next_in_queue=True,
+    )
+    if decision.outcome is not TransitionOutcome.ALLOWED or not decision.reset_call_time:
+        raise conflict("WAITLIST_STATE_CONFLICT")
+    conn.execute(
+        """INSERT INTO seat_allocations
+           (id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')""",
+        (uuid4(), store_id, table_id, plan_id, entry_id, now, end),
+    )
+    conn.execute(
+        """UPDATE waitlist_entries SET status='called',is_active=true,called_at=%s
+           WHERE id=%s AND store_id=%s""",
+        (now, entry_id, store_id),
+    )
+    conn.execute(
+        """UPDATE pos_arrivals SET called_at=%s,call_expires_at=%s
+           WHERE store_id=%s AND waitlist_entry_id=%s""",
+        (now, now + timedelta(minutes=grace), store_id, entry_id),
+    )
+    conn.execute(
+        """INSERT INTO waitlist_events
+           (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at)
+           VALUES (%s,%s,%s,%s,%s,'called',%s)""",
+        (uuid4(), entry_id, actor_id,
+         "waitlist_called", row["status"], now),
+    )
+    return state({**row, "status": "called", "called_at": now}, table_id)
+
+
 @router.post("/{entry_id}/call", response_model=CallState)
 def call_waitlist_entry(
     store_id: UUID, entry_id: UUID, request: CallRequest,
@@ -337,68 +404,7 @@ def call_waitlist_entry(
     try:
         with transaction(store_id, account["id"]) as (conn, now):
             row = lock_entry(conn, store_id, entry_id)
-            if row["status"] == WaitlistStatus.CALLED.value:
-                grace, _ = require_call_policy(row)
-                if row["called_at"] is None or now >= row["called_at"] + timedelta(minutes=grace):
-                    raise conflict("WAITLIST_CALL_EXPIRED_PENDING")
-                allocation = blocking_allocation(conn, store_id, entry_id)
-                if allocation and allocation["resource_id"] == request.table_id:
-                    return state(row, request.table_id)
-                raise conflict("WAITLIST_ALREADY_CALLED")
-            first_call = row["status"] == WaitlistStatus.WAITING.value and row["is_active"]
-            if not first_call:
-                raise conflict("WAITLIST_STATE_CONFLICT")
-            grace, occupancy = require_call_policy(row)
-            end = now + timedelta(minutes=max(grace, occupancy))
-            if not admission_window_open(conn, store_id, now, end):
-                raise conflict("STORE_NOT_OPEN_FOR_CALL")
-            if booking_storage.reservation_setup_reached(
-                conn, store_id=store_id, table_id=request.table_id, now=now, expected_end=end,
-            ):
-                raise conflict("TABLE_UNAVAILABLE")
-            plan_id = booking_schedule.published_plan_id(conn, store_id, now)
-            plan = booking_storage.load_registered_floor_plan(
-                conn, store_id=store_id, floor_plan_id=plan_id,
-                starts_at=now, ends_at=end, party_size=row["party_size"],
-            )
-            candidate = next((table for table in plan.tables if table.table_id == request.table_id), None) if plan else None
-            if candidate is None or not candidate.is_available:
-                raise conflict("TABLE_UNAVAILABLE")
-            resource = conn.execute(
-                "SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s",
-                (request.table_id, store_id),
-            ).fetchone()
-            require_waiting_turn(conn, row, request.table_id, resource["min_capacity"], candidate.max_capacity)
-            decision = waitlist_transition(
-                WaitlistStatus.WAITING, WaitlistStatus.CALLED,
-                seat_available=True, next_in_queue=True,
-            )
-            if decision.outcome is not TransitionOutcome.ALLOWED or not decision.reset_call_time:
-                raise conflict("WAITLIST_STATE_CONFLICT")
-            conn.execute(
-                """INSERT INTO seat_allocations
-                   (id,store_id,resource_id,floor_plan_id,waitlist_entry_id,starts_at,ends_at,status)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,'called_hold')""",
-                (uuid4(), store_id, request.table_id, plan_id, entry_id, now, end),
-            )
-            conn.execute(
-                """UPDATE waitlist_entries SET status='called',is_active=true,called_at=%s
-                   WHERE id=%s AND store_id=%s""",
-                (now, entry_id, store_id),
-            )
-            conn.execute(
-                """UPDATE pos_arrivals SET called_at=%s,call_expires_at=%s
-                   WHERE store_id=%s AND waitlist_entry_id=%s""",
-                (now, now + timedelta(minutes=grace), store_id, entry_id),
-            )
-            conn.execute(
-                """INSERT INTO waitlist_events
-                   (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at)
-                   VALUES (%s,%s,%s,%s,%s,'called',%s)""",
-                (uuid4(), entry_id, account["id"],
-                 "waitlist_called", row["status"], now),
-            )
-            return state({**row, "status": "called", "called_at": now}, request.table_id)
+            return call_waiting_entry(conn, row, request.table_id, now, account["id"])
     except errors.UniqueViolation as exc:
         if exc.diag.constraint_name in {
             "waitlist_one_active_account_per_store_uq", "seat_allocations_one_blocking_waitlist_entry_uq",
@@ -414,40 +420,45 @@ def expire_waitlist_call(
 ) -> CallState:
     with transaction(store_id, account["id"]) as (conn, now):
         row = lock_entry(conn, store_id, entry_id)
-        if row["status"] == WaitlistStatus.CALL_EXPIRED.value:
-            return state(row)
-        if row["status"] == WaitlistStatus.CANCELLED.value and conn.execute(
-            """SELECT 1 FROM waitlist_events WHERE waitlist_entry_id=%s
-               AND event_type='waitlist_call_expired' LIMIT 1""", (entry_id,),
-        ).fetchone():
-            return state(row)
-        if row["status"] != WaitlistStatus.CALLED.value or row["called_at"] is None:
-            raise conflict("WAITLIST_STATE_CONFLICT")
-        grace, _ = require_call_policy(row)
-        decision = waitlist_transition(
-            WaitlistStatus.CALLED, WaitlistStatus.CANCELLED,
-            grace_elapsed=now >= row["called_at"] + timedelta(minutes=grace),
-        )
-        if decision.outcome is not TransitionOutcome.ALLOWED or not decision.release_seat:
-            raise conflict("WAITLIST_CALL_GRACE_NOT_ELAPSED")
-        allocation = blocking_allocation(conn, store_id, entry_id)
-        if allocation is None:
-            raise conflict("WAITLIST_ALLOCATION_MISSING")
-        conn.execute(
-            """UPDATE seat_allocations SET status='released',is_blocking=false,released_at=%s
-               WHERE id=%s""", (now, allocation["id"]),
-        )
-        conn.execute(
-            """UPDATE waitlist_entries SET status='cancelled',is_active=false,cancelled_at=%s
-               WHERE id=%s AND store_id=%s""", (now, entry_id, store_id),
-        )
-        conn.execute(
-            """INSERT INTO waitlist_events
-                   (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at,note)
-               VALUES (%s,%s,%s,'waitlist_call_expired','called','cancelled',%s,'call_deadline_elapsed')""",
-            (uuid4(), entry_id, account["id"], now),
-        )
-        return state({**row, "status": "cancelled"})
+        return state(expire_called_entry(conn, row, account["id"], now))
+
+
+def expire_called_entry(conn, row, actor_id: UUID | None, now: datetime):
+    """Release a timed-out call in the same transaction as its status and event."""
+    if row["status"] == WaitlistStatus.CALL_EXPIRED.value:
+        return row
+    if row["status"] == WaitlistStatus.CANCELLED.value and conn.execute(
+        """SELECT 1 FROM waitlist_events WHERE waitlist_entry_id=%s
+           AND event_type='waitlist_call_expired' LIMIT 1""", (row["id"],),
+    ).fetchone():
+        return row
+    if row["status"] != WaitlistStatus.CALLED.value or row["called_at"] is None:
+        raise conflict("WAITLIST_STATE_CONFLICT")
+    grace, _ = require_call_policy(row)
+    decision = waitlist_transition(
+        WaitlistStatus.CALLED, WaitlistStatus.CALL_EXPIRED,
+        grace_elapsed=now >= row["called_at"] + timedelta(minutes=grace),
+    )
+    if decision.outcome is not TransitionOutcome.ALLOWED or not decision.release_seat:
+        raise conflict("WAITLIST_CALL_GRACE_NOT_ELAPSED")
+    allocation = blocking_allocation(conn, row["store_id"], row["id"])
+    if allocation is None:
+        raise conflict("WAITLIST_ALLOCATION_MISSING")
+    conn.execute(
+        """UPDATE seat_allocations SET status='released',is_blocking=false,released_at=%s
+           WHERE id=%s""", (now, allocation["id"]),
+    )
+    conn.execute(
+        """UPDATE waitlist_entries SET status='call_expired',is_active=false
+           WHERE id=%s AND store_id=%s""", (row["id"], row["store_id"]),
+    )
+    conn.execute(
+        """INSERT INTO waitlist_events
+               (id,waitlist_entry_id,actor_account_id,event_type,from_status,to_status,occurred_at,note)
+           VALUES (%s,%s,%s,'waitlist_call_expired','called','call_expired',%s,'call_deadline_elapsed')""",
+        (uuid4(), row["id"], actor_id, now),
+    )
+    return {**row, "status": "call_expired", "is_active": False}
 
 
 def admitted_account_customer(conn, store_id: UUID, account_id: UUID) -> dict:
