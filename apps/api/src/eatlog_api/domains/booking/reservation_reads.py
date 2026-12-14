@@ -52,7 +52,8 @@ def load_booking_policy(store_id: UUID) -> BookingPolicy:
             """SELECT p.occupancy_minutes AS reservation_duration_minutes,
                       p.slot_minutes AS reservation_interval_minutes,
                       p.no_show_grace_minutes AS reservation_grace_minutes,
-                      CASE WHEN p.waitlist_enabled THEN 10 ELSE 0 END AS waitlist_call_grace_minutes
+                      -- 매장이 발행한 정책의 호출 유예시간을 쓴다(고정 10분 아님). 웨이팅을 받지 않으면 0.
+                      CASE WHEN p.waitlist_enabled THEN p.waitlist_call_grace_minutes ELSE 0 END AS waitlist_call_grace_minutes
                FROM operating_policies AS p JOIN stores AS s ON s.id = p.store_id
                WHERE p.store_id = %s AND s.status = 'active' AND s.is_published
                  AND p.reservation_enabled

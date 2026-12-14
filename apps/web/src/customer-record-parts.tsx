@@ -21,12 +21,12 @@ export function RecordStatus({ tone }: { tone: RecordTone }) {
   return <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '2px', borderRadius: 1, fontSize: 12, fontWeight: 700, lineHeight: 1.5, bgcolor: tone.bg, color: tone.fg }}>{tone.label}</Box>;
 }
 
-export function RecordRow({ name, meta, status, trailing, badge, tile, onOpen, children }: { name: string; meta: React.ReactNode; status?: RecordTone; trailing?: React.ReactNode; badge?: React.ReactNode; tile?: React.ReactNode; onOpen?: () => void; children?: React.ReactNode }) {
+export function RecordRow({ name, meta, status, trailing, trailingSpace = 9, badge, tile, onOpen, children }: { name: string; meta: React.ReactNode; status?: RecordTone; trailing?: React.ReactNode; trailingSpace?: number; badge?: React.ReactNode; tile?: React.ReactNode; onOpen?: () => void; children?: React.ReactNode }) {
   const body = <>
     {tile ?? <Box aria-hidden sx={{ width: 52, height: 52, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800,
       bgcolor: customerColors.selected, color: customerColors.navy }}>{name.slice(0, 1)}</Box>}
     <Box sx={{ flex: 1, minWidth: 0 }}>
-      <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0, minHeight: 26, pr: trailing || status ? 9 : 0 }}>
+      <Stack direction="row" alignItems="center" gap={0.75} sx={{ minWidth: 0, minHeight: 26, pr: trailing || status ? trailingSpace : 0 }}>
         <Typography noWrap sx={{ minWidth: 0, fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em', color: customerColors.text }}>{name}</Typography>
         {badge}
       </Stack>

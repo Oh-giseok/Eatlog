@@ -54,12 +54,12 @@ export function CustomerVisitHistory({ onStoreOpen }: { onStoreOpen?: (storeId: 
     <RecordSection title="방문 내역" count={visits.length}>
       {visits.map((visit) => {
         const paid = visit.personal_payments.map((payment) => payment.currency === 'KRW' ? `${Number(payment.amount).toLocaleString('ko-KR')}원` : `${Number(payment.amount).toLocaleString('ko-KR')} ${payment.currency}`).join(' · ');
-        return <RecordRow key={visit.id} name={visit.store_name} onOpen={onStoreOpen && (() => onStoreOpen(visit.store_id))} meta={new Date(visit.visited_at).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}>
+        const review = reviewsByVisit[visit.id];
+        // 리뷰 상태는 매장 이름 줄 오른쪽 끝에 둔다(예약 내역의 취소 버튼과 같은 자리).
+        return <RecordRow key={visit.id} name={visit.store_name} onOpen={onStoreOpen && (() => onStoreOpen(visit.store_id))}
+          trailing={<VisitReviewAction review={review} onWrite={() => setWritingVisit(visit)} />} trailingSpace={review?.status === 'published' ? 16 : 11} meta={new Date(visit.visited_at).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}>
           {visit.menu_items.length > 0 && <Typography noWrap sx={{ mt: 0.25, fontSize: 13, color: customerColors.text }}>{visit.menu_items.map((item) => item.name).join(', ')}</Typography>}
-          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} sx={{ mt: 1, minHeight: 32 }}>
-            <Typography sx={{ fontSize: 15, fontWeight: 800, color: customerColors.text }}>{paid}</Typography>
-            <VisitReviewAction review={reviewsByVisit[visit.id]} onWrite={() => setWritingVisit(visit)} />
-          </Stack>
+          {paid && <Typography sx={{ mt: 1, fontSize: 15, fontWeight: 800, color: customerColors.text }}>{paid}</Typography>}
         </RecordRow>;
       })}
     </RecordSection>
@@ -72,6 +72,7 @@ function VisitReviewAction({ review, onWrite }: { review?: WrittenReview; onWrit
     <Typography sx={{ fontSize: 13, fontWeight: 800 }}>{review.rating}</Typography>
     <Typography sx={{ fontSize: 13, color: customerColors.secondaryText }}>리뷰 작성 완료</Typography>
   </Stack>;
-  if (review?.status === 'deleted') return <Typography sx={{ flexShrink: 0, fontSize: 12, color: customerColors.disabledText }}>삭제한 리뷰는 다시 쓸 수 없어요</Typography>;
+  // 오른쪽 위 자리에 맞게 줄였다. 삭제한 리뷰는 다시 쓸 수 없다는 뜻을 보조 설명으로 남긴다.
+  if (review?.status === 'deleted') return <Typography title="삭제한 리뷰는 다시 쓸 수 없어요" aria-label="삭제한 리뷰는 다시 쓸 수 없어요" sx={{ flexShrink: 0, fontSize: 12, color: customerColors.disabledText }}>리뷰 삭제됨</Typography>;
   return <RecordAction onClick={onWrite}>리뷰 쓰기</RecordAction>;
 }

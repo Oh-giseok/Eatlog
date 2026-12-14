@@ -183,7 +183,7 @@ class PostgresCustomerReadsTests(unittest.TestCase):
             """INSERT INTO operating_policies(id,store_id,version,reservation_enabled,waitlist_enabled,
                  confirmation_mode,booking_unit,effective_from,occupancy_minutes,slot_minutes,
                  no_show_grace_minutes,waitlist_call_grace_minutes)
-               VALUES (%s,%s,1,true,true,'test-mode','table',now(),60,15,5,10)""", (policy, store),
+               VALUES (%s,%s,1,true,true,'test-mode','table',now(),60,15,5,7)""", (policy, store),
         )
         entries = []
         visits = []
@@ -244,6 +244,7 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         policy_response = self.client.get(f"/customer/stores/{store}/booking-policy")
         self.assertEqual(policy_response.status_code, 200)
         self.assertEqual(policy_response.json()["reservation_duration_minutes"], 60)
+        self.assertEqual(policy_response.json()["waitlist_call_grace_minutes"], 7)
         own_status = self.client.get(f"/customer/me/waitlist/{entries[1]}")
         self.assertEqual(own_status.status_code, 200)
         self.assertEqual(own_status.json()["position"], 2)

@@ -70,6 +70,18 @@ function todayHours(detail: CustomerStoreDetailData) {
   return { label: today.label, text: opens.length ? opens.map(periodText).join(', ') : '휴무', changed: Boolean(exception) };
 }
 
+// 매장이 CRM에서 발행한 예약·웨이팅 정책(GET /customer/stores/{id}/booking-policy). 예약을 받지 않는 매장은 404라 안내를 숨긴다.
+type BookingPolicy = { reservation_duration_minutes: number; reservation_interval_minutes: number; reservation_grace_minutes: number; waitlist_call_grace_minutes: number };
+
+function policyLines(policy: BookingPolicy, mode: 'reservation' | 'waiting') {
+  if (mode === 'waiting') return policy.waitlist_call_grace_minutes > 0 ? [`호출 후 ${policy.waitlist_call_grace_minutes}분 안에 입장하지 않으면 웨이팅이 취소돼요`] : [];
+  return [
+    `한 번 예약하면 ${policy.reservation_duration_minutes}분 동안 이용할 수 있어요`,
+    `예약 시간은 ${policy.reservation_interval_minutes}분 단위로 고를 수 있어요`,
+    ...(policy.reservation_grace_minutes > 0 ? [`예약 시간에서 ${policy.reservation_grace_minutes}분이 지나면 자리가 보장되지 않을 수 있어요`] : []),
+  ];
+}
+
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <Typography fontWeight={800} sx={{ fontSize: 17, letterSpacing: '-0.02em', mb: 1.25 }}>{children}</Typography>;
 }
@@ -84,6 +96,19 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
   const [mode, setMode] = React.useState<'reservation' | 'waiting'>('reservation');
   const [reviews, setReviews] = React.useState<PublicReview[] | null>(null);
   const [heroIndex, setHeroIndex] = React.useState(0);
+  const [policy, setPolicy] = React.useState<BookingPolicy | null>(null);
+
+  React.useEffect(() => {
+    if (!detail) return;
+    const controller = new AbortController();
+    setPolicy(null);
+    void fetch(`/api/customer/stores/${encodeURIComponent(detail.id)}/booking-policy`, { signal: controller.signal })
+      .then((response) => response.ok ? response.json() as Promise<BookingPolicy> : null)
+      .then((value) => { if (!controller.signal.aborted) setPolicy(value); })
+      .catch(() => { if (!controller.signal.aborted) setPolicy(null); });
+    return () => controller.abort();
+  }, [detail?.id]);
+  const guide = policy ? policyLines(policy, mode) : [];
 
   React.useEffect(() => {
     if (!detail) return;
@@ -169,6 +194,12 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
           {mode === 'waiting' && waitlistCheckError && <Button size="small" onClick={onWaitlistRetry} sx={{ mt: 0.5 }}>다시 확인</Button>}
           <Button fullWidth disableElevation disabled={mode === 'waiting' && waitlistUnavailable} onClick={mode === 'reservation' ? onReserve : onWaiting} sx={{ ...disabledButton, mt: 1.75, minHeight: 46, borderRadius: 2.5, fontWeight: 700, color: customerColors.navy, bgcolor: '#fff', border: `1px solid ${customerColors.selected}`, '&&:hover, &&:active': { bgcolor: '#fff' } }}>{mode === 'reservation' ? '예약 가능한 시간 찾기' : waitlistUnavailable ? '웨이팅 신청 불가' : '웨이팅 신청하러 가기'}</Button>
         </Box>
+        {guide.length > 0 && <Box component="section" aria-label={mode === 'reservation' ? '예약 이용 안내' : '웨이팅 이용 안내'} sx={{ mt: 2, px: 0.5 }}>
+          <Typography sx={{ fontSize: 13, fontWeight: 800, color: customerColors.text, mb: 0.5 }}>{mode === 'reservation' ? '예약 안내' : '웨이팅 안내'}</Typography>
+          <Box component="ul" sx={{ m: 0, pl: 2, color: customerColors.secondaryText, '& li': { fontSize: 13, lineHeight: 1.6 } }}>
+            {guide.map((line) => <li key={line}>{line}</li>)}
+          </Box>
+        </Box>}
       </>}
 
       {tab === 'complaint' && detail && <ComplaintPanel storeId={detail.id} />}
