@@ -308,3 +308,6 @@ C05·C07/M04·M05: At the reservation start, an app or phone booking changes fro
 ## V92 CRM phone reservation segment (2026-12-14)
 
 M09: A staff phone booking matching an active same-store membership by normalized phone and name stores the existing `store_customer_id`; admission adds the visit to that member's CRM history without creating an app account. A different name using the number remains an unlinked phone booking. Unlinked same-store phone bookings with the same normalized number and name form one CRM record group. Count actual noncancelled visits separately from all reservations. Phone booking visits do not reappear as anonymous visits. Another store cannot read the list, and grouping creates no service account or store customer. Verify with `tests.test_store_reservation_writes`; browser filter interaction remains unverified. [Contract](../architecture/crm-phone-reservation-segment-2026-12-14.md).
+## V95 관심 매장 홍보 알림 API·DB (2026-12-14)
+
+C11·M10: 공개 매장에 로그인한 앱 계정이 관심만 등록하면 이벤트 공개 알림이 없다. 해당 매장 홍보 수신에 동의한 뒤 CRM에서 활성 이벤트를 앱 공개하면 `notifications.source_type=campaign`, `source_id=이벤트 ID`인 알림이 한 번 생기고 `/customer/me/campaigns`에서 이벤트와 `my_coupon_id=null`을 확인한다. 동의 철회·관심 해제 뒤에는 이벤트 조회가 사라지고 새 공개 알림도 생성되지 않는다. 재공개해도 기존 알림은 중복되지 않는다. 미공개 매장 관심 등록은 거부된다. `tests/test_customer_store_interests.py` API·DB 검증 통과, 프론트 실제 클릭 검증은 연결 후 진행한다.
