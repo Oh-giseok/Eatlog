@@ -209,6 +209,27 @@ def change_app_visibility(store_id: UUID, campaign_id: UUID,
                 (request.app_visible, request.app_visible, now,
                  request.app_visible, account["id"], now, campaign_id, store_id),
             )
+            if request.app_visible:
+                # The store lock serializes consent changes with publication.
+                # A partial unique index also prevents re-publication from sending twice.
+                conn.execute(
+                    """INSERT INTO notifications
+                         (id,account_id,store_id,source_type,source_id,event_type,created_at)
+                       SELECT gen_random_uuid(),i.account_id,c.store_id,'campaign',c.id,
+                              'campaign_published',%s
+                       FROM store_campaigns c
+                       JOIN stores s ON s.id=c.store_id
+                       JOIN customer_store_interests i ON i.store_id=c.store_id
+                       JOIN customer_store_promotion_consents p
+                         ON (p.account_id,p.store_id)=(i.account_id,i.store_id)
+                       JOIN accounts a ON a.id=i.account_id
+                       WHERE c.id=%s AND c.store_id=%s AND c.status='active'
+                         AND c.app_visible AND c.ends_at>%s
+                         AND s.status='active' AND s.is_published
+                         AND a.status='active' AND p.withdrawn_at IS NULL
+                       ON CONFLICT DO NOTHING""",
+                    (now, campaign_id, store_id, now),
+                )
         return public_campaign(conn, store_id, campaign_id)
 
 

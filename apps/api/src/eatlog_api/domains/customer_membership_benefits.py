@@ -61,18 +61,34 @@ def my_store_campaigns(account: Annotated[dict, Depends(auth.current_account)]) 
             """SELECT c.id AS campaign_id,c.store_id,s.name AS store_name,c.title,
                       c.description,c.starts_at,c.ends_at,
                       (SELECT i.id FROM issued_coupons i
-                       WHERE i.campaign_id=c.id AND i.membership_id=m.id
-                         AND i.store_id=c.store_id AND i.status<>'revoked'
+                       JOIN store_memberships m ON (m.id,m.store_id)=(i.membership_id,i.store_id)
+                       JOIN store_customers sc ON (sc.id,sc.store_id)=(m.store_customer_id,m.store_id)
+                       WHERE i.campaign_id=c.id AND i.store_id=c.store_id
+                         AND i.status<>'revoked' AND m.status='active'
+                         AND sc.current_account_id=%s AND sc.status='active'
                        LIMIT 1) AS my_coupon_id
                FROM store_campaigns c
-               JOIN store_memberships m ON m.store_id=c.store_id AND m.status='active'
-               JOIN store_customers sc ON (sc.id,sc.store_id)=(m.store_customer_id,m.store_id)
                JOIN stores s ON s.id=c.store_id
-               WHERE sc.current_account_id=%s AND sc.status='active'
-                 AND c.audience='store_membership' AND c.status='active'
+               WHERE c.audience='store_membership' AND c.status='active'
                  AND c.app_visible AND c.ends_at>statement_timestamp()
                  AND s.status='active' AND s.is_published
+                 AND (
+                     EXISTS (
+                         SELECT 1 FROM store_memberships m
+                         JOIN store_customers sc
+                           ON (sc.id,sc.store_id)=(m.store_customer_id,m.store_id)
+                         WHERE m.store_id=c.store_id AND m.status='active'
+                           AND sc.current_account_id=%s AND sc.status='active'
+                     )
+                     OR EXISTS (
+                         SELECT 1 FROM customer_store_interests si
+                         JOIN customer_store_promotion_consents pc
+                           ON (pc.account_id,pc.store_id)=(si.account_id,si.store_id)
+                         WHERE si.store_id=c.store_id AND si.account_id=%s
+                           AND pc.withdrawn_at IS NULL
+                     )
+                 )
                ORDER BY c.starts_at DESC,c.id DESC LIMIT 100""",
-            (account["id"],),
+            (account["id"], account["id"], account["id"]),
         ).fetchall()
         return {"campaigns": rows}
