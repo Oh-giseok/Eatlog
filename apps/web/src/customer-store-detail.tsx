@@ -173,7 +173,13 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
       <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ mt: 0.75, columnGap: 0.75, fontSize: 14 }}>
         {rating !== null ? <>
           <Typography component="span" sx={{ color: customerColors.benefit, fontWeight: 800, fontSize: 14 }}>★ {rating.toFixed(1)}</Typography>
-          <ButtonBase onClick={() => setTab('review')} sx={{ fontSize: 14, color: customerColors.secondaryText, textDecoration: 'underline', textUnderlineOffset: 3 }}>리뷰 {reviewCount.toLocaleString('ko-KR')}개 ›</ButtonBase>
+          {/* 글꼴은 별점과 같은 Typography로 맞추고, 화살표는 문자(›) 대신 SVG로 글자 높이 가운데에 둔다. */}
+          <ButtonBase onClick={() => setTab('review')} sx={{ gap: 0.25, color: customerColors.secondaryText, borderRadius: 1 }}>
+            <Typography component="span" sx={{ fontSize: 14, fontWeight: 500, lineHeight: 1, color: 'inherit' }}>리뷰 {reviewCount.toLocaleString('ko-KR')}개</Typography>
+            <Box component="svg" aria-hidden viewBox="0 0 16 16" sx={{ width: 13, height: 13, display: 'block', flexShrink: 0 }}>
+              <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+            </Box>
+          </ButtonBase>
         </> : <Typography component="span" sx={{ color: customerColors.secondaryText, fontSize: 14 }}>{reviews ? '아직 리뷰가 없어요' : '리뷰 확인 중…'}</Typography>}
       </Stack>
       <StoreInterestToast state={interest} />
