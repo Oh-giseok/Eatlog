@@ -7,17 +7,11 @@ import { settingsColors } from './crm-settings-theme';
 
 const lines = {
   sales: 'M3 6c0-4 18-4 18 0s-18 4-18 0Zm0 0v12c0 4 18 4 18 0V6M3 10c0 4 18 4 18 0M3 14c0 4 18 4 18 0',
-  down: 'm6 9 6 6 6-6',
 };
 
 function ReportIcon({ name, size = 24 }: { name: keyof typeof lines; size?: number }) {
   return <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round"><path d={lines[name]} /></svg>;
 }
-
-const filters = [
-  { label: '비교 기준 선택', icon: 'chart' },
-  { label: '다운로드 형식', icon: 'download' },
-] as const;
 
 function ReportCard({ title, trailing, children }: { title: string; trailing?: ReactNode; children: ReactNode }) {
   return <Card component="article" sx={{ minWidth: 0, p: 2 }}>
@@ -62,16 +56,12 @@ export function CrmAnalysisReport({ report, summaryReport, noShowReport, loading
     <CrmPageHeading title="분석 리포트" description="실제 방문과 가상 POS 결제 기록을 매장 영업일 기준으로 확인합니다.">
       <Stack direction="row" flexWrap="wrap" gap={1}>
         <Button variant="outlined" startIcon={<CrmGlyph name="refresh" />} disabled={loading} onClick={onRefresh}>새로고침</Button>
-        <Button variant="contained" startIcon={<CrmGlyph name="download" />} disabled>내보내기</Button>
       </Stack>
     </CrmPageHeading>
     <Stack direction="row" gap={1.25} flexWrap="wrap" alignItems="center">
       <TextField select size="small" label="기간 선택" value={days} onChange={(event) => onDaysChange(Number(event.target.value))} sx={{ minWidth: 195 }}>
         <MenuItem value={7}>최근 7일</MenuItem><MenuItem value={30}>최근 30일</MenuItem>
       </TextField>
-      {filters.map(({ label, icon }) => <Button key={label} variant="outlined" disabled startIcon={<CrmGlyph name={icon} size={19} />} endIcon={<ReportIcon name="down" size={17} />}
-        sx={{ minWidth: 195, justifyContent: 'flex-start', '& .MuiButton-endIcon': { ml: 'auto', pl: 2 } }}>{label}</Button>)}
-      <Typography variant="body2" color="text.secondary">비교 기준·다운로드 미연결</Typography>
     </Stack>
     {loading && <Alert severity="info">리포트를 불러오는 중입니다.</Alert>}
     {error && <Alert severity="error">리포트를 불러오지 못했습니다: {error}</Alert>}

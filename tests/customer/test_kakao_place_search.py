@@ -71,7 +71,8 @@ class KakaoPlaceSearchTests(unittest.TestCase):
         self.assertEqual(caught.exception.detail, {"code": "KAKAO_LOCAL_NOT_AUTHORIZED"})
 
     def test_combined_search_prioritizes_eatlog_and_pages_kakao_only(self):
-        own = StoreSearchResult(id=uuid4(), name="우리 가게", address="서울 중구 1")
+        own = StoreSearchResult(id=uuid4(), name="우리 가게", address="서울 중구 1",
+                                thumbnail_url="/customer/store-images/ready-asset/thumb")
         external = PlaceSearchItem(source="kakao", id="42", name="다른 가게",
                                    address="서울 중구 2", category="음식점 > 한식")
         local_search = Mock(return_value=[own])
@@ -84,6 +85,8 @@ class KakaoPlaceSearchTests(unittest.TestCase):
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.headers["cache-control"], "no-store")
         self.assertEqual([item["source"] for item in first.json()["items"]], ["eatlog", "kakao"])
+        self.assertEqual(first.json()["items"][0]["thumbnail_url"], own.thumbnail_url)
+        self.assertIsNone(first.json()["items"][1]["thumbnail_url"])
         self.assertEqual(first.json()["next_page"], 2)
         self.assertEqual([item["source"] for item in second.json()["items"]], ["kakao"])
         local_search.assert_called_once_with("한식")

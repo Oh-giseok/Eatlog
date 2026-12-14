@@ -1,5 +1,6 @@
 export type StoreSettings = {
   store_id: string; name: string; address: string; timezone: string; is_published: boolean;
+  food_category: string | null;
   representative_image_asset_id: string | null; representative_image_url: string | null;
   role_code: string;
   setup_progress: Record<string, boolean>;

@@ -4,6 +4,12 @@
 
 # 유즈케이스 추적표
 
+**2026-12-14 M01·C01 매장 음식 카테고리 필수 설정:** 매장 설정 1A에서 점주 또는 `stores.settings.manage` 직원이 한식·중식·일식·양식·분식 중 하나를 선택해 기본 정보와 함께 저장한다. `전체`는 선택지에서 제외한다. 기존 `food_categories`·`store_food_categories`를 사용하고 0043에서 공통 선택지만 넣는다. `store_settings.py`는 같은 매장의 기존 분류를 한 트랜잭션에서 교체·재조회하며, `store_publication_readiness.py`는 신규 매장 공개 전 분류를 필수로 검사한다. CRM `crm-store-settings.tsx`의 1A 단일 선택 필드와 `store-settings-client.ts`를 연결한다. 고객 관심 음식 저장은 미구현이고, 매장별 홍보 동의(C11)는 0044에서 별도 구현했다. [V94](verification-scenarios.md), [화면 대조](wireframe-reconciliation.md).
+
+**2026-12-14 C01·C02 공개 매장 대표 사진 목록 계약:** `GET /customer/stores`, `GET /customer/discovery/stores`, `GET /customer/places/search`의 EatLog 매장 항목에 공개 이미지의 `thumbnail_url`을 추가한다. `store_reads.py`는 `store_images.display_order=0`과 준비된 `media_assets`만 읽고 기존 공개 매장 조건을 유지한다. `store_search.py`·`kakao_places.py` 응답에도 같은 경로를 전달하며 카카오 항목과 사진 없는 매장은 `null`이다. 고객 홈 `customer-pages.tsx`와 검색 `customer-booking-flow.tsx`·`customer-search-parts.tsx`는 이 경로를 `/api`로 요청해 사진을 표시하고 사진 없는 매장의 기존 자리표시를 유지한다. 카카오 사진은 표시하지 않는다. 새 엔터티·마이그레이션은 없다. [V93](verification-scenarios.md), [화면 대조](wireframe-reconciliation.md).
+
+**2026-12-14 M13·M15 분석 리포트 상단 정리:** 매장 B14~B17 화면의 미연결 `내보내기`·`다운로드 형식`·`비교 기준 선택` 버튼과 안내를 제거하고 기간 선택·새로고침·집계 조회를 유지한다. `crm-analysis-report.tsx` 표시만 바꾸며 `store_crm` API와 `visits`·`payments` 집계는 변경하지 않는다. AI 산출물 저장·조회(M16)는 아래 대화 기록에서 계속 사용한다. M15 전체 데이터 내보내기 API는 미구현이다. 웹 빌드로 확인한다.
+
 **2026-12-14 C11·CX01·M10 관심 매장 홍보 구현:** 고객 관심 등록과 매장별 홍보 동의를 분리한다. `customer_store_interests.py`의 GET·PUT·DELETE와 0044의 `customer_store_interests`·`customer_store_promotion_consents`에 저장한다. CRM의 `store_campaigns.py`는 활성 이벤트를 앱 공개할 때 동의한 앱 계정에 `notifications`를 한 번만 만들고, `customer_membership_benefits.py`는 해당 계정에 공개 이벤트를 보여준다. 고객 관심 버튼·동의 화면(`customer-store-interest.tsx`)은 프론트 API 연결 대기 중이며 실제 브라우저 검증도 남았다. [계약](../architecture/customer-store-interest-promotion-contract-2026-12-14.md), [V95](verification-scenarios.md), [화면 대조](wireframe-reconciliation.md).
 
 **2026-12-14 M09 고객 CRM 전화예약 분류:** `store_reservation_writes.py`는 직원 전화예약의 번호·이름이 같은 매장의 활성 멤버십과 일치하면 기존 `store_customer_id`를 예약에 저장하고 입장 시 방문 이력에 연결한다. `store_crm.py`는 연결되지 않은 전화예약만 권한 확인 후 번호·이름 기준으로 묶고, `crm-pos-pages.tsx`의 고객 유형 필터에 `전화예약`을 표시한다. 실제 입장한 전화예약은 익명 방문 목록에서 제외한다. 앱 계정 자동 연결과 비회원 메모는 하지 않는다. `reservations`, `visits`, `store_customers`, `store_memberships`를 대조하며 새 테이블은 없다. [계약](../architecture/crm-phone-reservation-segment-2026-12-14.md), [V92](verification-scenarios.md).

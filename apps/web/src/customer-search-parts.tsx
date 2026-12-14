@@ -72,10 +72,10 @@ export function RecentSearches({ items, onSelect, onRemove, onClear }: {
   </Box>;
 }
 
-export type SearchPlace = { id: string; name: string; address: string; source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
+export type SearchPlace = { id: string; name: string; address: string; source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null; thumbnail_url?: string | null };
 
 // 음식 종류 표시: EatLog는 분류명 그대로(예: 한식), 카카오는 '음식점 > 한식 > 육류,고기 > 갈비'에서 '음식점'을 빼고 큰 분류·마지막 분류만(한식 · 갈비).
-// EatLog 검색·지역 목록 응답에는 아직 category가 없어(null) 이 줄이 생략된다. 백엔드 요청 중.
+// 검색·지역 목록에 음식 분류가 없으면 이 줄을 생략한다.
 const foodTypeOf = (category: string | null) => {
   const parts = (category ?? '').split('>').map((part) => part.trim()).filter(Boolean).filter((part) => part !== '음식점');
   return parts.length > 1 ? `${parts[0]} · ${parts[parts.length - 1]}` : parts.join('');
@@ -84,7 +84,9 @@ const foodTypeOf = (category: string | null) => {
 export function SearchPlaceCard({ place, onOpen }: { place: SearchPlace; onOpen: () => void }) {
   const eatlog = place.source === 'eatlog';
   const content = <Stack direction="row" alignItems="center" gap={1.5} sx={{ width: '100%', textAlign: 'left' }}>
-    <Box sx={{ width: 64, height: 64, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', bgcolor: eatlog ? customerColors.selected : customerColors.secondaryBackground, color: eatlog ? customerColors.navy : customerColors.secondaryText, fontSize: 22, fontWeight: 800 }}>{place.name.slice(0, 1)}</Box>
+    <Box sx={{ width: 64, height: 64, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: eatlog ? customerColors.selected : customerColors.secondaryBackground, color: eatlog ? customerColors.navy : customerColors.secondaryText, fontSize: 22, fontWeight: 800 }}>
+      {eatlog && place.thumbnail_url ? <Box component="img" src={`/api${place.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : place.name.slice(0, 1)}
+    </Box>
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" alignItems="center" gap={0.75}>
         <Typography fontWeight={800} noWrap sx={{ fontSize: 16, letterSpacing: '-0.02em', minWidth: 0 }}>{place.name}</Typography>

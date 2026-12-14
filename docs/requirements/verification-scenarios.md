@@ -308,6 +308,15 @@ C05·C07/M04·M05: At the reservation start, an app or phone booking changes fro
 ## V92 CRM phone reservation segment (2026-12-14)
 
 M09: A staff phone booking matching an active same-store membership by normalized phone and name stores the existing `store_customer_id`; admission adds the visit to that member's CRM history without creating an app account. A different name using the number remains an unlinked phone booking. Unlinked same-store phone bookings with the same normalized number and name form one CRM record group. Count actual noncancelled visits separately from all reservations. Phone booking visits do not reappear as anonymous visits. Another store cannot read the list, and grouping creates no service account or store customer. Verify with `tests.test_store_reservation_writes`; browser filter interaction remains unverified. [Contract](../architecture/crm-phone-reservation-segment-2026-12-14.md).
+
+## V93 공개 매장 목록 대표 사진 (2026-12-14)
+
+C01·C02: 검색·지역 조회는 공개 매장의 `display_order=0` 대표 이미지가 `ready`일 때만 `/customer/store-images/{asset_id}/thumb`를 `thumbnail_url`로 반환한다. 이미지가 준비 중이면 `null`이며 통합 장소 검색에서 EatLog 항목만 해당 URL을 전달하고 카카오 항목은 `null`이다. 고객 홈·검색 카드는 EatLog 사진을 `/api` 경로로 표시하고 사진이 없으면 기존 자리표시를 사용한다. `tests/customer/test_postgres_reads.py`의 실제 PostgreSQL 목록 조회 및 `test_kakao_place_search.py`의 통합 응답 검증을 통과했다. 웹 빌드로 화면 연결을 확인하며 실제 브라우저 시연은 미검증이다.
+
+## V94 매장 음식 카테고리 설정 (2026-12-14)
+
+M01·C01: 매장 설정 1A는 음식 카테고리 없이는 저장할 수 없고, 공개 준비의 `food_category` 검사도 완료되지 않는다. `전체`·빈 값은 API가 거부한다. 권한이 있는 매장 직원은 다섯 분류 중 하나로 저장·교체할 수 있으며, 저장 후 재조회·고객 카테고리 검색은 마지막 선택을 사용한다. 다른 매장·비로그인 요청은 거부하고 기존 공개 매장에는 분류를 임의로 배정하지 않는다. `tests/test_store_onboarding.py`의 매장 설정·공개 준비 검증과 웹 빌드로 확인한다. 실제 브라우저 시연은 미검증이다.
+
 ## V95 관심 매장 홍보 알림 API·DB (2026-12-14)
 
 C11·M10: 공개 매장에 로그인한 앱 계정이 관심만 등록하면 이벤트 공개 알림이 없다. 해당 매장 홍보 수신에 동의한 뒤 CRM에서 활성 이벤트를 앱 공개하면 `notifications.source_type=campaign`, `source_id=이벤트 ID`인 알림이 한 번 생기고 `/customer/me/campaigns`에서 이벤트와 `my_coupon_id=null`을 확인한다. 동의 철회·관심 해제 뒤에는 이벤트 조회가 사라지고 새 공개 알림도 생성되지 않는다. 재공개해도 기존 알림은 중복되지 않는다. 미공개 매장 관심 등록은 거부된다. `tests/test_customer_store_interests.py` API·DB 검증 통과, 프론트 실제 클릭 검증은 연결 후 진행한다.

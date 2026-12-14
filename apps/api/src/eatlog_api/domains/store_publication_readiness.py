@@ -35,6 +35,11 @@ def evaluate_publication_readiness(conn, store_id: UUID) -> dict:
                   (SELECT count(*) FROM menu_items m WHERE m.store_id=s.id
                      AND m.is_active AND btrim(m.name)<>'' AND m.current_price>0)
                    AS active_menu_items,
+                  (SELECT count(*) FROM store_food_categories sfc
+                   JOIN food_categories fc ON fc.id=sfc.food_category_id
+                   WHERE sfc.store_id=s.id AND fc.status='active'
+                     AND fc.parent_id IS NULL
+                     AND fc.name IN ('한식','중식','일식','양식','분식')) AS food_categories,
                   (SELECT count(*) FROM operating_hours h WHERE h.store_id=s.id
                      AND h.period_kind='open') AS opening_periods,
                   (SELECT count(*) FROM operating_policies p WHERE p.store_id=s.id
@@ -58,6 +63,8 @@ def evaluate_publication_readiness(conn, store_id: UUID) -> dict:
     checks = [
         {"key": "basic_info", "step": "1A", "count": int(bool(
             row["name"].strip() and row["address"].strip() and valid_timezone)),
+         "required_min": 1},
+        {"key": "food_category", "step": "1A", "count": row["food_categories"],
          "required_min": 1},
         {"key": "active_tables", "step": "1B", "count": row["active_tables"],
          "required_min": 1},

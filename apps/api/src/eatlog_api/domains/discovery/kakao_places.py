@@ -29,6 +29,7 @@ class PlaceSearchItem(BaseModel):
     phone: str | None = None
     latitude: float | None = None
     longitude: float | None = None
+    thumbnail_url: str | None = None
 
 
 class PlaceSearchResponse(BaseModel):
@@ -96,7 +97,8 @@ def create_place_search_router(
         response.headers["Cache-Control"] = "no-store"
         keyword = q.strip()
         own = ([PlaceSearchItem(source="eatlog", id=str(store.id), name=store.name,
-                                address=store.address, category=store.category)
+                                address=store.address, category=store.category,
+                                thumbnail_url=store.thumbnail_url)
                 for store in local_search(keyword)]
                if page == 1 else [])
         try:

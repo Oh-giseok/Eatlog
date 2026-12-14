@@ -128,7 +128,7 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertEqual(initial.json()["role_code"], "owner")
         self.assertFalse(initial.json()["is_published"])
         self.assertEqual(initial.json()["setup_progress"], {
-            "basic_info": True, "active_tables": False,
+            "basic_info": True, "food_category": False, "active_tables": False,
             "published_floor_plan": False, "active_menu_items": False,
             "operating_hours": False, "effective_policy": False,
         })
@@ -136,10 +136,25 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertEqual(owner.patch(path, json={"timezone": "Invalid/Zone"}).status_code, 422)
         self.assertEqual(owner.patch(path, json={"is_published": True}).status_code, 422)
         self.assertEqual(owner.patch(path, json={}).status_code, 422)
+        self.assertEqual(owner.patch(path, json={"food_category": "전체"}).status_code, 422)
+        self.assertEqual(owner.patch(path, json={"food_category": None}).status_code, 422)
         new_name = "변경된 가상 매장 " + uuid4().hex[:8]
-        changed = owner.patch(path, json={"name": f" {new_name} ", "timezone": "Asia/Seoul"})
+        changed = owner.patch(path, json={"name": f" {new_name} ", "timezone": "Asia/Seoul",
+                                          "food_category": "한식"})
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["name"], new_name)
+        self.assertEqual(changed.json()["food_category"], "한식")
+        self.assertTrue(changed.json()["setup_progress"]["food_category"])
+        replaced = owner.patch(path, json={"food_category": "일식"})
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        self.assertEqual(replaced.json()["food_category"], "일식")
+        with psycopg.connect(self.dsn) as conn:
+            categories = conn.execute(
+                """SELECT fc.name FROM store_food_categories sfc
+                   JOIN food_categories fc ON fc.id=sfc.food_category_id
+                   WHERE sfc.store_id=%s""", (store_id,),
+            ).fetchall()
+        self.assertEqual(categories, [("일식",)])
         self.assertFalse(changed.json()["is_published"])
         self.assertEqual(owner.get(path).json()["name"], new_name)
 
@@ -719,7 +734,7 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertFalse(initial.json()["ready"])
         self.assertFalse(initial.json()["is_published"])
         self.assertEqual(set(initial.json()["missing"]), {
-            "active_tables", "published_floor_plan", "active_menu_items",
+            "food_category", "active_tables", "published_floor_plan", "active_menu_items",
             "operating_hours", "effective_policy",
         })
         premature = owner.post(f"{root}/publication")
@@ -757,6 +772,9 @@ class StoreOnboardingTests(unittest.TestCase):
             "no_show_grace_minutes": 15, "waitlist_call_grace_minutes": 10,
         })
         self.assertEqual(policy.status_code, 201, policy.text)
+
+        self.assertEqual(owner.get(path).json()["missing"], ["food_category"])
+        self.assertEqual(owner.patch(root, json={"food_category": "한식"}).status_code, 200)
 
         ready = owner.get(path)
         self.assertEqual(ready.status_code, 200, ready.text)
@@ -805,6 +823,10 @@ class StoreOnboardingTests(unittest.TestCase):
         self.assertEqual(owner.post(f"{root}/publication").status_code, 200)
         self.assertEqual(len(owner.get(f"/customer/stores?q={created.json()['name']}").json()), 1)
         self.assertEqual([row["id"] for row in owner.get(f"/customer/stores?q={menu_name}").json()], [store_id])
+        korean = owner.get("/customer/discovery/stores", params={"region": "서울", "category": "한식"})
+        japanese = owner.get("/customer/discovery/stores", params={"region": "서울", "category": "일식"})
+        self.assertIn(store_id, [row["id"] for row in korean.json()])
+        self.assertNotIn(store_id, [row["id"] for row in japanese.json()])
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute(
                 "SELECT count(*) FROM store_publication_events WHERE store_id=%s AND actor_account_id=%s",

@@ -16,12 +16,21 @@ def representative_category_sql(store_id_column: str) -> str:
               ORDER BY sfc.created_at, sfc.id LIMIT 1) AS category"""
 
 
+def representative_image_sql(store_id_column: str) -> str:
+    return f"""(SELECT '/customer/store-images/' || si.asset_id || '/thumb'
+               FROM store_images AS si JOIN media_assets AS a
+                 ON (a.id, a.store_id) = (si.asset_id, si.store_id)
+              WHERE si.store_id = {store_id_column} AND si.display_order = 0
+                AND a.status = 'ready' LIMIT 1) AS thumbnail_url"""
+
+
 def search_stores(keyword: str) -> list[StoreSearchResult]:
     """Search published catalog entries by literal store or menu name."""
     with auth.connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT s.id, s.name, s.address, {representative_category_sql('s.id')}
+            SELECT s.id, s.name, s.address, {representative_category_sql('s.id')},
+                   {representative_image_sql('s.id')}
             FROM stores AS s
             WHERE s.status = 'active' AND s.is_published
               AND (
@@ -43,7 +52,8 @@ def search_stores_terms(terms: list[str]) -> list[StoreSearchResult]:
     """All requested terms must match a public store's name, address or active menu."""
     with auth.connection() as conn:
         rows = conn.execute(
-            f"""SELECT s.id,s.name,s.address,{representative_category_sql('s.id')} FROM stores s
+            f"""SELECT s.id,s.name,s.address,{representative_category_sql('s.id')},
+                       {representative_image_sql('s.id')} FROM stores s
                WHERE s.status='active' AND s.is_published
                  AND NOT EXISTS (
                    SELECT 1 FROM unnest(%s::text[]) AS term(value)
@@ -80,7 +90,8 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
     with auth.connection() as conn:
         if location.region is not None:
             rows = conn.execute(
-                f"""SELECT id, name, address, {representative_category_sql('stores.id')} FROM stores
+                f"""SELECT id, name, address, {representative_category_sql('stores.id')},
+                           {representative_image_sql('stores.id')} FROM stores
                    WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
@@ -104,7 +115,8 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                            * cos(radians(longitude - %s)) AS closeness
                        FROM stores WHERE status = 'active' AND is_published AND latitude IS NOT NULL AND longitude IS NOT NULL
                    )
-                   SELECT id, name, address, {representative_category_sql('nearby.id')} FROM nearby
+                   SELECT id, name, address, {representative_category_sql('nearby.id')},
+                          {representative_image_sql('nearby.id')} FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc

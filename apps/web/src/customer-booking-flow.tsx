@@ -8,7 +8,7 @@ import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-s
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
-type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null };
+type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null; thumbnail_url?: string | null };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
 type StoreDetail = CustomerStoreDetailData;
 // 예약 상태 코드(confirmed·grace_expired·admitted·cancelled·no_show)를 고객용 한국어 라벨과 색으로 바꾼다.

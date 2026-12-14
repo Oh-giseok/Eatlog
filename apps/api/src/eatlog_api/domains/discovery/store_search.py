@@ -11,6 +11,7 @@ class StoreSearchResult(BaseModel):
     name: str
     address: str
     category: str | None = None
+    thumbnail_url: str | None = None
 
 
 type StoreSearch = Callable[[str], list[StoreSearchResult]]

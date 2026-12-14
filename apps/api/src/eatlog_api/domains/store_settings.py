@@ -1,6 +1,6 @@
 """M01 store settings: basic information and factual setup progress."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -12,6 +12,7 @@ from eatlog_api.domains.store_visit_writes import authorize
 
 
 router = APIRouter(prefix="/stores/{store_id}/settings", tags=["store-settings"])
+FoodCategory = Literal["한식", "중식", "일식", "양식", "분식"]
 
 
 class BasicStoreUpdate(BaseModel):
@@ -20,6 +21,7 @@ class BasicStoreUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     address: str | None = Field(default=None, min_length=1)
     timezone: str | None = Field(default=None, min_length=1, max_length=120)
+    food_category: FoodCategory | None = None
 
     @field_validator("name", "address", "timezone")
     @classmethod
@@ -54,6 +56,14 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
     row = conn.execute(
         """SELECT s.id AS store_id,s.name,s.address,s.timezone,s.is_published,
                   btrim(s.name)<>'' AND btrim(s.address)<>'' AND btrim(s.timezone)<>'' AS has_basic_info,
+                  (SELECT fc.name FROM store_food_categories sfc
+                   JOIN food_categories fc ON fc.id=sfc.food_category_id
+                   WHERE sfc.store_id=s.id AND fc.status='active'
+                     AND fc.parent_id IS NULL
+                     AND fc.name IN ('한식','중식','일식','양식','분식')
+                     AND fc.parent_id IS NULL
+                     AND fc.name IN ('한식','중식','일식','양식','분식')
+                   ORDER BY sfc.created_at,sfc.id LIMIT 1) AS food_category,
                   EXISTS(SELECT 1 FROM seating_resources r
                          WHERE r.store_id=s.id AND r.is_active) AS has_active_tables,
                   EXISTS(SELECT 1 FROM floor_plan_versions f
@@ -81,6 +91,7 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
         "name": row["name"],
         "address": row["address"],
         "timezone": row["timezone"],
+        "food_category": row["food_category"],
         "is_published": row["is_published"],
         "representative_image_asset_id": row["representative_image_asset_id"],
         "representative_image_url": (
@@ -90,6 +101,7 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
         "role_code": role_code,
         "setup_progress": {
             "basic_info": row["has_basic_info"],
+            "food_category": row["food_category"] is not None,
             "active_tables": row["has_active_tables"],
             "published_floor_plan": row["has_published_floor_plan"],
             "active_menu_items": row["has_active_menu_items"],
@@ -116,6 +128,7 @@ def update_settings(
     account: Annotated[dict, Depends(auth.current_account)],
 ) -> dict:
     changes = request.model_dump(exclude_unset=True)
+    food_category = changes.pop("food_category", None)
     with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         staff = authorize(conn, account["id"], store_id, "stores.settings.manage")
@@ -135,9 +148,24 @@ def update_settings(
                 ).fetchone()
                 if upcoming["busy"]:
                     raise HTTPException(409, detail={"code": "STORE_TIMEZONE_LOCKED"})
-        assignments = ", ".join(f"{field}=%s" for field in changes)
-        conn.execute(
-            f"UPDATE stores SET {assignments} WHERE id=%s AND status='active'",
-            (*changes.values(), store_id),
-        )
+        if changes:
+            assignments = ", ".join(f"{field}=%s" for field in changes)
+            conn.execute(
+                f"UPDATE stores SET {assignments} WHERE id=%s AND status='active'",
+                (*changes.values(), store_id),
+            )
+        if food_category is not None:
+            category = conn.execute(
+                """SELECT id FROM food_categories WHERE name=%s AND status='active'
+                   AND parent_id IS NULL ORDER BY created_at,id LIMIT 1""",
+                (food_category,),
+            ).fetchone()
+            if category is None:
+                raise HTTPException(422, detail={"code": "FOOD_CATEGORY_UNAVAILABLE"})
+            conn.execute("DELETE FROM store_food_categories WHERE store_id=%s", (store_id,))
+            conn.execute(
+                """INSERT INTO store_food_categories(id,store_id,food_category_id)
+                   VALUES (gen_random_uuid(),%s,%s)""",
+                (store_id, category["id"]),
+            )
         return read_settings(conn, store_id, staff["role_code"])

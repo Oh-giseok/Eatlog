@@ -18,7 +18,7 @@ type MenuRow = StoreMenu & { localId: string };
 type ExceptionRow = { localId: string; saved: boolean; date: string; is_closed: boolean; starts_at: string; ends_at: string; note: string };
 
 const stepInfo: { id: Step; title: string; summary: string }[] = [
-  { id: '1A', title: '기본 정보', summary: '매장명 · 주소 · 시간대' },
+  { id: '1A', title: '기본 정보', summary: '매장명 · 주소 · 시간대 · 음식 카테고리' },
   { id: '1B', title: '테이블·배치도', summary: '자유 배치 · 발행' },
   { id: '1C', title: '메뉴·가격', summary: '이미지 · 판매 상태' },
   { id: '1D', title: '영업시간·예외', summary: '주간 영업 · 날짜 예외' },
@@ -26,7 +26,7 @@ const stepInfo: { id: Step; title: string; summary: string }[] = [
   { id: '1F', title: '공개 준비', summary: '필수 설정 확인' },
 ];
 const readinessLabels: Record<string, string> = {
-  basic_info: '매장명·주소·시간대', active_tables: '활성 테이블',
+  basic_info: '매장명·주소·시간대', food_category: '음식 카테고리', active_tables: '활성 테이블',
   published_floor_plan: '발행된 배치도의 테이블', active_menu_items: '판매 중 메뉴',
   operating_hours: '주간 영업시간', effective_policy: '현재 적용 중인 운영 정책',
 };
@@ -182,6 +182,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const [name, setName] = React.useState(store?.name ?? '');
   const [address, setAddress] = React.useState('');
   const [timezone, setTimezone] = React.useState('Asia/Seoul');
+  const [foodCategory, setFoodCategory] = React.useState('');
   const [tables, setTables] = React.useState<DraftTable[]>([]);
   const [elements, setElements] = React.useState<FloorElement[]>([]);
   const [plan, setPlan] = React.useState<FloorPlan | null>(null);
@@ -203,12 +204,12 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const base = store ? `/stores/${encodeURIComponent(store.store_id)}` : '';
   const policyTimezone = settings?.timezone || 'Asia/Seoul';
   const editorValue = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) =>
-    JSON.stringify([name, address, timezone, tables, menuRows, week, exceptionRows, policyValue, elements]);
+    JSON.stringify([name, address, timezone, foodCategory, tables, menuRows, week, exceptionRows, policyValue, elements]);
   const dirty = editSnapshot.current !== null && editSnapshot.current.value !== editorValue();
   const beginEditing = () => startEditor();
   const startEditor = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) => {
     editSnapshot.current = { value: editorValue(policyValue, menuRows, exceptionRows), tables, elements, restore: () => {
-      setName(name); setAddress(address); setTimezone(timezone); setTables(tables);
+      setName(name); setAddress(address); setTimezone(timezone); setFoodCategory(foodCategory); setTables(tables);
       setMenus(menus); setWeek(week); setExceptions(exceptions); setPolicy(policy); setElements(elements);
     } };
     setPolicy(policyValue); setMenus(menuRows); setExceptions(exceptionRows);
@@ -258,7 +259,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     const placements = new Map(currentPlan?.placements.map((item) => [item.table_id, item]));
     persistedTables.current = resources;
     pendingPlan.current = currentPlan?.status === 'draft' ? currentPlan : null;
-    setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone);
+    setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone); setFoodCategory(info.food_category ?? '');
     setPolicyState(policies); setReadiness(publication);
     onStoreNameChange?.(info.name);
     setPlan(currentPlan); setCanvasWidth(currentPlan?.canvas_width ?? 800); setCanvasHeight(currentPlan?.canvas_height ?? 500);
@@ -308,8 +309,8 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   };
 
   const saveBasic = () => void perform(async () => {
-    if (!name.trim() || !address.trim() || !timezone.trim()) throw new Error('매장명·주소·시간대를 입력해 주세요.');
-    await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone }) });
+    if (!name.trim() || !address.trim() || !timezone.trim() || !foodCategory) throw new Error('매장명·주소·시간대·음식 카테고리를 입력해 주세요.');
+    await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone, food_category: foodCategory }) });
   }, '기본 정보를 저장했습니다.');
 
   const saveRepresentativeImage = (file?: File) => {
@@ -587,10 +588,14 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       <TextField label="매장 이름" value={name} onChange={(event) => setName(event.target.value)} size="small" fullWidth />
       <TextField label="주소" value={address} onChange={(event) => setAddress(event.target.value)} size="small" fullWidth />
       <TextField label="시간대" value={timezone} onChange={(event) => setTimezone(event.target.value)} size="small" fullWidth helperText="현재 예약·웨이팅이 있으면 시간대 변경이 거부될 수 있습니다." />
+      <TextField select required label="음식 카테고리" value={foodCategory} onChange={(event) => setFoodCategory(event.target.value)} size="small" fullWidth>
+        <MenuItem value="" disabled>카테고리를 선택해 주세요</MenuItem>
+        {['한식', '중식', '일식', '양식', '분식'].map((category) => <MenuItem key={category} value={category}>{category}</MenuItem>)}
+      </TextField>
       </> : <>
         <Button variant="outlined" sx={{ alignSelf: 'flex-end' }} onClick={beginEditing} disabled={loading}>수정하기</Button>
         <Stack component="dl" spacing={1.5} sx={{ m: 0 }}>
-          {([['매장명', settings?.name], ['주소', settings?.address], ['시간대', settings?.timezone]]).map(([label, value]) =>
+          {([['매장명', settings?.name], ['주소', settings?.address], ['시간대', settings?.timezone], ['음식 카테고리', settings?.food_category]]).map(([label, value]) =>
             <Box key={label} sx={{ pb: 1.5, borderBottom: '1px solid', borderColor: 'divider', overflowWrap: 'anywhere' }}><Typography component="dt" variant="body2" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }}>{value || '—'}</Typography></Box>)}
         </Stack>
       </>}

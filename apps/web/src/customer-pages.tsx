@@ -95,7 +95,9 @@ const PriceRangeSlide = React.memo(function PriceRangeSlide({ stores, expanded, 
     {stores.slice(0, expanded ? undefined : 5).map((store) =>
       <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
         sx={{ minHeight: 62, justifyContent: 'flex-start', textAlign: 'left', gap: 1 }}>
-        <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="plate" size={19} /></Box>
+        <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
+          {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="plate" size={19} />}
+        </Box>
         <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{[store.category, store.address].filter(Boolean).join(' · ')}</Typography></Box>
       </ButtonBase>)}
   </Stack>;
@@ -232,7 +234,9 @@ function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
           {result.stores.slice(pageIndex * 5, pageIndex * 5 + 5).map(store => (
             <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
               sx={{ height: 68, minWidth: 0, justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: 2, '&.Mui-focusVisible': { outline: `2px solid ${customerColors.navy}`, outlineOffset: -2 } }}>
-              <Box aria-hidden sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}><Icon name="pin" size={19} /></Box>
+              <Box aria-hidden sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
+                {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="pin" size={19} />}
+              </Box>
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
                 <Typography variant="caption" color="text.secondary" noWrap>{[store.address, store.category].filter(Boolean).join(' · ')}</Typography>
@@ -359,8 +363,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
   );
 }
 
-// GET /customer/discovery/stores 응답. 현재 API는 id·name·address만 준다.
-// 나머지는 백엔드에 확장을 요청한 필드이며, 오기 전까지는 값이 없으면 해당 줄을 숨긴다.
+// GET /customer/discovery/stores 응답. 사진이 없는 매장은 기존 자리표시를 사용한다.
 type NearbyStore = { id: string; name: string; address: string; neighborhood?: string | null; category?: string | null; rating?: number | null; review_count?: number | null; thumbnail_url?: string | null };
 
 function NearbyStoreCard({ store, onOpen }: { store: NearbyStore; onOpen: (id: string) => void }) {
@@ -370,7 +373,7 @@ function NearbyStoreCard({ store, onOpen }: { store: NearbyStore; onOpen: (id: s
   return <Box component="article">
     <ButtonBase onClick={() => onOpen(store.id)} aria-label={`${store.name} 매장 보기`} sx={{ display: 'block', width: '100%', textAlign: 'left', borderRadius: '10px' }}>
       <Box sx={{ width: '100%', aspectRatio: '1 / 1', borderRadius: '10px', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, display: 'grid', placeItems: 'center' }}>
-        {store.thumbnail_url ? <Box component="img" src={store.thumbnail_url} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>🍽️</Typography>}
+        {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>🍽️</Typography>}
       </Box>
       <Typography variant="body2" fontWeight={800} noWrap sx={{ mt: 1 }}>{store.name}</Typography>
       {subtitle && <Typography variant="caption" color="text.secondary" noWrap component="p" sx={{ mt: .25 }}>{subtitle}</Typography>}

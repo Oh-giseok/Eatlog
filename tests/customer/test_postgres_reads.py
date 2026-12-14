@@ -108,6 +108,35 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertCountEqual([row["id"] for row in response.json()], [str(by_name), str(by_menu)])
 
+    def test_public_store_lists_include_only_ready_representative_thumbnail(self):
+        marker = uuid4().hex
+        ready_store = self.create_store(f"{marker} ready")
+        pending_store = self.create_store(f"{marker} pending")
+        self.conn.execute("UPDATE stores SET address = %s WHERE id IN (%s, %s)",
+                          (marker, ready_store, pending_store))
+        ready_asset, pending_asset = uuid4(), uuid4()
+        for store_id, asset_id, status in ((ready_store, ready_asset, "ready"),
+                                           (pending_store, pending_asset, "processing")):
+            self.conn.execute(
+                """INSERT INTO media_assets(id, store_id, storage_key, mime_type, byte_size,
+                   original_name, status) VALUES (%s, %s, %s, 'image/webp', 100, 'store.webp', %s)""",
+                (asset_id, store_id, f"test/{asset_id}", status),
+            )
+            self.conn.execute(
+                "INSERT INTO store_images(id, store_id, asset_id, display_order) VALUES (%s, %s, %s, 0)",
+                (uuid4(), store_id, asset_id),
+            )
+
+        expected = f"/customer/store-images/{ready_asset}/thumb"
+        search = self.client.get("/customer/stores", params={"q": marker})
+        discovery = self.client.get("/customer/discovery/stores", params={"region": marker})
+        self.assertEqual(search.status_code, 200, search.text)
+        self.assertEqual(discovery.status_code, 200, discovery.text)
+        for response in (search, discovery):
+            by_id = {item["id"]: item for item in response.json()}
+            self.assertEqual(by_id[str(ready_store)]["thumbnail_url"], expected)
+            self.assertIsNone(by_id[str(pending_store)]["thumbnail_url"])
+
     def test_catalog_reads_and_patch_preflight_use_the_actual_app(self):
         region = uuid4().hex
         store = self.create_store(region)
