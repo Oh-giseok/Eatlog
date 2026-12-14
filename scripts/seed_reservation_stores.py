@@ -1,0 +1,388 @@
+"""Add fictional reservation stores to a verified local EatLog Docker database."""
+
+import argparse
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+from PIL import Image, ImageOps
+
+from eatlog_api.domains.booking.reservation_slots import available_slots
+from eatlog_api.domains.store_media import media_root
+from eatlog_api.domains.store_publication_readiness import evaluate_publication_readiness
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NAMESPACE = UUID("9343803d-c845-41c9-8509-aa6e9ffbe774")
+MANIFEST_DIR = ROOT / ".private"
+OWNED_TABLES = (
+    "store_publication_events", "store_images", "menu_items", "media_assets",
+    "floor_plan_placements", "floor_plan_versions", "seating_resources",
+    "operating_hours", "operating_policies", "store_food_categories", "store_staff",
+)
+
+
+def stable_id(key):
+    return uuid5(NAMESPACE, key)
+
+
+def local_docker_context():
+    def query(*args):
+        return subprocess.check_output(
+            ["docker", "context", *args], cwd=ROOT, text=True, stderr=subprocess.PIPE, timeout=5,
+        ).strip()
+
+    context = os.environ.get("DOCKER_CONTEXT")
+    endpoint = os.environ.get("DOCKER_HOST") if not context else None
+    if not endpoint:
+        context = context or query("show")
+        endpoint = query("inspect", context, "--format", "{{.Endpoints.docker.Host}}")
+    if not endpoint.startswith(("npipe:////./pipe/", "unix:///")):
+        raise ValueError("Docker is not connected to a local engine")
+
+
+def local_database_identity(dsn):
+    endpoint = urlsplit(dsn)
+    if (endpoint.scheme not in ("postgresql", "postgres")
+            or endpoint.hostname not in ("localhost", "127.0.0.1", "::1")
+            or endpoint.path != "/eatlog" or endpoint.query or endpoint.fragment):
+        raise ValueError("DATABASE_URL must identify the local eatlog database without connection options")
+    local_docker_context()
+    endpoint_port = endpoint.port or 5432
+    output = subprocess.check_output(
+        ["docker", "compose", "ps", "-q", "postgres"], cwd=ROOT, text=True, stderr=subprocess.PIPE, timeout=5,
+    ).splitlines()
+    if len(output) != 1:
+        raise ValueError("Expected one running PostgreSQL container for this checkout")
+    container = output[0]
+    ports = subprocess.check_output(
+        ["docker", "port", container, "5432/tcp"], text=True, stderr=subprocess.PIPE, timeout=5,
+    ).splitlines()
+    if not any(line.endswith(f":{endpoint_port}") for line in ports):
+        raise ValueError("DATABASE_URL port differs from local Compose PostgreSQL")
+    return subprocess.check_output(
+        ["docker", "exec", container, "psql", "-XAt", "-U", "eatlog", "-d", "eatlog",
+         "-c", "SELECT system_identifier FROM pg_control_system()"],
+        text=True, stderr=subprocess.PIPE, timeout=5,
+    ).strip()
+
+
+def check_database(conn, expected_identity):
+    row = conn.execute(
+        "SELECT current_database() AS name, system_identifier::text AS identity FROM pg_control_system()"
+    ).fetchone()
+    if row != {"name": "eatlog", "identity": expected_identity}:
+        raise ValueError("Connected database does not match local Docker PostgreSQL")
+    available = sorted((ROOT / "database/migrations").glob("[0-9]*.sql"))
+    expected = {path.name for path in available}
+    if len({path.name.split("_")[0] for path in available}) != len(expected):
+        raise ValueError("Duplicate migration numbers")
+    applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}
+    if expected != applied:
+        raise ValueError(f"Migration history differs. Pending: {sorted(expected - applied)}")
+    for relation in ("customer_store_interests", "customer_store_promotion_consents",
+                     "notifications_campaign_account_source_uq"):
+        if not conn.execute("SELECT to_regclass(%s) AS relation", (f"public.{relation}",)).fetchone()["relation"]:
+            raise ValueError(f"Missing 0044 schema object: {relation}")
+
+
+def insert(conn, table, **fields):
+    conn.execute(
+        sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+            sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, fields)),
+            sql.SQL(", ").join(sql.Placeholder() for _ in fields),
+        ),
+        list(fields.values()),
+    )
+
+
+def asset(conn, store_id, owner, root, folders, key, kind):
+    source = ROOT / "scripts/demo_reservation_images" / f"{key}-{kind}.webp"
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    image.thumbnail((960, 960))
+    asset_id = uuid4()
+    folder = root / "menu" / str(asset_id)
+    folder.mkdir(parents=True, exist_ok=False)
+    folders.append(folder)
+    full = folder / "full.webp"
+    image.save(full, "WEBP", quality=88)
+    image.thumbnail((360, 360))
+    image.save(folder / "thumb.webp", "WEBP", quality=85)
+    insert(conn, "media_assets", id=asset_id, owner_account_id=owner, store_id=store_id,
+           storage_key=f"menu/{asset_id}", mime_type="image/webp", byte_size=full.stat().st_size,
+           original_name=source.name, status="ready")
+    return asset_id
+
+
+def seed_store(conn, spec, owner, root, folders):
+    key = spec["key"]
+    store_id = stable_id(key)
+    categories = conn.execute(
+        "SELECT id FROM food_categories WHERE name=%s AND status='active' ORDER BY id LIMIT 1",
+        (spec["category"],),
+    ).fetchone()
+    if categories:
+        category = categories["id"]
+    else:
+        category = stable_id(f"category:{spec['category']}")
+        insert(conn, "food_categories", id=category, name=spec["category"], status="active")
+    insert(conn, "stores", id=store_id, name=spec["name"],
+           address=f"경기도 수원시 {spec['area']} (가상 매장)", timezone="Asia/Seoul",
+           status="active", introduction=spec["intro"], is_published=False)
+    if owner is not None:
+        insert(conn, "store_staff", id=stable_id(f"{key}:owner"), store_id=store_id,
+               account_id=owner, role_code="owner", status="active")
+    insert(conn, "store_food_categories", id=stable_id(f"{key}:category"),
+           store_id=store_id, food_category_id=category)
+    insert(conn, "store_images", id=stable_id(f"{key}:cover"), store_id=store_id,
+           asset_id=asset(conn, store_id, owner, root, folders, key, 0), display_order=0)
+    for index, (name, price) in enumerate(spec["menus"]):
+        insert(conn, "menu_items", id=stable_id(f"{key}:menu:{index}"), store_id=store_id,
+               food_category_id=category, name=name, current_price=price, currency="KRW",
+               image_asset_id=asset(conn, store_id, owner, root, folders, key, index + 1),
+               is_representative=index == 0)
+    for weekday in range(7):
+        if weekday in spec["closed"]:
+            continue
+        periods = [("open", spec["hours"])]
+        if spec["break"]:
+            periods.append(("break", spec["break"]))
+        for kind, (start, end) in periods:
+            insert(conn, "operating_hours", id=stable_id(f"{key}:{weekday}:{kind}"),
+                   store_id=store_id, weekday=weekday, period_kind=kind,
+                   starts_at=start, ends_at=end, crosses_midnight=False)
+    plan = stable_id(f"{key}:plan")
+    now = conn.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
+    insert(conn, "floor_plan_versions", id=plan, store_id=store_id, version=1,
+           status="published", canvas_width=800, canvas_height=540, effective_from=now)
+    for index, (capacity, placement) in enumerate(zip(spec["tables"], spec["layout"], strict=True)):
+        x, y, width, height, rotation, shape = placement
+        table = stable_id(f"{key}:table:{index}")
+        insert(conn, "seating_resources", id=table, store_id=store_id, resource_kind="table",
+               label=f"A{index + 1}", min_capacity=max(1, capacity - 2), max_capacity=capacity)
+        insert(conn, "floor_plan_placements", id=stable_id(f"{key}:placement:{index}"),
+               store_id=store_id, floor_plan_id=plan, resource_id=table, x=x,
+               y=y, width=width, height=height, rotation=rotation, shape_code=shape)
+    interval, duration, grace = spec["policy"]
+    insert(conn, "operating_policies", id=stable_id(f"{key}:policy"), store_id=store_id,
+           version=1, reservation_enabled=True, waitlist_enabled=True, confirmation_mode="instant",
+           booking_unit="table", slot_minutes=interval, occupancy_minutes=duration,
+           no_show_grace_minutes=grace, waitlist_call_grace_minutes=10, effective_from=now)
+    readiness = evaluate_publication_readiness(conn, store_id)
+    if not readiness["ready"]:
+        raise ValueError(f"{key}: {readiness['missing']}")
+    conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store_id,))
+    if owner is not None:
+        insert(conn, "store_publication_events", id=stable_id(f"{key}:publication"),
+               store_id=store_id, actor_account_id=owner, previous_is_published=False, new_is_published=True)
+    tomorrow = datetime.now(ZoneInfo("Asia/Seoul")).date() + timedelta(days=1)
+    for offset in range(7):
+        date = tomorrow + timedelta(days=offset)
+        result = available_slots(conn, store_id, date, 2, public_only=True)
+        if any(slot.available_table_count > 0 for slot in result.slots):
+            print(f"{spec['name']}: {date} 예약 시간 {len(result.slots)}개 확인")
+            return
+    raise ValueError(f"{key}: no bookable two-person slot in the next week")
+
+
+def snapshot(conn, store_id):
+    relations = conn.execute(
+        """SELECT table_name FROM information_schema.columns
+           WHERE table_schema='public' AND column_name='store_id' ORDER BY table_name"""
+    ).fetchall()
+    fingerprints = {}
+    for relation in relations:
+        name = relation["table_name"]
+        row = conn.execute(sql.SQL(
+            "SELECT count(*) AS count, md5(string_agg(value, '' ORDER BY value)) AS digest "
+            "FROM (SELECT md5(to_jsonb(t)::text) AS value FROM public.{} t WHERE store_id=%s) rows"
+        ).format(sql.Identifier(name)), (store_id,)).fetchone()
+        if row["count"]:
+            fingerprints[name] = row
+    store = conn.execute("SELECT md5(to_jsonb(t)::text) AS digest FROM stores t WHERE id=%s", (store_id,)).fetchone()
+    if store:
+        fingerprints["stores"] = store
+    return fingerprints
+
+
+def remove_new_assets(folders):
+    for folder in folders:
+        for variant in ("full.webp", "thumb.webp"):
+            (folder / variant).unlink(missing_ok=True)
+        folder.rmdir()
+
+
+def refresh_store(conn, spec, owner, root, record, folders, retired):
+    key = spec["key"]
+    store_id = stable_id(key)
+    conn.execute("SELECT id FROM stores WHERE id=%s FOR UPDATE", (store_id,))
+    if snapshot(conn, store_id) != record["fingerprints"] or str(root) != record["media_root"]:
+        raise ValueError(f"{key}: existing setup or activity changed; refresh refused")
+    start = len(folders)
+    replacements = [asset(conn, store_id, owner, root, folders, key, index)
+                    for index in range(len(spec["menus"]) + 1)]
+    conn.execute("UPDATE stores SET name=%s WHERE id=%s", (spec["name"], store_id))
+    conn.execute("UPDATE store_images SET asset_id=%s WHERE id=%s AND store_id=%s",
+                 (replacements[0], stable_id(f"{key}:cover"), store_id))
+    for index, replacement in enumerate(replacements[1:]):
+        conn.execute("UPDATE menu_items SET image_asset_id=%s WHERE id=%s AND store_id=%s",
+                     (replacement, stable_id(f"{key}:menu:{index}"), store_id))
+    for index, (x, y, width, height, rotation, shape) in enumerate(spec["layout"]):
+        conn.execute(
+            """UPDATE floor_plan_placements SET x=%s,y=%s,width=%s,height=%s,rotation=%s,shape_code=%s
+               WHERE id=%s AND store_id=%s""",
+            (x, y, width, height, rotation, shape, stable_id(f"{key}:placement:{index}"), store_id),
+        )
+    for old in record["assets"]:
+        asset_id = UUID(old)
+        folder = root / "menu" / str(asset_id)
+        if folder.resolve() != folder or {item.name for item in folder.iterdir()} != {"full.webp", "thumb.webp"}:
+            raise ValueError(f"{key}: old image ownership check failed")
+        conn.execute("DELETE FROM media_assets WHERE id=%s AND store_id=%s", (asset_id, store_id))
+        retired.append(folder)
+    record.update(fingerprints=snapshot(conn, store_id), photo_revision=1,
+                  assets=[folder.name for folder in folders[start:]])
+
+
+def run(args, *, specs=None, allow_unowned=False):
+    dsn = os.environ["DATABASE_URL"]
+    identity = local_database_identity(dsn)
+    root = media_root()
+    manifest_path = MANIFEST_DIR / f"reservation-stores-{identity}.json"
+    pending = manifest_path.with_suffix(".pending")
+    manifest = {}
+    folders = []
+    cleanup_folders = []
+    committed = False
+    pending_created = False
+    added = 0
+    retained = 0
+    try:
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            check_database(conn, identity)
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (478224785124,))
+            if pending.exists():
+                raise ValueError("Unresolved seed manifest; inspect database and media before retrying")
+            if manifest_path.exists():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if args.cleanup:
+                if not manifest:
+                    raise ValueError("No recorded seed data for this database")
+                for key in args.cleanup:
+                    record = manifest[key]
+                    store_id = stable_id(key)
+                    conn.execute("SELECT id FROM stores WHERE id=%s FOR UPDATE", (store_id,))
+                    current = snapshot(conn, store_id)
+                    if current != record["fingerprints"] or set(current) - {"stores", *OWNED_TABLES}:
+                        raise ValueError(f"{key}: store has changes or related activity; cleanup refused")
+                    for asset_id in record["assets"]:
+                        folder = root / "menu" / str(UUID(asset_id))
+                        if str(root) != record["media_root"] or folder.resolve() != folder or set(
+                            item.name for item in folder.iterdir()
+                        ) != {"full.webp", "thumb.webp"}:
+                            raise ValueError(f"{key}: media ownership check failed")
+                        cleanup_folders.append(folder)
+                    if args.apply:
+                        for table in OWNED_TABLES:
+                            conn.execute(sql.SQL("DELETE FROM {} WHERE store_id=%s").format(
+                                sql.Identifier(table)), (store_id,))
+                        conn.execute("DELETE FROM stores WHERE id=%s", (store_id,))
+                        for category in record.get("seed_categories", []):
+                            conn.execute(
+                                """DELETE FROM food_categories c WHERE id=%s
+                                   AND NOT EXISTS (SELECT 1 FROM store_food_categories WHERE food_category_id=c.id)
+                                   AND NOT EXISTS (SELECT 1 FROM menu_items WHERE food_category_id=c.id)
+                                   AND NOT EXISTS (SELECT 1 FROM food_categories WHERE parent_id=c.id)""",
+                                (category,),
+                            )
+                        del manifest[key]
+                    print(f"{key}: cleanup checks passed")
+            else:
+                data = specs if specs is not None else json.loads(args.data.read_text(encoding="utf-8"))
+                keys = [spec["key"] for spec in data]
+                if not keys or len(keys) != len(set(keys)):
+                    raise ValueError("Dataset must contain unique store keys")
+                if args.owner is not None and not conn.execute(
+                    "SELECT 1 FROM accounts WHERE id=%s AND status='active'", (args.owner,)
+                ).fetchone():
+                    raise ValueError("Choose an existing active local account with --owner")
+                for spec in data:
+                    key = spec["key"]
+                    existing = conn.execute("SELECT 1 FROM stores WHERE id=%s", (stable_id(key),)).fetchone()
+                    if existing:
+                        if key not in manifest:
+                            raise ValueError(f"{key}: existing ID has no seed ownership record")
+                        record = manifest[key]
+                        if args.refresh_photos_and_layout and not record.get("photo_revision"):
+                            if args.apply:
+                                refresh_store(conn, spec, args.owner, root, record, folders, cleanup_folders)
+                            print(f"{key}: {'refreshed' if args.apply else 'would refresh'}")
+                        else:
+                            print(f"{key}: 이미 등록된 매장 · 유지")
+                            retained += 1
+                    elif key in manifest:
+                        raise ValueError(f"{key}: ownership record exists but store is missing")
+                    elif args.refresh_photos_and_layout:
+                        raise ValueError(f"{key}: refresh requires an existing owned store")
+                    elif args.apply:
+                        if args.owner is None and not allow_unowned:
+                            raise ValueError("신규 등록에 사용할 활성 계정을 지정해 주세요.")
+                        start = len(folders)
+                        seed_store(conn, spec, args.owner, root, folders)
+                        manifest[key] = {
+                            "fingerprints": snapshot(conn, stable_id(key)), "media_root": str(root),
+                            "assets": [folder.name for folder in folders[start:]],
+                            "seed_categories": [str(stable_id(f"category:{spec['category']}"))],
+                            "photo_revision": 1,
+                        }
+                        added += 1
+                    else:
+                        print(f"{key}: would add")
+            if args.apply and (folders or cleanup_folders):
+                MANIFEST_DIR.mkdir(exist_ok=True)
+                with pending.open("x", encoding="utf-8") as handle:
+                    pending_created = True
+                    json.dump(manifest, handle, ensure_ascii=False, indent=2)
+                conn.commit()
+                committed = True
+                pending.replace(manifest_path)
+                if cleanup_folders:
+                    remove_new_assets(cleanup_folders)
+    except Exception:
+        if not committed:
+            remove_new_assets(folders)
+            if pending_created:
+                pending.unlink()
+        raise
+    return added, retained
+
+
+def register_development_stores():
+    specs = []
+    for path in sorted((ROOT / "scripts").glob("demo_reservation_stores*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError(f"{path.name}: expected a list of store specifications")
+        specs.extend(data)
+    args = argparse.Namespace(owner=None, apply=True, cleanup=None, refresh_photos_and_layout=False)
+    return run(args, specs=specs, allow_unowned=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=ROOT / "scripts/demo_reservation_stores.json")
+    parser.add_argument("--owner", type=UUID)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cleanup", nargs="+", metavar="KEY")
+    mode.add_argument("--refresh-photos-and-layout", action="store_true")
+    parser.add_argument("--apply", action="store_true", help="Perform changes instead of previewing")
+    run(parser.parse_args())

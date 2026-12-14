@@ -2,7 +2,7 @@ import { resizeEdges, useFloatingChatPosition } from './use-floating-chat-positi
 import { PosGlyph } from './pos-ui';
 import React from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, IconButton,
+  Alert, Box, Button, Card, CardContent, Dialog, DialogContent, DialogTitle, IconButton,
   Paper, Stack, TextField, Typography,
 } from '@mui/material';
 import { type CurrentUser, type StoreAccess } from './auth-client';
@@ -24,6 +24,7 @@ import { CustomerAccountPage } from './customer-account-page';
 import { CustomerNotifications } from './customer-notifications';
 import { CustomerBenefits, openCampaign } from './customer-benefits';
 import { CustomerInterestStores } from './customer-store-interest';
+import { CustomerMyComplaints } from './customer-my-complaints';
 import { CustomerBookingFlow } from './customer-booking-flow';
 import type { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { CustomerVisitHistory } from './customer-visit-history';
@@ -86,7 +87,7 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     finally { setRegistering(false); }
   };
   if (['search', 'detail', 'reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'].includes(page)) {
-    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />;
+    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} customerName={user?.account.display_name} />;
   }
   if (page === 'ai') return <Box className="customer-screen" sx={{ height: '100dvh', maxWidth: 480, mx: 'auto', display: 'flex', flexDirection: 'column', bgcolor: '#fff' }}>
     <Stack component="header" direction="row" alignItems="center" sx={{ minHeight: 58, borderBottom: '1px solid #e7ecf1', px: 1.5, position: 'relative' }}>
@@ -97,8 +98,8 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     {chatRecoveryError && <Alert severity="warning">대화는 삭제됐지만 남은 기록을 불러오지 못했어요. 대화 기록에서 다시 선택해 주세요.</Alert>}
     {user ? <AiChat key={user.account.id} accountId={user.account.id} newChatRequest={newChatRequest} sessionRequest={customerChatRequest} mode="customer" externalBusy={deletingCustomerChat} onSessionStateChange={setCustomerChatState} onStoreNavigate={onAiStoreNavigate} onCustomerNavigate={go} onLogin={() => go('login')} /> : <Box sx={{ p: 3 }}><Alert severity="info">로그인 후 AI 챗봇을 사용할 수 있습니다.</Alert><Button onClick={() => go('login')}>로그인</Button></Box>}
   </Box>;
-  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심사 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
-  const subtitle: Partial<Record<WorkPage, string>> = { history: '방문이 확인된 매장과 이용 내역을 모아봤어요.', account: '계정과 EatLog 이용 정보를 관리하세요.', notifications: '예약·웨이팅과 매장 소식을 모아 보여드려요.', coupons: '매장에서 받은 이벤트와 쿠폰을 확인하세요.', membership: '매장별 회원 혜택과 적립 내역을 확인하세요.', preferences: '관심 매장과 매장별 이벤트 알림 수신을 관리하세요.', support: '매장 이용 중 불편했던 점을 알려주세요.' };
+  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심매장 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
+  const subtitle: Partial<Record<WorkPage, string>> = { history: '방문이 확인된 매장과 이용 내역을 모아봤어요.', account: '계정과 EatLog 이용 정보를 관리하세요.', notifications: '예약·웨이팅과 매장 소식을 모아 보여드려요.', coupons: '매장에서 받은 이벤트와 쿠폰을 확인하세요.', membership: '매장별 회원 혜택과 적립 내역을 확인하세요.', preferences: '관심 매장과 매장별 이벤트 알림 수신을 관리하세요.', support: '매장에 남긴 불편 사항과 매장 답변을 모아 보여드려요.' };
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
     <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: page === 'account' ? 1.5 : .6 }}>{title[page]}</Typography>{page !== 'account' && subtitle[page] && <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page]}</Typography>}
@@ -106,8 +107,8 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     {page === 'notifications' && <CustomerNotifications onOpen={(target, item) => { if (target === 'coupons') openCampaign(item.source_id); go(target); }} />}
     {page === 'coupons' && <CustomerBenefits mode="coupons" onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />}
     {page === 'membership' && <CustomerBenefits mode="membership" />}
-    {page === 'preferences' && <><CustomerInterestStores onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} /><CustomerPreferences /></>}
-    {page === 'support' && <CustomerSupport />}
+    {page === 'preferences' && <><CustomerInterestStores onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} onExplore={() => go('search')} /><CustomerPreferences /></>}
+    {page === 'support' && <CustomerMyComplaints onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} onSearch={() => go('search')} />}
     {page === 'account' && <CustomerAccountPage user={user} stores={stores} go={go} onEnterStore={onEnterStore} onLogout={onLogout} />}
     {page === 'store-select' && <>{section('접근 가능한 매장', <Alert severity="info">로그인한 계정의 현재 소속 매장입니다. 이용할 매장을 직접 선택해 주세요.</Alert>)}{stores.map((store) => <Card key={store.store_id} variant="outlined" sx={{ mb: 1 }}><CardContent><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography fontWeight={800}>{store.name}</Typography><Typography variant="body2" color="text.secondary">역할: {store.role_code}</Typography></Box><Button variant="contained" onClick={() => void onSelectStore(store.store_id)}>이 매장 열기</Button></Stack></CardContent></Card>)}</>}
     {page === 'store-register' && <>{section('매장 등록', <Alert severity="info">가상 매장을 등록하면 소유자 권한으로 CRM에 들어갑니다. 등록 직후 고객 화면에는 공개되지 않습니다.</Alert>)}<Box component="form" onSubmit={(event: React.FormEvent<HTMLFormElement>) => void submitRegistration(event)}><TextField required fullWidth name="store_name" label="매장명" placeholder="예: 우리 매장" inputProps={{ maxLength: 120 }} sx={{ mb: 1.5 }} /><TextField required fullWidth name="address" label="주소" placeholder="도로명 주소를 입력하세요" sx={{ mb: 1.5 }} />{notice && <Alert severity="error" sx={{ mb: 1.5 }}>{notice}</Alert>}<Button fullWidth type="submit" variant="contained" disabled={registering}>{registering ? '등록 중…' : '매장 등록하고 CRM 열기'}</Button></Box></>}
@@ -328,30 +329,20 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
   );
 }
 
-// 관심사 저장 API가 아직 없어 선택은 화면에서만 바뀐다. 저장된 것처럼 보이지 않게 저장 버튼을 막아 둔다.
+// 관심 음식·방문 시간(C11 원래 범위)은 저장 API가 없다. 고를 수 있게 두면 저장된 것처럼 오해하므로
+// 선택지는 미리보기로만 보여 주고 `준비 중`으로 표시한다(저장 버튼 없음).
 function CustomerPreferences() {
-  const [foods, setFoods] = React.useState<string[]>([]);
-  const [times, setTimes] = React.useState<string[]>([]);
-  const toggle = (setter: React.Dispatch<React.SetStateAction<string[]>>, value: string) => setter((list) => list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
-  const chips = (options: string[], selected: string[], setter: React.Dispatch<React.SetStateAction<string[]>>) => <Stack direction="row" flexWrap="wrap" gap={1}>{options.map((option) => <Chip key={option} label={option} clickable color={selected.includes(option) ? 'primary' : 'default'} aria-pressed={selected.includes(option)} onClick={() => toggle(setter, option)} />)}</Stack>;
-  return <>
-    <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1 }}>관심 음식</Typography>
-    <Box sx={{ mb: 2.5 }}>{chips(['한식', '중식', '일식', '양식', '카페', '분식', '디저트'], foods, setFoods)}</Box>
-    <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1 }}>방문 선호 시간</Typography>
-    <Box sx={{ mb: 2.5 }}>{chips(['점심', '저녁', '주말'], times, setTimes)}</Box>
-    <Alert severity="info" sx={{ mb: 1.5 }}>관심사 저장은 아직 연결되지 않아 선택 내용이 저장되지 않아요.</Alert>
-    <Button variant="contained" disabled>저장하기 (준비 중)</Button>
-  </>;
-}
-
-// 불편 접수 API가 아직 없어 입력은 받되 접수 버튼은 막아 둔다.
-function CustomerSupport() {
-  return <>
-    <TextField fullWidth label="문의 유형" placeholder="예약 · 웨이팅 · 매장 이용" size="small" sx={{ mb: 1.5 }} />
-    <TextField fullWidth label="내용" placeholder="불편 사항을 입력해 주세요." multiline minRows={3} size="small" sx={{ mb: 1.5 }} />
-    <Alert severity="info" sx={{ mb: 1.5 }}>불편 접수는 아직 연결되지 않아 내용이 저장되지 않아요.</Alert>
-    <Button variant="contained" disabled sx={{ mb: 3 }}>접수하기 (준비 중)</Button>
-    <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1 }}>접수 내역</Typography>
-    <Alert severity="info">접수 내용과 매장 답변 상태가 여기에 표시됩니다.</Alert>
-  </>;
+  const preview = (options: string[]) => <Stack direction="row" flexWrap="wrap" gap={0.75}>{options.map((option) => <Box key={option} component="span"
+    sx={{ px: 1.5, py: 0.6, borderRadius: 99, border: '1px solid #E2E8F0', fontSize: 13, fontWeight: 600, color: '#94A3B8', bgcolor: '#fff' }}>{option}</Box>)}</Stack>;
+  return <Box component="section" aria-labelledby="taste-title" sx={{ pt: 2.5, borderTop: '8px solid #F5F7FA', mx: -2, px: 2 }}>
+    <Stack direction="row" alignItems="center" gap={0.75} sx={{ mb: 0.5 }}>
+      <Typography id="taste-title" sx={{ fontSize: 17, fontWeight: 800, letterSpacing: '-0.02em' }}>취향 설정</Typography>
+      <Box component="span" sx={{ px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: '#F5F7FA', color: '#64748B' }}>준비 중</Box>
+    </Stack>
+    <Typography sx={{ mb: 2, fontSize: 12.5, color: '#64748B' }}>좋아하는 음식과 방문 시간을 고르면 맞춤 추천에 쓰일 예정이에요.</Typography>
+    <Typography sx={{ mb: 1, fontSize: 13, fontWeight: 700, color: '#64748B' }}>관심 음식</Typography>
+    <Box sx={{ mb: 2 }}>{preview(['한식', '중식', '일식', '양식', '카페', '분식', '디저트'])}</Box>
+    <Typography sx={{ mb: 1, fontSize: 13, fontWeight: 700, color: '#64748B' }}>방문 선호 시간</Typography>
+    {preview(['점심', '저녁', '주말'])}
+  </Box>;
 }

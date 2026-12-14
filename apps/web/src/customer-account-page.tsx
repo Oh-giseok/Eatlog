@@ -36,18 +36,20 @@ function useAccountSummary(enabled: boolean) {
 const Chevron = () => <Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText }}>›</Typography>;
 const SoonTag = () => <Box component="span" sx={{ ml: 0.75, px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: customerColors.secondaryBackground, color: customerColors.secondaryText }}>준비 중</Box>;
 
-type RowIcon = 'membership' | 'coupon' | 'heart' | 'link' | 'store';
+type RowIcon = 'membership' | 'coupon' | 'heart' | 'link' | 'store' | 'support';
 const rowIconPaths: Record<RowIcon, React.ReactNode> = {
   // 멤버십: 왕관
   membership: <><path d="M4 8.5 7.5 12 12 5.5 16.5 12 20 8.5 18.5 18h-13Z" /><path d="M5.5 18h13" /></>,
   // 쿠폰: % 티켓
   coupon: <><path d="M3.5 8a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1.5a2.5 2.5 0 0 0 0 5V16a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-1.5a2.5 2.5 0 0 0 0-5Z" /><path d="m9.5 14.5 5-5" /><circle cx="9.75" cy="9.75" r=".6" fill="currentColor" /><circle cx="14.25" cy="14.25" r=".6" fill="currentColor" /></>,
-  // 관심사·홍보 수신: 확성기
+  // 관심매장·홍보 수신: 확성기
   heart: <><path d="M4 10v4a1 1 0 0 0 1 1h2l6 4V5L7 9H5a1 1 0 0 0-1 1Z" /><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11" /></>,
   // 로그인 수단 연결: 열쇠
   link: <><circle cx="8" cy="12" r="3.5" /><path d="M11.5 12H20M17 12v3M20 12v2.5" /></>,
   // 매장: 차양 있는 가게
   store: <><path d="M4 9h16l-1.5-4.5h-13Z" /><path d="M4 9a2.67 2.67 0 0 0 5.33 0 2.67 2.67 0 0 0 5.34 0A2.67 2.67 0 0 0 20 9" /><path d="M5.5 12v7.5h13V12M10 19.5V15h4v4.5" /></>,
+  // 불편 접수·처리 결과: 말풍선
+  support: <><path d="M4.5 5.5h15v10h-9l-4 3.5v-3.5h-2Z" /><path d="M12 8.5v3M12 13.5h.01" /></>,
 };
 const rowIconColor: Record<RowIcon, string> = {
   membership: '#FF9F1C',
@@ -55,6 +57,7 @@ const rowIconColor: Record<RowIcon, string> = {
   heart: '#7C5CFF',
   link: '#1DB989',
   store: '#2F7BFF',
+  support: '#F08C00',
 };
 
 function MenuRow({ icon, label, onClick, soon, trailing, danger }: { icon?: RowIcon; label: string; onClick: () => void; soon?: boolean; trailing?: React.ReactNode; danger?: boolean }) {
@@ -118,8 +121,12 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
       <MenuRow icon="coupon" label="이벤트 · 쿠폰" onClick={() => go('coupons')} />
     </MenuGroup>
 
+    <MenuGroup title="고객 지원">
+      <MenuRow icon="support" label="불편 접수 · 처리 결과" onClick={() => go('support')} />
+    </MenuGroup>
+
     <MenuGroup title="설정">
-      <MenuRow icon="heart" label="관심사 · 홍보 수신" soon onClick={() => go('preferences')} />
+      <MenuRow icon="heart" label="관심매장 · 홍보 수신" onClick={() => go('preferences')} />
       <Box>
         <MenuRow icon="link" label="로그인 수단 연결" onClick={() => setLinkOpen((open) => !open)} trailing={<Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText, transform: linkOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}>›</Typography>} />
         <Collapse in={linkOpen}>

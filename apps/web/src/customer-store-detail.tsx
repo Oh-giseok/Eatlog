@@ -1,10 +1,11 @@
 import React from 'react';
-import { Alert, Box, Button, ButtonBase, Chip, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
 import { Swiper, SwiperSlide } from 'swiper/react';
+import type { Swiper as SwiperInstance } from 'swiper';
 import 'swiper/css';
 import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
-import { StoreInterestButton } from './customer-store-interest';
+import { StoreInterestHeart, StoreInterestToast, useStoreInterest } from './customer-store-interest';
 
 // C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
@@ -87,16 +88,19 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <Typography fontWeight={800} sx={{ fontSize: 17, letterSpacing: '-0.02em', mb: 1.25 }}>{children}</Typography>;
 }
 
-export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAddress, waitlistParty, onWaitlistPartyChange, waitlistAvailable, waitlistReason, waitlistChecking, waitlistCheckError, onWaitlistRetry, onReserve, onWaiting }: {
+export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAddress, waitlistParty, onWaitlistPartyChange, waitlistAvailable, waitlistReason, waitlistChecking, waitlistCheckError, onWaitlistRetry, onReserve, onWaiting, onInterestSettings }: {
   detail: CustomerStoreDetailData | null; loading: boolean; fallbackName: string; fallbackAddress: string;
   waitlistParty: number; onWaitlistPartyChange: (value: number) => void; waitlistAvailable: boolean; waitlistReason: string | null;
   waitlistChecking: boolean; waitlistCheckError: boolean; onWaitlistRetry: () => void;
-  onReserve: () => void; onWaiting: () => void;
+  onReserve: () => void; onWaiting: () => void; onInterestSettings?: () => void;
 }) {
   const [tab, setTab] = React.useState<TabKey>('home');
   const [mode, setMode] = React.useState<'reservation' | 'waiting'>('reservation');
   const [reviews, setReviews] = React.useState<PublicReview[] | null>(null);
   const [heroIndex, setHeroIndex] = React.useState(0);
+  const [gallery, setGallery] = React.useState<{ sources: string[]; index: number } | null>(null);
+  const [galleryIndex, setGalleryIndex] = React.useState(0);
+  const gallerySwiper = React.useRef<SwiperInstance | null>(null);
   const [policy, setPolicy] = React.useState<BookingPolicy | null>(null);
 
   React.useEffect(() => {
@@ -128,12 +132,17 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
   const storeImages = (detail?.image_urls ?? []).map((url) => `/api${url}`);
   const menuImages = (detail?.menu ?? []).filter((item) => item.image_url).map((item) => `/api${item.image_url}`);
   const heroImages = Array.from(new Set([...storeImages, ...menuImages])).slice(0, 10);
+  const openGallery = (sources: string[], index: number) => {
+    setGalleryIndex(index);
+    setGallery({ sources, index });
+  };
   const photoCount = storeImages.length + reviewPhotos.length;
   const hours = detail ? todayHours(detail) : null;
   const name = detail?.name ?? fallbackName;
   const waitlistOff = detail?.waitlist_enabled === false;
   const waitlistUnavailable = waitlistOff || !waitlistAvailable;
   const waitlistNotice = waitlistOff ? '이 매장은 현재 웨이팅을 운영하지 않아요.' : waitlistChecking ? '웨이팅 가능 여부를 확인하고 있어요.' : waitlistCheckError ? '웨이팅 가능 여부를 확인하지 못했어요.' : waitlistReason;
+  const interest = useStoreInterest(detail?.id, onInterestSettings);
   const disabledButton = { '&.Mui-disabled': { bgcolor: customerColors.secondaryBackground, color: customerColors.disabledText, borderColor: customerColors.border } };
 
   return <Box sx={{ mx: -2, mt: '-12px', pb: 4 }}>
@@ -142,7 +151,9 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
       {heroImages.length ? <>
         <Swiper key={detail?.id} slidesPerView={1} allowTouchMove={heroImages.length > 1} grabCursor={heroImages.length > 1} onSlideChange={(swiper) => setHeroIndex(swiper.activeIndex)} onSwiper={() => setHeroIndex(0)} style={{ height: '100%' }} aria-label={`${name} 사진`}>
           {heroImages.map((src, index) => <SwiperSlide key={src}>
-            <Box component="img" src={src} alt={`${name} 사진 ${index + 1}`} loading={index === 0 ? 'eager' : 'lazy'} draggable={false} sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+            <ButtonBase aria-label={`${name} 사진 ${index + 1} 확대`} onClick={() => openGallery(heroImages, index)} sx={{ width: '100%', height: '100%', cursor: 'zoom-in' }}>
+              <Box component="img" src={src} alt={`${name} 사진 ${index + 1}`} loading={index === 0 ? 'eager' : 'lazy'} draggable={false} sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+            </ButtonBase>
           </SwiperSlide>)}
         </Swiper>
         {heroImages.length > 1 && <Box aria-live="polite" sx={{ position: 'absolute', right: 12, bottom: 12, zIndex: 2, px: 1.1, py: 0.35, borderRadius: 999, bgcolor: 'rgba(16,40,65,0.55)', color: '#fff', fontSize: 12, fontWeight: 700, letterSpacing: '0.02em', pointerEvents: 'none' }}>{heroIndex + 1} / {heroImages.length}</Box>}
@@ -154,10 +165,10 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 
     {/* 기본 정보 */}
     <Box sx={{ px: 2, pt: 2.25, pb: 2 }}>
-      <Stack direction="row" alignItems="flex-start" gap={1}>
+              <Stack direction="row" alignItems="flex-start" gap={1}>
         <Typography component="h1" fontWeight={800} sx={{ flex: 1, minWidth: 0, fontSize: 22, letterSpacing: '-0.03em' }}>{name}</Typography>
-        {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 버튼. 데모·카카오 매장은 이 상세 데이터가 없어 표시되지 않는다. */}
-        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestButton storeId={detail.id} storeName={detail.name} /></Box>}
+        {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 하트. 데모·카카오 매장은 상세 데이터가 없어 표시되지 않는다. */}
+        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestHeart state={interest} storeName={detail.name} /></Box>}
       </Stack>
       <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ mt: 0.75, columnGap: 0.75, fontSize: 14 }}>
         {rating !== null ? <>
@@ -165,6 +176,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
           <ButtonBase onClick={() => setTab('review')} sx={{ fontSize: 14, color: customerColors.secondaryText, textDecoration: 'underline', textUnderlineOffset: 3 }}>리뷰 {reviewCount.toLocaleString('ko-KR')}개 ›</ButtonBase>
         </> : <Typography component="span" sx={{ color: customerColors.secondaryText, fontSize: 14 }}>{reviews ? '아직 리뷰가 없어요' : '리뷰 확인 중…'}</Typography>}
       </Stack>
+      <StoreInterestToast state={interest} />
       {detail?.introduction && <Typography sx={{ mt: 1.5, fontSize: 14, color: customerColors.text, whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{detail.introduction}</Typography>}
       <Stack spacing={0.75} sx={{ mt: 1.75, fontSize: 14 }}>
         <Stack direction="row" gap={1}><Typography sx={{ width: 20, flexShrink: 0, fontSize: 14 }} aria-hidden>📍</Typography><Typography sx={{ fontSize: 14 }}>{detail?.address ?? fallbackAddress}</Typography></Stack>
@@ -211,14 +223,16 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 
       {tab === 'menu' && detail && <>
         <SectionTitle>메뉴 {detail.menu.length}</SectionTitle>
-        {detail.menu.length ? <MenuList items={detail.menu} /> : <Typography variant="body2" color="text.secondary">등록된 메뉴가 없어요.</Typography>}
+        {detail.menu.length ? <MenuList items={detail.menu} onPhoto={(url) => openGallery(menuImages, menuImages.indexOf(url))} /> : <Typography variant="body2" color="text.secondary">등록된 메뉴가 없어요.</Typography>}
       </>}
 
       {tab === 'photo' && <>
         <SectionTitle>사진</SectionTitle>
         {photoCount === 0 ? <Typography variant="body2" color="text.secondary">아직 등록된 사진이 없어요.</Typography>
           : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '3px', borderRadius: 2, overflow: 'hidden' }}>
-            {storeImages.map((src) => <Box key={src} component="img" src={src} alt="매장 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />)}
+            {storeImages.map((src, index) => <ButtonBase key={src} aria-label={`매장 사진 ${index + 1} 확대`} onClick={() => openGallery(storeImages, index)} sx={{ cursor: 'zoom-in' }}>
+              <Box component="img" src={src} alt="매장 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />
+            </ButtonBase>)}
             {reviewPhotos.map((id) => <Box key={id} component="img" src={`/api/review-images/${encodeURIComponent(id)}/thumb`} alt="방문 리뷰 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />)}
           </Box>}
       </>}
@@ -255,10 +269,34 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
       </Stack>
     </Box>
     <Box sx={{ height: 72 }} />
+    <Dialog open={gallery !== null} onClose={() => setGallery(null)} fullWidth maxWidth="md" aria-labelledby="store-photo-title"
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowLeft') gallerySwiper.current?.slidePrev();
+        if (event.key === 'ArrowRight') gallerySwiper.current?.slideNext();
+      }}>
+      {gallery && <>
+        <DialogTitle id="store-photo-title" sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+          {name} 사진 <Button onClick={() => setGallery(null)} autoFocus>닫기</Button>
+        </DialogTitle>
+        <DialogContent sx={{ px: { xs: 1, sm: 2 } }}>
+          <Swiper initialSlide={gallery.index} onSwiper={(swiper) => { gallerySwiper.current = swiper; }}
+            onSlideChange={(swiper) => setGalleryIndex(swiper.activeIndex)} allowTouchMove={gallery.sources.length > 1}>
+            {gallery.sources.map((src, index) => <SwiperSlide key={`${src}:${index}`}>
+              <Box component="img" src={src.replace(/\/thumb$/, '/full')} alt={`확대 사진 ${index + 1}`} sx={{ display: 'block', width: '100%', height: 'min(60dvh, 600px)', objectFit: 'contain', bgcolor: customerColors.secondaryBackground }} />
+            </SwiperSlide>)}
+          </Swiper>
+          {gallery.sources.length > 1 && <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 1 }}>
+            <Button disabled={galleryIndex === 0} onClick={() => gallerySwiper.current?.slidePrev()}>이전 사진</Button>
+            <Typography variant="body2" aria-live="polite">{galleryIndex + 1} / {gallery.sources.length}</Typography>
+            <Button disabled={galleryIndex === gallery.sources.length - 1} onClick={() => gallerySwiper.current?.slideNext()}>다음 사진</Button>
+          </Stack>}
+        </DialogContent>
+      </>}
+    </Dialog>
   </Box>;
 }
 
-function MenuList({ items }: { items: CustomerStoreDetailData['menu'] }) {
+function MenuList({ items, onPhoto }: { items: CustomerStoreDetailData['menu']; onPhoto: (url: string) => void }) {
   return <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>
     {items.map((item) => <Stack key={item.id} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.5 }}>
       <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -266,7 +304,9 @@ function MenuList({ items }: { items: CustomerStoreDetailData['menu'] }) {
         {item.description && <Typography sx={{ fontSize: 13, color: customerColors.secondaryText, mt: 0.25 }} noWrap>{item.description}</Typography>}
         <Typography fontWeight={800} sx={{ fontSize: 15, mt: 0.5 }}>{priceText(item.price, item.currency)}</Typography>
       </Box>
-      {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 72, height: 72, borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }} />}
+      {item.image_url && <ButtonBase aria-label={`${item.name} 사진 확대`} onClick={() => onPhoto(`/api${item.image_url}`)} sx={{ flexShrink: 0, borderRadius: '10px', cursor: 'zoom-in' }}>
+        <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 72, height: 72, borderRadius: '10px', objectFit: 'cover' }} />
+      </ButtonBase>}
     </Stack>)}
   </Stack>;
 }

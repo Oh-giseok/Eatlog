@@ -20,7 +20,7 @@ export type FloorElement = { id: string; kind: ElementKind; name: string; x: num
 export const elementDragType = 'application/x-eatlog-floor-element';
 const tools = [...spaceTools, ...drawingTools];
 export const isElementKind = (value: string): value is ElementKind => tools.some(([kind]) => kind === value);
-const insertableKinds = ['zone', 'line', 'dashed', 'thick', 'curve', 'dashedCurve'] as const;
+const insertableKinds = ['zone', 'wall', 'window', 'line', 'dashed', 'thick', 'curve', 'dashedCurve'] as const;
 export const isInsertableKind = (value: string): value is ElementKind => insertableKinds.some((kind) => kind === value);
 const isCurve = (kind: ElementKind) => kind === 'curve' || kind === 'dashedCurve';
 const isLine = (kind: ElementKind) => isCurve(kind) || ['wall', 'partition', 'line', 'dashed', 'arrow', 'window', 'thick'].includes(kind);
@@ -40,7 +40,7 @@ export function newFloorElement(kind: ElementKind, canvasWidth: number, canvasHe
 export function FloorElementTools({ onAdd, disabled }: { onAdd: (kind: ElementKind) => void; disabled: boolean }) {
   return <Stack spacing={1.5} sx={{ mt: 2, p: 1.5, bgcolor: '#F7F9FD', border: '1px solid #DEE6F3', borderRadius: 2 }}>
       <Typography component="h3" fontWeight={850}>배치도 구성 요소</Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: { xs: .4, sm: .75 } }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(4, minmax(0, 1fr))', md: 'repeat(8, minmax(0, 1fr))' }, gap: { xs: .4, sm: .75 } }}>
         {tools.filter(([kind]) => isInsertableKind(kind)).map(([kind, name, path]) => <Button key={kind} variant="outlined" disabled={disabled} draggable={!disabled}
           aria-label={`${name} 추가`} onClick={() => onAdd(kind)} onDragStart={(event) => {
             event.dataTransfer.setData(elementDragType, kind);
@@ -68,6 +68,14 @@ export function FloorElementGraphic({ item }: { item: FloorElement }) {
   </>;
 }
 
+export function PublishedFloorElements({ elements, width, height }: { elements?: FloorElement[] | null; width: number; height: number }) {
+  return <>{elements?.map(item => <Box key={item.id} data-floor-element={item.kind} sx={{
+    position: 'absolute', left: `${item.x / width * 100}%`, top: `${item.y / height * 100}%`,
+    width: `${item.width / width * 100}%`, height: `${item.height / height * 100}%`,
+    transform: `rotate(${item.rotation}deg)`, pointerEvents: 'none',
+  }}><FloorElementGraphic item={item} /></Box>)}</>;
+}
+
 export function FloorElementFields({ item, canvasWidth, canvasHeight, onChange }: {
   item: FloorElement; canvasWidth: number; canvasHeight: number; onChange: (change: Partial<FloorElement>) => void;
 }) {
@@ -78,7 +86,7 @@ export function FloorElementFields({ item, canvasWidth, canvasHeight, onChange }
     ...(isCurve(item.kind) ? [['bend', '굽은 정도', -100, 100] as const] : []),
   ] as const;
   return <Stack spacing={1.5}>
-    <Typography fontWeight={800}>{toolName(item.kind)} · 이 탭에서만 편집</Typography>
+    <Typography fontWeight={800}>{toolName(item.kind)}</Typography>
     <TextField size="small" label={item.kind === 'zone' ? '구역 이름' : '요소 이름'} value={item.name} inputProps={{ maxLength: 100 }} onChange={(event) => onChange({ name: event.target.value })} />
     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 1 }}>
       {fields.map(([key, label, min, max]) => <TextField key={key} size="small" label={label} type="number" value={item[key] ?? 75}
@@ -94,7 +102,12 @@ export function floorElementStorageKey(storeId: string) {
 
 export function loadFloorElements(storeId: string): FloorElement[] {
   try {
-    const rows: unknown = JSON.parse(sessionStorage.getItem(floorElementStorageKey(storeId)) ?? '[]');
+    const key = floorElementStorageKey(storeId);
+    const source = sessionStorage.getItem(key);
+    if (source) {
+      try { localStorage.setItem(`${key}.backup`, source); } catch { /* The existing session copy is still available. */ }
+    }
+    const rows: unknown = JSON.parse(source ?? localStorage.getItem(`${key}.backup`) ?? '[]');
     return Array.isArray(rows) ? rows.filter((item) => item && typeof item.id === 'string' && isElementKind(item.kind)
       && typeof item.name === 'string' && /^#[0-9a-f]{6}$/i.test(item.color)
       && ['x', 'y', 'width', 'height', 'rotation', 'stroke'].every((key) => Number.isFinite(item[key]))

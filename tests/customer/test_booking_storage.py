@@ -102,6 +102,64 @@ class BookingStorageTests(unittest.TestCase):
             (uuid4(), self.store, table, self.plan, reservation, self.start, self.end),
         )
 
+    def test_floor_plan_elements_publish_with_round_table_without_releasing_allocations(self):
+        table = self.add_table("A", 1, 4)
+        self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))
+        self.conn.execute("UPDATE floor_plan_versions SET status='published',effective_from=now()-interval '1 day' WHERE id=%s", (self.plan,))
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=30 WHERE id=%s", (self.policy,))
+        self.conn.execute(
+            """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+               VALUES (%s,%s,4,'open','17:00','23:00',false)""", (uuid4(), self.store),
+        )
+        self.conn.execute(
+            "INSERT INTO store_staff(id,store_id,account_id,role_code,status) VALUES (%s,%s,%s,'owner','active')",
+            (uuid4(), self.store, self.owner),
+        )
+        self.add_allocation(self.conn, self.add_reservation(), table)
+        base = f"/stores/{self.store}"
+        elements = [
+            {"id": kind, "kind": kind, "name": "", "x": 0, "y": 5, "width": 20, "height": 10,
+             "rotation": 20, "color": "#405671", "stroke": 2,
+             **({"bend": 60} if kind.endswith("urve") else {})}
+            for kind in ("wall", "window", "zone", "line", "dashed", "curve", "dashedCurve")
+        ]
+        placement = {"table_id": str(table), "x": 30, "y": 30, "width": 25, "height": 25,
+                     "rotation": 30, "shape_code": "round"}
+        with patch.dict(app.dependency_overrides, {auth.current_account: lambda: {"id": self.owner}}), \
+                patch.object(auth, "service_connection", side_effect=lambda: nullcontext(self.conn)):
+            client = TestClient(app)
+            self.addCleanup(client.close)
+            # Reuse the open test transaction across route savepoints.
+            draft = client.post(f"{base}/settings/floor-plans/drafts", json={"canvas_width": 100, "canvas_height": 100})
+            self.assertEqual(draft.status_code, 201, draft.text)
+            plan_id = draft.json()["floor_plan_id"]
+            route = f"{base}/settings/floor-plans/{plan_id}"
+            invalid = client.put(f"{route}/placements", json={"placements": [placement],
+                                  "elements": [{**elements[0], "x": 99}]})
+            self.assertEqual(invalid.status_code, 422)
+            saved = client.put(f"{route}/placements", json={"placements": [placement], "elements": elements})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["elements"], elements)
+            self.assertEqual(client.post(f"{route}/publish").status_code, 409)
+            self.assertTrue(self.conn.execute("SELECT is_blocking FROM seat_allocations WHERE resource_id=%s", (table,)).fetchone()["is_blocking"])
+            self.conn.execute("UPDATE seat_allocations SET status='released',is_blocking=false WHERE resource_id=%s", (table,))
+            published = client.post(f"{route}/publish")
+            self.assertEqual(published.status_code, 200, published.text)
+            pos = client.get(f"{base}/visits/tables").json()[0]
+            customer = client.get(
+                f"/customer/stores/{self.store}/reservation-floor-plan",
+                params={"scheduled_start": self.start.isoformat(), "party_size": 2},
+            )
+            self.assertEqual(customer.status_code, 200, customer.text)
+            view = customer.json()
+            self.assertEqual(view["id"], pos["floor_plan_id"])
+            self.assertEqual(view["id"], plan_id)
+            self.assertEqual(pos["floor_plan_elements"], elements)
+            self.assertEqual([item["kind"] for item in view["elements"]], [item["kind"] for item in elements])
+            self.assertEqual(view["tables"][0]["shape_code"], pos["shape_code"])
+            self.assertEqual(view["tables"][0]["shape_code"], "round")
+            self.assertTrue(view["tables"][0]["is_available"])
+
     def test_production_schedule_uses_published_plan_and_overnight_service_date(self):
         table = self.add_table("A", 1, 4)
         self.conn.execute("UPDATE floor_plan_versions SET status='published', effective_from=%s WHERE id=%s",

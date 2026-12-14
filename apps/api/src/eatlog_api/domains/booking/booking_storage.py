@@ -45,13 +45,15 @@ def register_pos_arrival(conn, store_id, kind, party_size, at, *, reservation_id
 def load_registered_floor_plan(
     conn: Connection, *, store_id: UUID, floor_plan_id: UUID,
     starts_at: datetime, ends_at: datetime, party_size: int, ignore_allocation_id: UUID | None = None,
+    include_elements: bool = False,
 ) -> ReservationFloorPlan | None:
     """Read a caller-selected public version and check persisted availability for a validated slot."""
     plan = conn.execute(
-        """SELECT p.id, p.store_id, p.canvas_width, p.canvas_height
+        """SELECT p.id, p.store_id, p.canvas_width, p.canvas_height,
+                  CASE WHEN %s THEN coalesce(p.elements, '[]'::jsonb) ELSE '[]'::jsonb END AS elements
            FROM floor_plan_versions p JOIN stores s ON s.id = p.store_id
            WHERE p.id = %s AND p.store_id = %s AND s.status = 'active'""",
-        (floor_plan_id, store_id),
+        (include_elements, floor_plan_id, store_id),
     ).fetchone()
     if plan is None:
         return None
