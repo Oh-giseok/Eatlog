@@ -1,5 +1,6 @@
 import { CrmNoticeBanner } from './crm-notice-banner';
-import { FloorTableChairs, seatHeight, seatWidth } from './floor-table-chairs';
+import { FloorTableChairs, floorTablePosition, tableCorner } from './floor-table-chairs';
+import { PublishedFloorElements, type FloorElement } from './floor-plan-elements';
 import { PosEmpty, PosGlyph } from './pos-ui';
 import React from 'react';
 import { MessageDialog } from './site-message';
@@ -50,6 +51,7 @@ type PosTable = {
   table_id: string; label: string; min_capacity: number; max_capacity: number;
   canvas_width: number; canvas_height: number;
   x: number | string; y: number | string; width: number | string; height: number | string; rotation?: number | string;
+  shape_code?: string; floor_plan_elements?: FloorElement[] | null;
   is_blocked: boolean; is_occupied: boolean; visit_id: string | null; current_party_size: number | null;
   pos_state?: 'paid' | 'occupied' | 'held' | 'reserved' | 'empty';
   next_reservation_at?: string | null; reservation_setup_starts_at?: string | null;
@@ -871,6 +873,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             detail={!loading && !error ? '매장 설정에서 테이블과 배치도를 등록하고 발행하면 여기에 표시됩니다.' : undefined}
             action={onEditLayout && <Button variant="outlined" onClick={onEditLayout}>테이블·배치도 설정하기　›</Button>} /> :
           <Box sx={{ position: 'relative', width: `calc(min(100%, 45dvh * ${planWidth / planHeight}) * ${zoom / 100})`, mx: zoom <= 100 ? 'auto' : 0, aspectRatio: `${planWidth} / ${planHeight}` }}>
+            <PublishedFloorElements elements={posTables[0]?.floor_plan_elements} width={planWidth} height={planHeight} />
             {posTables.map((table) => {
               const occupied = table.is_occupied;
               const held = table.is_blocked && !occupied;
@@ -881,8 +884,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               const status = tableStates[table.pos_state ?? (occupied ? 'occupied' : held ? 'held' : 'empty')];
               const customer = table.visit_id ? visitNames[table.visit_id] || visitReferences[table.visit_id]
                 : held ? arrivals.find(item => item.tableId === table.table_id && (item.status === 'called' || Date.parse(item.time) <= Date.now()))?.name : undefined;
-              return <Box key={table.table_id} sx={{ position: 'absolute', left: `${Number(table.x) / planWidth * 100}%`, top: `${Number(table.y) / planHeight * 100}%`, width: `${Number(table.width) / planWidth * 100}%`, height: `${Number(table.height) / planHeight * 100}%`, display: 'grid', placeItems: 'center', zIndex: selected ? 2 : 1 }}>
-              <Box sx={{ position: 'relative', width: `min(100%, ${seatWidth(table.max_capacity) * zoom / 100}px)`, height: `min(100%, ${seatHeight(table.max_capacity) * zoom / 100}px)`, containerType: 'inline-size', transform: `rotate(${angle}deg)` }}>
+              return <Box key={table.table_id} sx={{ ...floorTablePosition(table, planWidth, planHeight), zIndex: selected ? 2 : 1 }}>
               <FloorTableChairs capacity={table.max_capacity} />
               <Button aria-pressed={selected} disabled={blocked || busy} title={[table.label, status.label, table.next_reservation_at ? `예약 ${posClock(table.next_reservation_at)}` : '', customer].filter(Boolean).join(' · ')} variant="outlined" onClick={() => {
                 if (busy) return;
@@ -897,7 +899,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                   setError('');
                   setWalkInOpen(true);
                 }
-              }} sx={{ position: 'absolute', inset: 0, minWidth: 0, p: .25, borderRadius: '11px', bgcolor: status.color, borderColor: selected ? '#102841' : '#858D98', boxShadow: selected ? 'inset 0 0 0 1.5px #102841' : undefined, '&:hover': { bgcolor: status.color, borderColor: '#102841' }, '&.Mui-disabled': { opacity: .5, color: '#102841' } }}>
+              }} sx={{ position: 'absolute', inset: 0, minWidth: 0, p: .25, borderRadius: tableCorner(table.shape_code), bgcolor: status.color, borderColor: selected ? '#102841' : '#858D98', boxShadow: selected ? 'inset 0 0 0 1.5px #102841' : undefined, '&:hover': { bgcolor: status.color, borderColor: '#102841' }, '&.Mui-disabled': { opacity: .5, color: '#102841' } }}>
                 <Stack alignItems="center" justifyContent="center" sx={{ width: '100%', minWidth: 0, gap: 'clamp(2px, 4cqw, 5px)',
                   textAlign: 'center', overflowWrap: 'anywhere', transform: `rotate(${-angle}deg)` }}>
                   <Typography fontWeight={900} fontSize={`clamp(6px, ${Math.min(20, 140 / Math.max(6, table.label.length))}cqw, 18px)`} lineHeight={1.1}>{table.label}</Typography>
@@ -905,7 +907,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                   {table.next_reservation_at && !occupied && <Typography noWrap fontWeight={700} fontSize="clamp(8px, 12cqw, 12px)" lineHeight={1.1}>{posClock(table.next_reservation_at)} {Date.now() >= Date.parse(table.next_reservation_at) ? '입장 대기' : '예약'}</Typography>}
                   {customer && <Typography noWrap fontWeight={650} fontSize="clamp(8px, 13cqw, 13px)" lineHeight={1.1} sx={{ maxWidth: '100%' }}>{customer}</Typography>}
                 </Stack>
-              </Button></Box></Box>;
+              </Button></Box>;
             })}
           </Box>}
         </Box>

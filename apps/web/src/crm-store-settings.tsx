@@ -1,7 +1,7 @@
 import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { MessageDialog } from './site-message';
-import { floorElementStorageKey, loadFloorElements, type FloorElement } from './floor-plan-elements';
+import { loadFloorElements, type FloorElement } from './floor-plan-elements';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
 import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
@@ -184,6 +184,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const [timezone, setTimezone] = React.useState('Asia/Seoul');
   const [tables, setTables] = React.useState<DraftTable[]>([]);
   const [elements, setElements] = React.useState<FloorElement[]>([]);
+  const [legacyBackup, setLegacyBackup] = React.useState<FloorElement[]>([]);
   const [plan, setPlan] = React.useState<FloorPlan | null>(null);
   const [canvasWidth, setCanvasWidth] = React.useState(800);
   const [canvasHeight, setCanvasHeight] = React.useState(500);
@@ -200,6 +201,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const nextTableId = React.useRef(1);
   const persistedTables = React.useRef<StoreTable[]>([]);
   const pendingPlan = React.useRef<FloorPlan | null>(null);
+  const legacyElementsPending = React.useRef(false);
   const base = store ? `/stores/${encodeURIComponent(store.store_id)}` : '';
   const policyTimezone = settings?.timezone || 'Asia/Seoul';
   const editorValue = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) =>
@@ -237,7 +239,10 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
 
   React.useEffect(() => {
     setPolicy(blankPolicy()); setPolicyState(null); setReadiness(null); setPolicyReviewOpen(false);
-    setElements(store ? loadFloorElements(store.store_id) : []);
+    const backup = store ? loadFloorElements(store.store_id) : [];
+    setElements(backup);
+    setLegacyBackup(backup);
+    legacyElementsPending.current = false;
     policyAttempt.current = null;
   }, [store?.store_id]);
 
@@ -258,6 +263,10 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     const placements = new Map(currentPlan?.placements.map((item) => [item.table_id, item]));
     persistedTables.current = resources;
     pendingPlan.current = currentPlan?.status === 'draft' ? currentPlan : null;
+    const savedElements = currentPlan?.elements;
+    const legacyElements = savedElements == null ? loadFloorElements(store.store_id) : [];
+    setElements(savedElements ?? legacyElements);
+    legacyElementsPending.current = savedElements == null && legacyElements.length > 0;
     setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone);
     setPolicyState(policies); setReadiness(publication);
     onStoreNameChange?.(info.name);
@@ -269,7 +278,8 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         status: item.is_active ? 'active' : 'inactive',
         x: placement ? Number(placement.x) : null, y: placement ? Number(placement.y) : null,
         width: placement ? Number(placement.width) : 100,
-        height: placement ? Number(placement.height) : 70, rotation: placement ? Number(placement.rotation) : 0 };
+        height: placement ? Number(placement.height) : 70, rotation: placement ? Number(placement.rotation) : 0,
+        shapeCode: placement?.shape_code ?? 'rectangle' };
     }));
     nextTableId.current = resources.length + 1;
     setMenus(menu.map((item) => ({ ...item, localId: item.menu_item_id })));
@@ -348,39 +358,35 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   };
 
   const savePlan = () => {
-    const elementsChanged = elements !== editSnapshot.current?.elements;
+    const elementsChanged = legacyElementsPending.current || elements !== editSnapshot.current?.elements;
     const tablesChanged = tables !== editSnapshot.current?.tables;
-    const saveLocalElements = () => {
-      if (!elementsChanged || !store) return;
-      try { sessionStorage.setItem(floorElementStorageKey(store.store_id), JSON.stringify(elements)); }
-      catch { throw new Error('이 탭에 도면 요소를 보관할 수 없습니다. 브라우저 저장 공간을 확인해 주세요.'); }
-    };
     const savedIds = new Map<number, string>();
     void perform(async () => {
-    if (!tablesChanged) { saveLocalElements(); return; }
+    if (!tablesChanged && !elementsChanged) return;
     const placed = tables.filter((table) => table.x !== null && table.y !== null);
     if (placed.some((table) => table.status !== 'active')) throw new Error('배치한 테이블은 사용 상태여야 합니다.');
-    for (const table of tables) {
+    for (const table of tablesChanged ? tables : []) {
       if (!table.name.trim() || !Number.isInteger(Number(table.minimum)) || !Number.isInteger(Number(table.maximum))
           || Number(table.minimum) < 1 || Number(table.maximum) < Number(table.minimum) || !table.status) {
         throw new Error('테이블 이름·인원·사용 상태를 확인해 주세요.');
       }
     }
     if (!placed.length && plan?.placements.length) throw new Error('배치도에 테이블이 한 개 이상 필요합니다.');
-    for (const table of tables) {
+    for (const table of tablesChanged ? tables : []) {
       const tableId = await saveTable({ ...table, tableId: savedIds.get(table.id) ?? table.tableId }, (id) => savedIds.set(table.id, id));
       savedIds.set(table.id, tableId);
     }
-    if (!placed.length) { saveLocalElements(); return 'saved'; }
+    if (!placed.length && !elementsChanged) return 'saved';
     let draft = pendingPlan.current;
     if (!draft) draft = pendingPlan.current = await settingsRequest<FloorPlan>(`${base}/settings/floor-plans/drafts`, {
       method: 'POST', body: JSON.stringify({ canvas_width: canvasWidth, canvas_height: canvasHeight }),
     });
     await settingsRequest(`${base}/settings/floor-plans/${draft.floor_plan_id}/placements`, { method: 'PUT',
-      body: JSON.stringify({ placements: placed.map((table) => ({ table_id: savedIds.get(table.id), x: table.x, y: table.y,
-        width: table.width, height: table.height, rotation: table.rotation, shape_code: 'rectangle' })) }),
+      body: JSON.stringify({ placements: placed.map((table) => ({ table_id: savedIds.get(table.id) ?? table.tableId, x: table.x, y: table.y,
+        width: table.width, height: table.height, rotation: table.rotation, shape_code: table.shapeCode ?? 'rectangle' })), elements }),
     });
-    saveLocalElements();
+    legacyElementsPending.current = false;
+    if (!placed.length) return 'saved';
     try {
       await settingsRequest(`${base}/settings/floor-plans/${draft.floor_plan_id}/publish`, { method: 'POST' });
       pendingPlan.current = null;
@@ -390,13 +396,13 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       throw cause;
     }
     }, (result) => {
-      if (result === undefined) return elementsChanged ? '도면 요소를 이 탭에만 보관했습니다. 서버에는 반영되지 않습니다.' : '저장할 변경사항이 없습니다.';
+      if (result === undefined) return '저장할 변경사항이 없습니다.';
       const message = result === 'published'
-      ? '테이블과 배치도를 저장·발행했습니다. POS에 새 배치가 반영됩니다.'
+      ? '테이블과 배치도를 저장·발행했습니다. POS와 고객 예약 화면에 새 배치가 반영됩니다.'
       : result === 'pending'
         ? '변경사항은 초안으로 저장됐습니다. 진행 중인 방문이나 미래 예약의 기존 테이블 배정이 끝나야 발행할 수 있습니다. POS 방문 종료와 CRM 예약 처리를 확인한 뒤 배치도 발행을 눌러 주세요.'
         : '테이블 설정을 저장했습니다. 배치할 테이블을 추가하면 POS 배치도를 발행할 수 있습니다.';
-      return message + (elementsChanged ? ' 도면 요소는 이 탭에만 보관됩니다.' : '');
+      return message;
     });
   };
 
@@ -408,8 +414,8 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         await settingsRequest(`${base}/settings/floor-plans/${plan.floor_plan_id}/publish`, { method: 'POST' });
         published = true;
       }
-      const posTables = await settingsRequest<{ table_id: string }[]>(`${base}/visits/tables`);
-      if (!plan.placements.every((item) => posTables.some((table) => table.table_id === item.table_id))) {
+      const posTables = await settingsRequest<{ table_id: string; floor_plan_id: string }[]>(`${base}/visits/tables`);
+      if (!plan.placements.every((item) => posTables.some((table) => table.floor_plan_id === plan.floor_plan_id && table.table_id === item.table_id))) {
         throw new Error('발행은 완료됐지만 POS 조회 결과를 확인하지 못했습니다. 다시 조회해 주세요.');
       }
     }, '배치도를 발행했고 POS 테이블 조회도 확인했습니다.');
@@ -601,7 +607,11 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       <MembershipEarnRate key={base} base={previewOnly ? '' : base} />
     </CardContent></Card></>}
 
-    {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} elements={elements} setElements={setElements} editing={editing} onEdit={beginEditing} onCancel={cancel} onAdd={(width, height) => {
+    {active === '1B' && <FreeFloorPlanDraft tables={tables} setTables={setTables} elements={elements} setElements={setElements} editing={editing} onEdit={beginEditing} onCancel={cancel}
+      onRestoreLocalElements={legacyBackup.some((item) => !elements.some((row) => row.id === item.id)) ? () => {
+        setElements((current) => [...current, ...legacyBackup.filter((item) => !current.some((row) => row.id === item.id))]);
+      } : undefined}
+      onAdd={(width, height) => {
       const id = nextTableId.current++;
       setTables((rows) => [...rows, { id, name: '', minimum: '1', maximum: '4', status: 'active', x: null, y: null, width, height, rotation: 0 }]);
       return id;

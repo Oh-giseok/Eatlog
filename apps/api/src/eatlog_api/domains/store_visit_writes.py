@@ -295,7 +295,9 @@ def list_pos_tables(
     with operation(store_id, account["id"], "seating.manage") as (conn, _):
         return [dict(row) for row in conn.execute(
             """SELECT r.id AS table_id,r.label,r.min_capacity,r.max_capacity,
-                      f.canvas_width,f.canvas_height,
+                      f.canvas_width,f.canvas_height,f.id AS floor_plan_id,
+                      CASE WHEN row_number() OVER (ORDER BY r.label,r.id)=1
+                           THEN coalesce(f.elements, '[]'::jsonb) END AS floor_plan_elements,
                       p.x,p.y,p.width,p.height,p.rotation,p.shape_code,
                       current_visit.visit_id,current_visit.party_size AS current_party_size,
                       called_visit.waitlist_entry_id,called_visit.pos_arrival_id,

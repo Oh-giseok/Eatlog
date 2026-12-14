@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Annotated, Self
 from uuid import UUID
 
@@ -39,6 +40,8 @@ class WaitlistStatus(BaseModel):
     is_called: bool
     status: str
     waiting_team_count: NonNegativeInt
+    registered_at: datetime | None = None
+    party_size: PositiveInt | None = None
 
 
 class WaitlistRequest(BaseModel):

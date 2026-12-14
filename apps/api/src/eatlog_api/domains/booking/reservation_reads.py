@@ -22,9 +22,18 @@ from .customer_reservations import (
 
 RESERVATIONS_FOR_ACCOUNT = """
     SELECT r.id, r.store_id, s.name AS store_name, r.scheduled_start,
-           r.scheduled_end, r.party_size, r.status
+           r.scheduled_end, r.party_size, r.status, seat.table_label,
+           r.contact_name_snapshot AS contact_name, r.contact_phone_snapshot AS contact_phone
     FROM reservations AS r
     JOIN stores AS s ON s.id = r.store_id
+    LEFT JOIN LATERAL (
+        SELECT t.label AS table_label
+        FROM seat_allocations a
+        JOIN seating_resources t ON (t.id,t.store_id)=(a.resource_id,a.store_id)
+        WHERE a.reservation_id=r.id AND a.store_id=r.store_id
+        ORDER BY a.is_blocking DESC,a.created_at DESC,a.id DESC
+        LIMIT 1
+    ) seat ON true
     WHERE r.booked_by_account_id = %s
 """
 
@@ -101,7 +110,7 @@ def available_floor_plan(conn, store_id, start, party_size, *, public_only):
     schedule.validate_reservation_slot(conn, store_id, policy_id, plan_id, start, end)
     return load_registered_floor_plan(conn, store_id=store_id, floor_plan_id=plan_id,
                                       starts_at=start - timedelta(minutes=policy["reservation_setup_minutes"]),
-                                      ends_at=allocation_end, party_size=party_size)
+                                      ends_at=allocation_end, party_size=party_size, include_elements=True)
 
 
 def get_reservation_floor_plan_lookup() -> FloorPlanLookup:
