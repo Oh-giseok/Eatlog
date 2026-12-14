@@ -36,7 +36,7 @@ function useAccountSummary(enabled: boolean) {
 const Chevron = () => <Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText }}>›</Typography>;
 const SoonTag = () => <Box component="span" sx={{ ml: 0.75, px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: customerColors.secondaryBackground, color: customerColors.secondaryText }}>준비 중</Box>;
 
-type RowIcon = 'membership' | 'coupon' | 'heart' | 'link' | 'store';
+type RowIcon = 'membership' | 'coupon' | 'heart' | 'link' | 'store' | 'support';
 const rowIconPaths: Record<RowIcon, React.ReactNode> = {
   // 멤버십: 왕관
   membership: <><path d="M4 8.5 7.5 12 12 5.5 16.5 12 20 8.5 18.5 18h-13Z" /><path d="M5.5 18h13" /></>,
@@ -48,6 +48,8 @@ const rowIconPaths: Record<RowIcon, React.ReactNode> = {
   link: <><circle cx="8" cy="12" r="3.5" /><path d="M11.5 12H20M17 12v3M20 12v2.5" /></>,
   // 매장: 차양 있는 가게
   store: <><path d="M4 9h16l-1.5-4.5h-13Z" /><path d="M4 9a2.67 2.67 0 0 0 5.33 0 2.67 2.67 0 0 0 5.34 0A2.67 2.67 0 0 0 20 9" /><path d="M5.5 12v7.5h13V12M10 19.5V15h4v4.5" /></>,
+  // 불편 접수·처리 결과: 말풍선
+  support: <><path d="M4.5 5.5h15v10h-9l-4 3.5v-3.5h-2Z" /><path d="M12 8.5v3M12 13.5h.01" /></>,
 };
 const rowIconColor: Record<RowIcon, string> = {
   membership: '#FF9F1C',
@@ -55,6 +57,7 @@ const rowIconColor: Record<RowIcon, string> = {
   heart: '#7C5CFF',
   link: '#1DB989',
   store: '#2F7BFF',
+  support: '#F08C00',
 };
 
 function MenuRow({ icon, label, onClick, soon, trailing, danger }: { icon?: RowIcon; label: string; onClick: () => void; soon?: boolean; trailing?: React.ReactNode; danger?: boolean }) {
@@ -116,6 +119,10 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
     <MenuGroup title="혜택">
       <MenuRow icon="membership" label="매장 멤버십" onClick={() => go('membership')} />
       <MenuRow icon="coupon" label="이벤트 · 쿠폰" onClick={() => go('coupons')} />
+    </MenuGroup>
+
+    <MenuGroup title="고객 지원">
+      <MenuRow icon="support" label="불편 접수 · 처리 결과" onClick={() => go('support')} />
     </MenuGroup>
 
     <MenuGroup title="설정">
