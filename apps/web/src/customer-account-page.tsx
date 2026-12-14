@@ -42,7 +42,7 @@ const rowIconPaths: Record<RowIcon, React.ReactNode> = {
   membership: <><path d="M4 8.5 7.5 12 12 5.5 16.5 12 20 8.5 18.5 18h-13Z" /><path d="M5.5 18h13" /></>,
   // 쿠폰: % 티켓
   coupon: <><path d="M3.5 8a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1.5a2.5 2.5 0 0 0 0 5V16a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-1.5a2.5 2.5 0 0 0 0-5Z" /><path d="m9.5 14.5 5-5" /><circle cx="9.75" cy="9.75" r=".6" fill="currentColor" /><circle cx="14.25" cy="14.25" r=".6" fill="currentColor" /></>,
-  // 관심사·홍보 수신: 확성기
+  // 관심매장·홍보 수신: 확성기
   heart: <><path d="M4 10v4a1 1 0 0 0 1 1h2l6 4V5L7 9H5a1 1 0 0 0-1 1Z" /><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11" /></>,
   // 로그인 수단 연결: 열쇠
   link: <><circle cx="8" cy="12" r="3.5" /><path d="M11.5 12H20M17 12v3M20 12v2.5" /></>,
@@ -126,7 +126,7 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
     </MenuGroup>
 
     <MenuGroup title="설정">
-      <MenuRow icon="heart" label="관심사 · 홍보 수신" soon onClick={() => go('preferences')} />
+      <MenuRow icon="heart" label="관심매장 · 홍보 수신" onClick={() => go('preferences')} />
       <Box>
         <MenuRow icon="link" label="로그인 수단 연결" onClick={() => setLinkOpen((open) => !open)} trailing={<Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText, transform: linkOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}>›</Typography>} />
         <Collapse in={linkOpen}>

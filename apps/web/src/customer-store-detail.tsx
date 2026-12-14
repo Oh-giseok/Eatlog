@@ -4,7 +4,7 @@ import { Swiper, SwiperSlide } from 'swiper/react';
 import 'swiper/css';
 import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
-import { StoreInterestButton } from './customer-store-interest';
+import { StoreInterestHeart, StoreInterestToast, useStoreInterest } from './customer-store-interest';
 
 // C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
@@ -87,11 +87,11 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <Typography fontWeight={800} sx={{ fontSize: 17, letterSpacing: '-0.02em', mb: 1.25 }}>{children}</Typography>;
 }
 
-export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAddress, waitlistParty, onWaitlistPartyChange, waitlistAvailable, waitlistReason, waitlistChecking, waitlistCheckError, onWaitlistRetry, onReserve, onWaiting }: {
+export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAddress, waitlistParty, onWaitlistPartyChange, waitlistAvailable, waitlistReason, waitlistChecking, waitlistCheckError, onWaitlistRetry, onReserve, onWaiting, onInterestSettings }: {
   detail: CustomerStoreDetailData | null; loading: boolean; fallbackName: string; fallbackAddress: string;
   waitlistParty: number; onWaitlistPartyChange: (value: number) => void; waitlistAvailable: boolean; waitlistReason: string | null;
   waitlistChecking: boolean; waitlistCheckError: boolean; onWaitlistRetry: () => void;
-  onReserve: () => void; onWaiting: () => void;
+  onReserve: () => void; onWaiting: () => void; onInterestSettings?: () => void;
 }) {
   const [tab, setTab] = React.useState<TabKey>('home');
   const [mode, setMode] = React.useState<'reservation' | 'waiting'>('reservation');
@@ -134,6 +134,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
   const waitlistOff = detail?.waitlist_enabled === false;
   const waitlistUnavailable = waitlistOff || !waitlistAvailable;
   const waitlistNotice = waitlistOff ? '이 매장은 현재 웨이팅을 운영하지 않아요.' : waitlistChecking ? '웨이팅 가능 여부를 확인하고 있어요.' : waitlistCheckError ? '웨이팅 가능 여부를 확인하지 못했어요.' : waitlistReason;
+  const interest = useStoreInterest(detail?.id, onInterestSettings);
   const disabledButton = { '&.Mui-disabled': { bgcolor: customerColors.secondaryBackground, color: customerColors.disabledText, borderColor: customerColors.border } };
 
   return <Box sx={{ mx: -2, mt: '-12px', pb: 4 }}>
@@ -154,10 +155,10 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 
     {/* 기본 정보 */}
     <Box sx={{ px: 2, pt: 2.25, pb: 2 }}>
-      <Stack direction="row" alignItems="flex-start" gap={1}>
+              <Stack direction="row" alignItems="flex-start" gap={1}>
         <Typography component="h1" fontWeight={800} sx={{ flex: 1, minWidth: 0, fontSize: 22, letterSpacing: '-0.03em' }}>{name}</Typography>
-        {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 버튼. 데모·카카오 매장은 이 상세 데이터가 없어 표시되지 않는다. */}
-        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestButton storeId={detail.id} storeName={detail.name} /></Box>}
+        {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 하트. 데모·카카오 매장은 상세 데이터가 없어 표시되지 않는다. */}
+        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestHeart state={interest} storeName={detail.name} /></Box>}
       </Stack>
       <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ mt: 0.75, columnGap: 0.75, fontSize: 14 }}>
         {rating !== null ? <>
@@ -165,6 +166,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
           <ButtonBase onClick={() => setTab('review')} sx={{ fontSize: 14, color: customerColors.secondaryText, textDecoration: 'underline', textUnderlineOffset: 3 }}>리뷰 {reviewCount.toLocaleString('ko-KR')}개 ›</ButtonBase>
         </> : <Typography component="span" sx={{ color: customerColors.secondaryText, fontSize: 14 }}>{reviews ? '아직 리뷰가 없어요' : '리뷰 확인 중…'}</Typography>}
       </Stack>
+      <StoreInterestToast state={interest} />
       {detail?.introduction && <Typography sx={{ mt: 1.5, fontSize: 14, color: customerColors.text, whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{detail.introduction}</Typography>}
       <Stack spacing={0.75} sx={{ mt: 1.75, fontSize: 14 }}>
         <Stack direction="row" gap={1}><Typography sx={{ width: 20, flexShrink: 0, fontSize: 14 }} aria-hidden>📍</Typography><Typography sx={{ fontSize: 14 }}>{detail?.address ?? fallbackAddress}</Typography></Stack>
