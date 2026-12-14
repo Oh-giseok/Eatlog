@@ -201,7 +201,7 @@ function App() {
       }} />
       <Box sx={{ minHeight: '100dvh', width: '100%', bgcolor: '#fff' }}>
         {!loading && inviteToken && !user && <Alert severity="info" sx={{ maxWidth: 480, mx: 'auto' }}>직원 초대를 받으려면 EatLog 계정으로 먼저 로그인해 주세요.</Alert>}
-        {!loading && inviteToken && user && <StaffInvite token={inviteToken} onClose={closeInvite} onAccepted={acceptStaffInvite} />}
+        {!loading && inviteToken && user && <ThemeProvider theme={customerTheme}><StaffInvite token={inviteToken} onClose={closeInvite} onAccepted={acceptStaffInvite} /></ThemeProvider>}
         {loading ? <Box sx={{ p: 4, textAlign: 'center' }}>EatLog 계정 상태를 확인하고 있습니다…</Box> : settingsPreview ? (
           <ThemeProvider theme={crmTheme}><CrmStoreSettings store={selectedStore} previewOnly={!selectedStore} /></ThemeProvider>
         ) : crm && selectedStore ? (
