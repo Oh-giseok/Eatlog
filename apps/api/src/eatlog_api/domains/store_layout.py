@@ -7,8 +7,10 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from psycopg import errors
+from psycopg.types.json import Jsonb
 
 from eatlog_api import auth
+from eatlog_api.domains.floor_plan_elements import FloorElement
 from eatlog_api.domains.store_visit_writes import authorize
 from eatlog_api.domains.store_publication_readiness import (
     preserve_published_readiness, publication_guard_snapshot,
@@ -92,12 +94,15 @@ class Placement(BaseModel):
 class PlacementSet(BaseModel):
     model_config = ConfigDict(extra="forbid")
     placements: list[Placement] = Field(max_length=300)
+    elements: list[FloorElement] | None = Field(default=None, max_length=300)
 
     @model_validator(mode="after")
     def no_duplicate_table(self):
         ids = [item.table_id for item in self.placements]
         if len(ids) != len(set(ids)):
             raise ValueError("A table can only appear once")
+        if self.elements is not None and len({item.id for item in self.elements}) != len(self.elements):
+            raise ValueError("A floor element can only appear once")
         return self
 
 
@@ -115,7 +120,7 @@ def table_row(conn, store_id: UUID, table_id: UUID) -> dict:
 def plan_row(conn, store_id: UUID, plan_id: UUID) -> dict:
     row = conn.execute(
         """SELECT id AS floor_plan_id,store_id,version,status,canvas_width,canvas_height,
-                  effective_from,effective_to
+                  effective_from,effective_to,elements
            FROM floor_plan_versions WHERE id=%s AND store_id=%s""",
         (plan_id, store_id),
     ).fetchone()
@@ -230,9 +235,12 @@ def create_draft(store_id: UUID, request: PlanDraft,
         plan_id = uuid4()
         conn.execute(
             """INSERT INTO floor_plan_versions
-               (id,store_id,version,status,canvas_width,canvas_height)
-               VALUES (%s,%s,%s,'draft',%s,%s)""",
-            (plan_id, store_id, version, request.canvas_width, request.canvas_height),
+               (id,store_id,version,status,canvas_width,canvas_height,elements)
+               VALUES (%s,%s,%s,'draft',%s,%s,
+                 (SELECT elements FROM floor_plan_versions WHERE store_id=%s AND status='published'
+                  AND effective_from<=now() AND (effective_to IS NULL OR effective_to>now())
+                  ORDER BY effective_from DESC,version DESC LIMIT 1))""",
+            (plan_id, store_id, version, request.canvas_width, request.canvas_height, store_id),
         )
         return plan_row(conn, store_id, plan_id)
 
@@ -249,6 +257,9 @@ def resize_draft(store_id: UUID, plan_id: UUID, request: PlanDraft,
         if any(p["x"] + p["width"] > request.canvas_width or
                p["y"] + p["height"] > request.canvas_height for p in plan["placements"]):
             fail("PLACEMENT_OUT_OF_BOUNDS", 422)
+        if any(p["x"] + p["width"] > request.canvas_width or
+               p["y"] + p["height"] > request.canvas_height for p in plan["elements"] or []):
+            fail("FLOOR_ELEMENT_OUT_OF_BOUNDS", 422)
         conn.execute(
             """UPDATE floor_plan_versions SET canvas_width=%s,canvas_height=%s
                WHERE id=%s AND store_id=%s""",
@@ -272,6 +283,14 @@ def replace_placements(store_id: UUID, plan_id: UUID, request: PlacementSet,
                 fail("TABLE_INACTIVE")
             if item.x + item.width > plan["canvas_width"] or item.y + item.height > plan["canvas_height"]:
                 fail("PLACEMENT_OUT_OF_BOUNDS", 422)
+        if request.elements is not None:
+            if any(item.x + item.width > plan["canvas_width"] or
+                   item.y + item.height > plan["canvas_height"] for item in request.elements):
+                fail("FLOOR_ELEMENT_OUT_OF_BOUNDS", 422)
+            conn.execute(
+                "UPDATE floor_plan_versions SET elements=%s WHERE id=%s AND store_id=%s",
+                (Jsonb([item.model_dump(exclude_none=True) for item in request.elements]), plan_id, store_id),
+            )
         conn.execute(
             "DELETE FROM floor_plan_placements WHERE floor_plan_id=%s AND store_id=%s",
             (plan_id, store_id),
@@ -298,6 +317,9 @@ def publish_plan(store_id: UUID, plan_id: UUID,
             fail("FLOOR_PLAN_NOT_DRAFT")
         if not plan["placements"]:
             fail("FLOOR_PLAN_EMPTY")
+        if any(p["x"] + p["width"] > plan["canvas_width"] or
+               p["y"] + p["height"] > plan["canvas_height"] for p in plan["elements"] or []):
+            fail("FLOOR_ELEMENT_OUT_OF_BOUNDS", 422)
         if has_blocking_allocation(conn, store_id):
             fail("FLOOR_PLAN_HAS_ACTIVE_ALLOCATION")
         if conn.execute(

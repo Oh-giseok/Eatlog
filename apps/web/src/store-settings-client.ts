@@ -1,3 +1,5 @@
+import type { FloorElement } from './floor-plan-elements';
+
 export type StoreSettings = {
   store_id: string; name: string; address: string; timezone: string; is_published: boolean;
   representative_image_asset_id: string | null; representative_image_url: string | null;
@@ -14,7 +16,7 @@ export type PlanPlacement = {
 export type FloorPlan = {
   floor_plan_id: string; version: number; status: 'draft' | 'published';
   canvas_width: number; canvas_height: number; effective_from: string | null;
-  effective_to: string | null; placements: PlanPlacement[];
+  effective_to: string | null; placements: PlanPlacement[]; elements?: FloorElement[] | null;
 };
 export type StoreMenu = {
   menu_item_id: string; name: string; description: string | null;
@@ -74,6 +76,7 @@ export async function settingsRequest<T>(path: string, init: RequestInit = {}): 
       STORE_PUBLICATION_NOT_READY: '매장 공개에 필요한 설정이 부족합니다. 준비 상태를 확인해 주세요.',
       TABLE_HAS_ACTIVE_ALLOCATION: '이 테이블에 진행 중인 방문이나 미래 예약이 있어 인원·사용 상태를 바꿀 수 없습니다. POS에서 방문을 종료하고 예약을 처리한 뒤 다시 저장해 주세요.',
       FLOOR_PLAN_HAS_ACTIVE_ALLOCATION: '진행 중인 방문 또는 미래 예약에 기존 테이블이 배정돼 있습니다. POS에서 방문을 종료하고 예약을 처리한 뒤 배치도를 발행해 주세요. 초안은 보존됩니다.',
+      FLOOR_ELEMENT_OUT_OF_BOUNDS: '배치도 밖에 있는 도면 요소를 안쪽으로 이동한 뒤 다시 저장해 주세요.',
     };
     throw new StoreSettingsRequestError(code, messages[code] || `요청 실패: ${code}`);
   }

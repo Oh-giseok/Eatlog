@@ -5,7 +5,9 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AwareDatetime, BaseModel, NonNegativeInt, PositiveInt
+from pydantic import AwareDatetime, BaseModel, Field, NonNegativeInt, PositiveInt
+
+from ..floor_plan_elements import FloorElement
 
 
 class ReservationSummary(BaseModel):
@@ -16,6 +18,9 @@ class ReservationSummary(BaseModel):
     scheduled_end: datetime
     party_size: PositiveInt
     status: str
+    table_label: str | None = None
+    contact_name: str | None = None
+    contact_phone: str | None = None
 
 
 type ReservationLookup = Callable[[UUID], list[ReservationSummary]]
@@ -58,6 +63,7 @@ class ReservationFloorPlan(BaseModel):
     canvas_width: PositiveInt
     canvas_height: PositiveInt
     tables: list[FloorPlanTable]
+    elements: list[FloorElement] = Field(default_factory=list)
 
 
 type CreateReservation = Callable[[UUID, ReservationRequest], ReservationSummary]

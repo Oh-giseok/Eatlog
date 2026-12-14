@@ -87,7 +87,7 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     finally { setRegistering(false); }
   };
   if (['search', 'detail', 'reservation', 'reservation-form', 'reservation-done', 'waiting', 'waiting-done', 'booking-list'].includes(page)) {
-    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />;
+    return <CustomerBookingFlow page={page} go={go} initialSearchQuery={initialSearchQuery} location={location} onChooseRegion={onChooseRegion} onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} customerName={user?.account.display_name} />;
   }
   if (page === 'ai') return <Box className="customer-screen" sx={{ height: '100dvh', maxWidth: 480, mx: 'auto', display: 'flex', flexDirection: 'column', bgcolor: '#fff' }}>
     <Stack component="header" direction="row" alignItems="center" sx={{ minHeight: 58, borderBottom: '1px solid #e7ecf1', px: 1.5, position: 'relative' }}>

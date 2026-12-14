@@ -1,5 +1,5 @@
 import { CrmNoticeBanner } from './crm-notice-banner';
-import { FloorTableChairs, seatHeight, seatWidth } from './floor-table-chairs';
+import { FloorTableChairs, floorTablePosition, seatHeight, seatWidth, tableCorner } from './floor-table-chairs';
 import React from 'react';
 import { Alert, Box, Button, Card, CardContent, Chip, IconButton, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { MessageDialog } from './site-message';
@@ -17,6 +17,7 @@ export type DraftTable = {
   width: number;
   height: number;
   rotation: number;
+  shapeCode?: string;
   lastCapacity?: number;
 };
 
@@ -31,6 +32,7 @@ type Props = {
   onCancel: () => void;
   onSave: () => void;
   onPublish: () => void;
+  onRestoreLocalElements?: () => void;
   busy: boolean;
   planStatus: 'none' | 'draft' | 'published';
   previewOnly: boolean;
@@ -110,7 +112,7 @@ function DetailField({ label, children }: { label: string; children: (id: string
   </Stack>;
 }
 
-export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, onAdd, editing, onEdit, onCancel, onSave, onPublish,
+export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, onAdd, editing, onEdit, onCancel, onSave, onPublish, onRestoreLocalElements,
   busy, planStatus, previewOnly, canvasWidth, canvasHeight }: Props) {
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [remove, setRemove] = React.useState<{ table: DraftTable } | { element: FloorElement } | null>(null);
@@ -327,22 +329,20 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
             {placed.map((table) => {
               const picked = selectedId === table.id;
               const seats = capacity(table);
-              return <Box key={table.id} sx={{ position: 'absolute', left: `${table.x! / canvasWidth * 100}%`, top: `${table.y! / canvasHeight * 100}%`, width: `${table.width / canvasWidth * 100}%`, height: `${table.height / canvasHeight * 100}%`, display: 'grid', placeItems: 'center', pointerEvents: 'none', zIndex: picked ? 3 : 1 }}>
-                <Box title={seats > 100 ? `${seats}인 · 개별 의자는 100개까지 표시` : table.name} sx={{ position: 'relative', width: `min(100%, ${seatWidth(seats)}px)`, height: `min(100%, ${seatHeight(seats)}px)`, containerType: 'inline-size', pointerEvents: 'auto', transform: `rotate(${table.rotation}deg)` }}>
+              return <Box key={table.id} title={table.name} sx={{ ...floorTablePosition({ ...table, x: table.x!, y: table.y! }, canvasWidth, canvasHeight), zIndex: picked ? 3 : 1 }}>
                 <FloorTableChairs capacity={seats} />
                 <Box role="button" tabIndex={0} aria-pressed={picked} aria-label={table.name || '이름 없는 테이블'} onClick={() => selectRow(table)} onPointerDown={(event) => startDrag(event, table)} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectRow(table); return; }
                   if (!editing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
                   event.preventDefault(); selectRow(table);
                   changeTable(table.id, { x: table.x! + (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0), y: table.y! + (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0) });
-                }} sx={{ position: 'absolute', inset: 0, border: '1px solid', borderRadius: '11px', borderColor: overlappingIds.has(table.id) ? 'error.main' : picked ? '#102841' : '#858D98', boxShadow: picked && !overlappingIds.has(table.id) ? 'inset 0 0 0 1.5px #102841' : undefined, bgcolor: picked ? '#DEEAFB' : '#fff', display: 'grid', alignItems: 'center', textAlign: 'center', touchAction: editing ? 'none' : 'auto', cursor: editing ? 'grab' : 'pointer', userSelect: 'none' }}>
+                }} sx={{ position: 'absolute', inset: 0, border: '1px solid', borderRadius: tableCorner(table.shapeCode), borderColor: overlappingIds.has(table.id) ? 'error.main' : picked ? '#102841' : '#858D98', boxShadow: picked && !overlappingIds.has(table.id) ? 'inset 0 0 0 1.5px #102841' : undefined, bgcolor: picked ? '#DEEAFB' : '#fff', display: 'grid', alignItems: 'center', textAlign: 'center', touchAction: editing ? 'none' : 'auto', cursor: editing ? 'grab' : 'pointer', userSelect: 'none' }}>
                   <Stack data-floor-table-label sx={{ minWidth: 0, px: .25, transform: `rotate(${-table.rotation}deg)`, pointerEvents: 'none' }}>
                   <Typography component="span" fontWeight={900} fontSize="clamp(12px, 24cqw, 22px)" lineHeight={1.15} noWrap>{table.name || '새 테이블'}</Typography>
                   <Typography component="span" fontWeight={650} fontSize="clamp(10px, 17cqw, 16px)" lineHeight={1.2} noWrap>{table.maximum}인</Typography>
                   </Stack>
                 </Box>
                 {editing && picked && <RotateHandle label="테이블 회전" angle={table.rotation} disabled={busy} onRotate={(rotation) => changeTable(table.id, { rotation })} />}
-                </Box>
               </Box>;
             })}
           </Box>
@@ -350,8 +350,9 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
             setShowGuide(false);
             try { localStorage.setItem(guideKey, '1'); } catch { /* The banner stays hidden for this visit. */ }
           }}>빈 공간을 클릭하면 선택이 해제됩니다. 테이블을 끌거나 화살표 키로 위치를 조정할 수 있습니다.</Alert>}
-          {(editing || elements.length > 0) && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>도면 요소는 저장을 눌러도 이 브라우저 탭에만 보관되며 서버와 POS에 반영되지 않습니다.</Typography>}
+          {editing && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>발행한 도면 요소는 POS와 고객 예약 화면에 표시됩니다.</Typography>}
           {editing && <FloorElementTools disabled={busy} onAdd={addElement} />}
+          {editing && onRestoreLocalElements && <Button size="small" disabled={busy} onClick={onRestoreLocalElements}>브라우저 도면 백업 불러오기</Button>}
       </CardContent></Card>
       <Card component="article" sx={{ minWidth: 0 }}><CardContent sx={{ p: { xs: 1.5, sm: 2.5 } }}><Stack spacing={2.25}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
@@ -364,7 +365,7 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
         {selectedElement ? <Stack spacing={1.5} sx={detailBox}>
           {editing ? <>
             <FloorElementFields item={selectedElement} canvasWidth={canvasWidth} canvasHeight={canvasHeight} onChange={(change) => changeElement(selectedElement.id, change)} />
-          </> : <Typography fontWeight={800}>{selectedElement.name || '도면 요소'} · 이 탭에서만 표시</Typography>}
+          </> : <Typography fontWeight={800}>{selectedElement.name || '도면 요소'}</Typography>}
         </Stack> : !selected ? <Box sx={detailBox}><Typography color="text.secondary">배치도에서 테이블을 선택해 주세요.</Typography></Box> : <>
           <Box component="dl" sx={{ ...detailBox, m: 0, display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: .5, textAlign: 'center', alignItems: 'center' }}>
             <Box sx={{ minWidth: 0 }}><Typography component="dt" variant="caption">테이블 번호</Typography>
@@ -403,7 +404,7 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
           </Stack>
           {overlappingIds.has(selected.id) && <Chip color="warning" label="다른 테이블과 겹침" />}
         </>}
-        {!editing && planStatus === 'draft' && <CrmNoticeBanner noticeId="floor-publish-draft" severity="info" action={<Button size="small" onClick={onPublish} disabled={busy || previewOnly}>발행</Button>}>저장한 배치도를 발행하면 POS에 반영됩니다.</CrmNoticeBanner>}
+        {!editing && planStatus === 'draft' && <CrmNoticeBanner noticeId="floor-publish-draft" severity="info" action={<Button size="small" onClick={onPublish} disabled={busy || previewOnly}>발행</Button>}>저장한 배치도를 발행하면 POS와 고객 예약 화면에 반영됩니다.</CrmNoticeBanner>}
       </Stack></CardContent></Card>
     </Box>
     {overlappingIds.size > 0 && <Alert severity="warning">테이블이 겹쳐 있습니다. 위치를 조정해 주세요.</Alert>}
