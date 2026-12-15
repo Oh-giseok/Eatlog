@@ -27,7 +27,7 @@ import {
 
 import { CustomerWorkPage, WorkPage } from './work-pages';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
-import { HomeUpcoming } from './customer-home-upcoming';
+import { HomeCallAlerts, HomeUpcoming, useUpcoming } from './customer-home-upcoming';
 import { HomeReviewPrompt } from './customer-home-review';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
@@ -297,6 +297,9 @@ const FoodCategorySection = React.memo(function FoodCategorySection({ location, 
 function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const homeSearch = <HomeSearchBox onSearch={onSearch} />;
+  // 다가오는 일정은 홈 최상단 호출 알림과 일정 카드가 함께 쓴다(한 번만 불러온다).
+  const upcoming = useUpcoming(Boolean(user));
+  const openBookings = () => onPageChange('booking-list' as CustomerPage);
 
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto' }}>
@@ -313,6 +316,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
             </Button>
           </Stack>
         </Box>
+        <HomeCallAlerts items={upcoming} onOpen={openBookings} />
         <Box component="section" aria-label="메인 배너">
           <Box sx={{ ml: -2, mr: 0, overflow: 'hidden' }}>
             <Swiper
@@ -348,7 +352,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
           </Box>
         </Box>
 
-        <HomeUpcoming enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('booking-list' as CustomerPage)} />
+        <HomeUpcoming items={upcoming} onStoreOpen={onStoreOpen} onSeeAll={openBookings} />
         <FoodCategorySection location={location} onStoreOpen={onStoreOpen} />
 
         <HomeReviewPrompt enabled={Boolean(user)} onStoreOpen={onStoreOpen} onSeeAll={() => onPageChange('history' as CustomerPage)} />

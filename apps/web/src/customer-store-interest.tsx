@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, ButtonBase, IconButton, Snackbar, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, IconButton, Snackbar, Stack, Switch, Typography, styled } from '@mui/material';
 import { CustomerEmptyState } from './customer-empty-state';
 import { customerColors } from './theme';
 
@@ -46,9 +46,10 @@ const HEART_OFF = '#94A3B8';
 
 type Toast = { message: string; action?: { label: string; run: () => void }; duration?: number };
 
-/** 매장 상세의 관심 상태. 하트 하나로 관심 매장 등록과 그 매장의 이벤트 알림(홍보 수신 동의)을 함께 켜고 끈다.
+/** 매장 상세의 관심 상태. 하트는 관심 등록만 한다. 이벤트 알림(홍보 수신 동의)은 별도 선택·기본 꺼짐이며
+ *  마이페이지 `관심매장 · 홍보 수신`의 매장별 스위치에서만 켠다(open-questions 2026-12-14 확정 결정).
  *  매장 상세 응답에는 관심 여부가 없어서 내 관심 목록으로 현재 상태를 채운다(비로그인·실패면 미등록).
- *  onOpenSettings: 저장 안내의 `관심 매장 보기` 버튼 → 마이페이지 관심 매장 화면. */
+ *  onOpenSettings: 저장 안내의 `알림 설정` 버튼 → 마이페이지 관심 매장 화면. */
 export function useStoreInterest(storeId: string | undefined, onOpenSettings?: () => void) {
   const [current, setCurrent] = React.useState<StoreInterest | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -71,16 +72,16 @@ export function useStoreInterest(storeId: string | undefined, onOpenSettings?: (
     catch (cause) { setToast({ message: errorText(cause) }); }
     finally { setBusy(false); }
   };
-  // 하트: 관심 등록과 이벤트 알림 동의를 한 번에 켠다(PUT promotion_consent=true). 안내 문구로 알림을 받게 됨을 알린다.
-  const register = () => run(async () => {
-    setCurrent(await putInterest(storeId!, true));
-    setToast({ message: '관심 매장에 추가했어요. 새 이벤트 소식을 알려드릴게요!', action: onOpenSettings ? { label: '보기', run: onOpenSettings } : undefined, duration: 2500 });
+  // 하트: 관심 등록만 한다(PUT promotion_consent=false). 되돌리기에서는 해제 전 동의 상태 그대로 다시 등록한다.
+  const register = (consent = false) => run(async () => {
+    setCurrent(await putInterest(storeId!, consent));
+    setToast({ message: '관심 매장에 추가했어요.', action: onOpenSettings ? { label: '알림 설정', run: onOpenSettings } : undefined, duration: 2500 });
   });
   const unregister = () => run(async () => {
     const previous = current;
     await deleteInterest(storeId!);
     setCurrent(null);
-    setToast({ message: '관심 매장에서 삭제했어요. 이벤트 알림도 보내지 않아요.', action: previous ? { label: '되돌리기', run: () => void register() } : undefined, duration: 3000 });
+    setToast({ message: previous?.promotion_consent ? '관심 매장에서 삭제했어요. 이벤트 알림도 꺼졌어요.' : '관심 매장에서 삭제했어요.', action: previous ? { label: '되돌리기', run: () => void register(previous.promotion_consent) } : undefined, duration: 3000 });
   });
   return { current, busy, toast, clearToast: () => setToast(null), register, unregister };
 }
@@ -102,10 +103,19 @@ export function StoreInterestToast({ state }: { state: StoreInterestState }) {
     anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} sx={{ bottom: { xs: 150 } }} message={toast?.message}
     action={toast?.action && <Button size="small" onClick={() => { const action = toast.action!; state.clearToast(); action.run(); }} sx={{ color: '#9EC5FF', fontWeight: 800, whiteSpace: 'nowrap' }}>{toast.action.label}</Button>} />;
 }
+// 고객 화면용 스위치(네이비 트랙). MUI 기본 파란 스위치 대신 고객 디자인 톤에 맞춘다.
+const NavySwitch = styled(Switch)(() => ({
+  width: 46, height: 28, padding: 0,
+  '& .MuiSwitch-switchBase': { padding: 3, '&.Mui-checked': { transform: 'translateX(18px)', color: '#fff', '& + .MuiSwitch-track': { backgroundColor: customerColors.navy, opacity: 1 } } },
+  '& .MuiSwitch-thumb': { width: 22, height: 22, boxShadow: '0 1px 3px rgba(16,40,65,.25)' },
+  '& .MuiSwitch-track': { borderRadius: 14, backgroundColor: '#D5DCE5', opacity: 1 },
+  '& .Mui-disabled + .MuiSwitch-track': { opacity: 0.5 },
+}));
+
 const shortDate = (value: string) => new Date(value).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
 
-/** 마이페이지 `관심매장 · 홍보 수신`의 관심 매장 목록. 관심 매장이면 이벤트 알림도 함께 받는다(별도 스위치 없음).
- *  하트를 누르면 바로 해제하고, 하단 안내의 `되돌리기`로 다시 등록(알림 포함)할 수 있다. */
+/** 마이페이지 `관심매장 · 홍보 수신`의 관심 매장 목록. 매장별 스위치로 이벤트 알림(홍보 수신 동의)을 켜고 끈다(기본 꺼짐).
+ *  하트를 누르면 바로 해제하고, 하단 안내의 `되돌리기`로 같은 동의 상태로 다시 등록할 수 있다. */
 export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen?: (storeId: string) => void; onExplore?: () => void }) {
   const [items, setItems] = React.useState<StoreInterest[]>([]);
   const [loading, setLoading] = React.useState(INTEREST_API_READY);
@@ -124,6 +134,16 @@ export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen
     return () => controller.abort();
   }, []);
 
+  const setConsent = async (item: StoreInterest, consent: boolean) => {
+    setSavingId(item.store_id); setError('');
+    // 스위치는 바로 바꾸고, 실패하면 되돌린다.
+    setItems((list) => list.map((row) => row.store_id === item.store_id ? { ...row, promotion_consent: consent } : row));
+    try { await putInterest(item.store_id, consent); }
+    catch (cause) {
+      setItems((list) => list.map((row) => row.store_id === item.store_id ? { ...row, promotion_consent: !consent } : row));
+      setError(errorText(cause));
+    } finally { setSavingId(null); }
+  };
   const remove = async (item: StoreInterest) => {
     setSavingId(item.store_id); setError('');
     try {
@@ -137,7 +157,7 @@ export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen
     const item = removed; if (!item) return;
     setRemoved(null); setError('');
     try {
-      const restored = await putInterest(item.store_id, true);
+      const restored = await putInterest(item.store_id, item.promotion_consent);
       setItems((list) => [restored, ...list.filter((row) => row.store_id !== item.store_id)]);
     } catch (cause) { setError(errorText(cause)); }
   };
@@ -149,9 +169,13 @@ export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen
       {items.length > 0 && <Typography sx={{ fontSize: 15, fontWeight: 800, color: customerColors.navy }}>{items.length}</Typography>}
     </Stack>
 
-    {/* 안내: 관심 매장 = 이벤트 알림 수신. 운영 알림은 별개. */}
+    {/* 요약: 알림 받는 매장 수 + 안내(이벤트 알림은 선택, 운영 알림은 별개) */}
     {INTEREST_API_READY && !loading && items.length > 0 && <Box sx={{ mb: 1.5, px: 1.75, py: 1.5, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
-      <Typography sx={{ fontSize: 13, color: customerColors.secondaryText, lineHeight: 1.55 }}>관심 매장에 새 이벤트가 열리면 알림을 보내드려요. 알림을 그만 받으려면 하트를 눌러 관심 매장에서 빼 주세요.<br />예약·웨이팅 알림은 이 설정과 관계없이 받아요.</Typography>
+      <Typography sx={{ fontSize: 14, fontWeight: 700, color: customerColors.text }}>
+        이벤트 알림 <Box component="span" sx={{ color: customerColors.navy }}>{items.filter((item) => item.promotion_consent).length}곳</Box>
+        <Box component="span" sx={{ color: customerColors.secondaryText, fontWeight: 500 }}> / 관심 매장 {items.length}곳</Box>
+      </Typography>
+      <Typography sx={{ mt: 0.4, fontSize: 12, color: customerColors.secondaryText, lineHeight: 1.5 }}>스위치를 켠 매장에 새 이벤트가 열리면 알림을 보내드려요.<br />예약·웨이팅 알림은 이 설정과 관계없이 받아요.</Typography>
     </Box>}
 
     {!INTEREST_API_READY ? <CustomerEmptyState title="관심 매장 기능을 준비하고 있어요" description="매장 상세의 하트를 눌러 관심 매장을 등록하고, 매장별로 이벤트 알림을 받을 수 있게 될 거예요." />
@@ -164,7 +188,7 @@ export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen
       : !items.length ? <Stack alignItems="center" sx={{ py: 4, textAlign: 'center' }}>
         <Box aria-hidden sx={{ width: 52, height: 52, borderRadius: '50%', display: 'grid', placeItems: 'center', bgcolor: '#FFF0F1', color: HEART_ON, mb: 1.5 }}><HeartIcon filled /></Box>
         <Typography sx={{ fontSize: 15, fontWeight: 800 }}>아직 관심 매장이 없어요</Typography>
-        <Typography sx={{ mt: 0.5, fontSize: 13, color: customerColors.secondaryText }}>매장 상세에서 하트를 누르면 여기에 모이고,<br />그 매장의 새 이벤트를 알림으로 받아요.</Typography>
+        <Typography sx={{ mt: 0.5, fontSize: 13, color: customerColors.secondaryText }}>매장 상세에서 하트를 누르면 여기에 모여요.<br />매장별로 이벤트 알림도 켤 수 있어요.</Typography>
         {onExplore && <Button onClick={onExplore} variant="outlined" sx={{ mt: 2, minHeight: 40, px: 2.5, borderRadius: 99, fontWeight: 700, color: customerColors.navy, borderColor: customerColors.border }}>매장 둘러보기</Button>}
       </Stack>
       : <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>
@@ -177,11 +201,12 @@ export function CustomerInterestStores({ onStoreOpen, onExplore }: { onStoreOpen
               <Box sx={{ minWidth: 0 }}>
                 <Typography noWrap sx={{ fontSize: 15, fontWeight: 800, letterSpacing: '-0.02em', color: customerColors.text }}>{item.store_name}</Typography>
                 <Typography noWrap sx={{ mt: 0.25, fontSize: 12.5, color: item.promotion_consent ? customerColors.navy : customerColors.secondaryText }}>
-                  {item.promotion_consent ? '이벤트 알림 받는 중' : '이벤트 알림 꺼짐(예전 설정)'}
+                  {item.promotion_consent ? '이벤트 알림 받는 중' : '이벤트 알림 꺼짐'}
                   <Box component="span" sx={{ color: customerColors.disabledText }}> · {shortDate(item.interested_at)} 등록</Box>
                 </Typography>
               </Box>
             </ButtonBase>
+            <NavySwitch checked={item.promotion_consent} disabled={busy} onChange={(event) => void setConsent(item, event.target.checked)} inputProps={{ 'aria-label': `${item.store_name} 이벤트 알림 받기` }} />
             <IconButton aria-label={`${item.store_name} 관심 해제`} disabled={busy} onClick={() => void remove(item)} sx={{ width: 36, height: 36, mr: -0.75, color: HEART_ON }}><HeartIcon filled /></IconButton>
           </Stack>;
         })}

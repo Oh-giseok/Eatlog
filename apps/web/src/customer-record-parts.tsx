@@ -18,7 +18,8 @@ export function RecordSection({ title, count, children }: { title: string; count
 }
 
 export function RecordStatus({ tone }: { tone: RecordTone }) {
-  return <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '2px', borderRadius: 1, fontSize: 12, fontWeight: 700, lineHeight: 1.5, bgcolor: tone.bg, color: tone.fg }}>{tone.label}</Box>;
+  // 글자를 배지 가운데(가로·세로)에 두고, 상태마다 글자 수가 달라도 너비가 들쭉날쭉하지 않게 최소 너비를 준다.
+  return <Box component="span" sx={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 58, height: 22, px: 0.75, borderRadius: 1, fontSize: 12, fontWeight: 700, lineHeight: 1, textAlign: 'center', whiteSpace: 'nowrap', bgcolor: tone.bg, color: tone.fg }}>{tone.label}</Box>;
 }
 
 export function RecordRow({ name, meta, status, trailing, trailingSpace = 9, badge, tile, onOpen, children }: { name: string; meta: React.ReactNode; status?: RecordTone; trailing?: React.ReactNode; trailingSpace?: number; badge?: React.ReactNode; tile?: React.ReactNode; onOpen?: () => void; children?: React.ReactNode }) {

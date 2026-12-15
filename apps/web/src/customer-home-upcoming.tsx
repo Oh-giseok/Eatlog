@@ -3,6 +3,7 @@ import { Box, ButtonBase, Stack, Typography } from '@mui/material';
 import { customerColors } from './theme';
 
 // C06·C07 홈 '다가오는 일정': 로그인 고객 본인의 진행 중 웨이팅과 가장 가까운 예약만 보여 준다.
+// 매장이 호출하면 홈 최상단에 강조 알림을 띄우고, 화면이 보이는 동안 30초마다·앱 복귀 시 다시 불러온다.
 // 본인 조회 API(/customer/me/*)만 쓰고, 일정이 없거나 조회에 실패하면 섹션 전체를 숨긴다.
 type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string };
 type Waitlist = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number };
@@ -16,15 +17,33 @@ async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function useUpcoming(enabled: boolean) {
+/** 화면이 보이는 동안 주기적으로, 그리고 앱으로 돌아왔을 때 다시 불러오게 하는 신호. 호출 상태를 놓치지 않으려는 용도다. */
+export function useRefreshTick(enabled: boolean, intervalMs = 30000) {
+  const [tick, setTick] = React.useState(0);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const bump = () => { if (document.visibilityState === 'visible') setTick((value) => value + 1); };
+    const timer = window.setInterval(bump, intervalMs);
+    document.addEventListener('visibilitychange', bump);
+    window.addEventListener('focus', bump);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', bump); window.removeEventListener('focus', bump); };
+  }, [enabled, intervalMs]);
+  return tick;
+}
+
+/** 홈 일정 데이터. 홈 최상단 호출 알림(`CustomerCallAlert`)과 `다가오는 일정` 카드가 함께 쓴다. */
+export function useUpcoming(enabled: boolean) {
   const [items, setItems] = React.useState<Item[]>([]);
+  const tick = useRefreshTick(enabled);
   React.useEffect(() => {
     if (!enabled) { setItems([]); return; }
     const controller = new AbortController();
     void Promise.all([
-      getJson<Reservation[]>('/customer/me/reservations', controller.signal).catch(() => [] as Reservation[]),
-      getJson<Waitlist[]>('/customer/me/waitlist', controller.signal).catch(() => [] as Waitlist[]),
+      getJson<Reservation[]>('/customer/me/reservations', controller.signal).catch(() => null),
+      getJson<Waitlist[]>('/customer/me/waitlist', controller.signal).catch(() => null),
     ]).then(async ([reservations, waitlist]) => {
+      // 새로고침 중 일시적으로 실패하면 이전 화면을 유지한다(빈 목록으로 깜빡이지 않게).
+      if (reservations === null || waitlist === null) return;
       const activeWaits = waitlist.filter((entry) => entry.is_called || ['waiting', 'called'].includes(entry.status)).slice(0, 2);
       // 웨이팅 목록 API에는 매장 이름이 없어 공개 상세에서 이름만 가져온다.
       const names = new Map<string, string>();
@@ -42,10 +61,37 @@ function useUpcoming(enabled: boolean) {
       ]);
     });
     return () => controller.abort();
-  }, [enabled]);
+  }, [enabled, tick]);
   return items;
 }
+export type UpcomingItem = Item;
+const isCalled = (item: Item) => item.kind === 'waitlist' ? item.entry.is_called : item.reservation.status === 'called';
 
+/** 매장이 나를 호출했을 때 보이는 강조 알림(홈 최상단·예약·웨이팅 내역 상단 공용). */
+export function CustomerCallAlert({ storeName, kind, onOpen, actionLabel = '내역 보기' }: { storeName: string; kind: 'waitlist' | 'reservation'; onOpen?: () => void; actionLabel?: string }) {
+  return <Box role="alert" sx={{ position: 'relative', overflow: 'hidden', display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1.6, borderRadius: '14px', bgcolor: '#F76808', color: '#fff', boxShadow: '0 6px 18px rgba(247,104,8,.28)' }}>
+    {/* 깜빡이는 점: 움직임을 줄이도록 설정한 사용자에게는 멈춘다. */}
+    <Box aria-hidden sx={{ position: 'relative', width: 12, height: 12, flexShrink: 0,
+      '&::before, &::after': { content: '""', position: 'absolute', inset: 0, borderRadius: '50%', bgcolor: '#fff' },
+      '&::after': { animation: 'eatlogCallPulse 1.4s ease-out infinite' },
+      '@keyframes eatlogCallPulse': { '0%': { transform: 'scale(1)', opacity: 0.8 }, '100%': { transform: 'scale(2.6)', opacity: 0 } },
+      '@media (prefers-reduced-motion: reduce)': { '&::after': { animation: 'none' } } }} />
+    <Box sx={{ flex: 1, minWidth: 0 }}>
+      <Typography sx={{ fontSize: 15, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.35 }}>{storeName}에서 호출했어요</Typography>
+      <Typography sx={{ mt: 0.25, fontSize: 12.5, opacity: 0.92 }}>{kind === 'waitlist' ? '지금 매장으로 입장해 주세요.' : '예약 시간이에요. 매장으로 와 주세요.'}</Typography>
+    </Box>
+    {onOpen && <ButtonBase onClick={onOpen} sx={{ flexShrink: 0, px: 1.4, py: 0.8, borderRadius: 99, bgcolor: '#fff', color: '#E8590C', fontSize: 12.5, fontWeight: 800 }}>{actionLabel}</ButtonBase>}
+  </Box>;
+}
+
+/** 홈 최상단 호출 알림. 호출된 일정이 없으면 아무것도 그리지 않는다. */
+export function HomeCallAlerts({ items, onOpen }: { items: Item[]; onOpen: () => void }) {
+  const called = items.filter(isCalled);
+  if (!called.length) return null;
+  return <Stack spacing={0.75} sx={{ pr: 2, mb: 1.5 }}>
+    {called.map((item) => <CustomerCallAlert key={`${item.kind}-${item.id}`} storeName={item.storeName} kind={item.kind} onOpen={onOpen} />)}
+  </Stack>;
+}
 const dDayOf = (value: string) => {
   const target = new Date(value); const today = new Date();
   return Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
@@ -79,7 +125,7 @@ function UpcomingCard({ item, onOpen }: { item: Item; onOpen: () => void }) {
     ? (item.entry.is_called ? '입장' : item.entry.position ? `${item.entry.position}번` : `${item.entry.waiting_team_count}팀`)
     : days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
 
-  return <ButtonBase onClick={onOpen} aria-label={`${item.storeName} 매장 보기`}
+  return <ButtonBase onClick={onOpen} aria-label={isCalled(item) ? `${item.storeName} 호출, 내역 보기` : `${item.storeName} 매장 보기`}
     sx={{ position: 'relative', overflow: 'hidden', width: '100%', justifyContent: 'flex-start', textAlign: 'left', gap: 1.25, pl: 1.75, pr: 1.25, py: 1.1, borderRadius: '14px',
       bgcolor: '#fff', border: `1px solid ${customerColors.border}`, '&&:hover': { bgcolor: '#fff' },
       '&::after': { content: '""', position: 'absolute', left: 0, top: 10, bottom: 10, width: 4, borderRadius: '0 4px 4px 0', bgcolor: tone.bar } }}>
@@ -106,8 +152,7 @@ function UpcomingCard({ item, onOpen }: { item: Item; onOpen: () => void }) {
   </ButtonBase>;
 }
 
-export function HomeUpcoming({ enabled, onStoreOpen, onSeeAll }: { enabled: boolean; onStoreOpen: (storeId: string) => void; onSeeAll: () => void }) {
-  const items = useUpcoming(enabled);
+export function HomeUpcoming({ items, onStoreOpen, onSeeAll }: { items: Item[]; onStoreOpen: (storeId: string) => void; onSeeAll: () => void }) {
   if (!items.length) return null;
   // 제목 줄·설명·간격은 홈의 다른 섹션(오늘 뭐 먹지?, 가격대별 매장)과 같은 값을 쓴다.
   return <Box component="section" aria-labelledby="home-upcoming-title" sx={{ mt: 6, pr: 2 }}>
@@ -119,7 +164,7 @@ export function HomeUpcoming({ enabled, onStoreOpen, onSeeAll }: { enabled: bool
     </Stack>
     <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>
     <Stack spacing={0.75}>
-      {items.map((item) => <UpcomingCard key={`${item.kind}-${item.id}`} item={item} onOpen={() => onStoreOpen(item.storeId)} />)}
+      {items.map((item) => <UpcomingCard key={`${item.kind}-${item.id}`} item={item} onOpen={() => isCalled(item) ? onSeeAll() : onStoreOpen(item.storeId)} />)}
     </Stack>
   </Box>;
 }

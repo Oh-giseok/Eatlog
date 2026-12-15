@@ -3,7 +3,7 @@ import { Alert, Box, Button, ButtonBase, CircularProgress, Dialog, DialogActions
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
-import { RecordStatus, type RecordTone } from './customer-record-parts';
+import { type RecordTone } from './customer-record-parts';
 import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-search-parts';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
@@ -32,6 +32,7 @@ const waitlistToneOf = (entry: WaitlistEntry): RecordTone => {
 const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : ({ waiting: '대기 중', call_expired: '호출 만료', admitted: '입장 완료', cancelled: '취소' }[entry.status] || entry.status);
 import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 import { ReservationSchedulePicker } from './customer-reservation-picker';
+import { CustomerCallAlert } from './customer-home-upcoming';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
@@ -45,6 +46,8 @@ const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
 })[reason];
 type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string; registered_at?: string; party_size?: number };
 type HistoryFilter = 'all' | 'active' | 'completed' | 'cancelled';
+// 테이블 표기: 숫자면 '2번 테이블', 이름이면 '창가 테이블'처럼 뒤에 '테이블'을 붙인다(이미 '테이블'이 들어간 이름은 그대로).
+const tableText = (label?: string | null) => !label ? null : label.includes('테이블') ? label : /^\d+$/.test(label.trim()) ? `${label.trim()}번 테이블` : `${label} 테이블`;
 const activeReservation = (status: string) => ['confirmed', 'called', 'grace_expired'].includes(status);
 const activeWaitlist = (status: string) => ['waiting', 'called'].includes(status);
 const historyMatches = (filter: HistoryFilter, status: string, active: (status: string) => boolean) =>
@@ -380,6 +383,11 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     {error && page !== 'search' && page !== 'booking-list' && !(page === 'detail' && !store) && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
       <Typography component="h1" variant="h5" fontWeight={800} sx={{ mb: 2 }}>예약 · 웨이팅 내역</Typography>
+      {/* 매장이 호출한 예약·웨이팅은 탭과 상관없이 맨 위에 강조한다. 누르면 해당 탭의 진행중 목록으로 이동. */}
+      {(waitlistHistory.some((entry) => entry.is_called) || history.some((r) => r.status === 'called')) && <Stack spacing={0.75} sx={{ mb: 2 }}>
+        {waitlistHistory.filter((entry) => entry.is_called).map((entry) => <CustomerCallAlert key={`w-${entry.id}`} storeName={entry.store_name} kind="waitlist" actionLabel="확인" onOpen={() => { setHistoryType('waitlist'); setHistoryFilter('active'); }} />)}
+        {history.filter((r) => r.status === 'called').map((r) => <CustomerCallAlert key={`r-${r.id}`} storeName={r.store_name} kind="reservation" actionLabel="확인" onOpen={() => { setHistoryType('reservation'); setHistoryFilter('active'); }} />)}
+      </Stack>}
       <Tabs value={historyType} onChange={(_, value) => { setHistoryType(value); setHistoryFilter('all'); }} variant="fullWidth" aria-label="예약·웨이팅 내역 종류" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tab value="reservation" label="예약 내역" />
         <Tab value="waitlist" label="웨이팅 내역" />
@@ -397,7 +405,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
         {historyType === 'reservation' ? visibleReservations.map((r) => <BookingRecord key={r.id}
           name={r.store_name} store={historyStores[r.store_id]} status={reservationStatusOf(r.status)}
           onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
-          lines={[formatDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone), [r.party_size + '명', r.table_label].filter(Boolean).join('  |  ')]}
+          lines={[formatDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone), [r.party_size + '명', tableText(r.table_label)].filter(Boolean).join('  |  ')]}
           actions={activeReservation(r.status) && <>
             {r.status === 'confirmed' && <Button disabled={Boolean(cancellingId)} onClick={() => startChange(r)}>예약 변경</Button>}
             <Button disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'reservation', item: r })}>예약 취소</Button>
@@ -523,6 +531,13 @@ function BookingPhoto({ store, sx }: { store?: StoreDetail | null; sx: SxProps<T
   </Box>;
 }
 
+// 내역 상태 표시: 둥근 알약에 연한 바탕 + 진한 글자. 진한 바탕(예약 확정 남색)은 연한 하늘색 바탕 + 남색 글자로 바꾼다.
+function BookingStatusDot({ tone }: { tone: RecordTone }) {
+  const solid = tone.fg.toLowerCase() === '#fff';
+  return <Box component="span" sx={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', height: 24, px: 1.1, borderRadius: 99,
+    fontSize: 12, fontWeight: 700, lineHeight: 1, whiteSpace: 'nowrap', bgcolor: solid ? customerColors.selected : tone.bg, color: solid ? tone.bg : tone.fg }}>{tone.label}</Box>;
+}
+
 function BookingRecord({ name, store, status, onOpen, lines, actions }: {
   name: string; store?: StoreDetail; status: RecordTone; onOpen?: () => void;
   lines: string[]; actions?: React.ReactNode;
@@ -530,13 +545,16 @@ function BookingRecord({ name, store, status, onOpen, lines, actions }: {
   const body = <>
     <BookingPhoto store={store} sx={{ width: { xs: 72, sm: 98 }, height: { xs: 64, sm: 76 }, flexShrink: 0, borderRadius: 2, overflow: 'hidden' }} />
     <Box sx={{ textAlign: 'left', flex: 1, minWidth: 0 }}>
-      <Stack direction="row" alignItems="flex-start" justifyContent="space-between" flexWrap="wrap" gap={0.5}>
-        <Typography component="h2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{name}</Typography>
-        <RecordStatus tone={status} />
-      </Stack>
+      <Typography component="h2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{name}</Typography>
       {lines.filter(Boolean).map((line, index) => <Typography key={index} variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>{line}</Typography>)}
     </Box>
-    {onOpen && <Typography aria-hidden sx={{ fontSize: 22 }}>›</Typography>}
+    {/* 상태 배지는 오른쪽 › 아이콘 바로 옆에 세로 가운데로 둔다. */}
+    <Stack direction="row" alignItems="center" gap={0.5} sx={{ flexShrink: 0, alignSelf: 'center' }}>
+      <BookingStatusDot tone={status} />
+      {onOpen && <Box component="svg" aria-hidden viewBox="0 0 16 16" sx={{ width: 16, height: 16, display: 'block', color: customerColors.disabledText }}>
+        <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+      </Box>}
+    </Stack>
   </>;
   const row = { p: 1.5, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 1 };
   return <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden', boxShadow: '0 1px 3px rgba(16,40,65,.08)' }}>
