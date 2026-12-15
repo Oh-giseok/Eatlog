@@ -21,6 +21,7 @@ NOTES = dict(risk="수요 이탈 가능성", counterargument="대체 상품 고�
 @patch.dict(os.environ, CONFIG)
 class SpecialistTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(specialist, "provider_cooldown", specialist.ProviderCooldown()))
         self.sent = []
         self.reply = NOTES
         self.model = specialist.MODEL
@@ -55,6 +56,55 @@ class SpecialistTests(unittest.TestCase):
         self.assertIs(self.advisor().review(None, self.outcome), self.outcome)
         self.assertIs(specialist.Specialist(True, monotonic()+9).review("report", self.outcome), self.outcome)
         self.assertFalse(self.sent)
+
+    def test_mock_transport_429_suppresses_next_turn_and_reopens_once(self):
+        now = self.enterContext(patch.object(specialist, "monotonic", return_value=10.0))
+        gate = specialist.provider_cooldown
+
+        def turn():
+            return specialist.Specialist(True, 5000, cooldown=gate)
+
+        self.reply = 429
+        first, concurrent = turn(), turn()
+        with self.assertLogs(specialist._log, level="WARNING") as logged:
+            self.assertIs(first.review("economics", self.outcome), self.outcome)
+        self.assertIn("category=unspecified wait_s=60", str(logged.output))
+        self.assertFalse(turn().enabled)
+        self.assertIs(concurrent.review("economics", self.outcome), self.outcome)
+        self.assertEqual(len(self.sent), 1)
+        with patch.dict(os.environ, ORCAROUTER_API_KEY="second-fixture"):
+            self.assertTrue(turn().enabled)
+        now.return_value = 70
+        with self.assertLogs(specialist._log, level="WARNING") as logged:
+            turn().review("economics", self.outcome)
+        self.assertIn("wait_s=120", str(logged.output))
+        self.assertFalse(turn().enabled)
+        now.return_value = 190
+        self.reply = NOTES
+        self.assertIn("specialist_review", turn().review("economics", self.outcome))
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(gate.failures, 0)
+
+    def test_rate_limit_details_are_closed_and_retry_after_honored(self):
+        import email.utils
+        with patch.object(specialist,"time",return_value=1000):
+            for header,delay in (("184",184),(email.utils.formatdate(1120,usegmt=True),120),
+                                 ("invalid",None),("-5",None)):
+                response=httpx.Response(429,headers={"Retry-After":header},json={
+                    "error":{"code":"quota_exceeded","message":"never log this address"}})
+                self.assertEqual(specialist._rate_limit(response),("quota",delay))
+        for body in (b"not-json",b'{"error":{"code":"secret-key-value"}}',b'[]'):
+            self.assertEqual(specialist._rate_limit(httpx.Response(429,content=body)),("unspecified",None))
+        gate=specialist.ProviderCooldown()
+        with patch.object(specialist,"monotonic",return_value=12) as now:
+            gate.finish("a","http_429",180)
+            now.return_value=191
+            self.assertFalse(gate.available("a"))
+            now.return_value=192
+            self.assertTrue(gate.available("a",acquire=True))
+            self.assertFalse(gate.available("a",acquire=True))
+            gate.finish("a","timeout")
+            self.assertFalse(gate.available("a"))
 
     def test_closed_boundary_and_single_call(self):
         advisor = self.advisor()
@@ -174,6 +224,20 @@ class SpecialistTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(queries, actual)
         self.assertEqual(before["answer"], after["answer"])
+        # A new turn in the same worker skips the unavailable specialist,
+        # leaving the main model and the default search strategy intact.
+        captured = []
+        build = agent._model_request
+        def capture(*args, **kwargs):
+            request = build(*args, **kwargs)
+            captured.append(json.dumps(request["tools"]))
+            return request
+        with patch.object(agent, "_model_request", side_effect=capture):
+            following, queries, _ = self.research(None, attempts)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(queries, actual)
+        self.assertEqual(before["answer"], following["answer"])
+        self.assertNotIn("specialist_task", captured[0])
 
     def test_all_modes_share_search_budget_and_keep_internal_evidence(self):
         self.reply = dict(focus=0, variant=2)

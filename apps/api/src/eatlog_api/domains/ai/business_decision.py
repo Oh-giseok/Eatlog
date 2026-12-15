@@ -81,8 +81,8 @@ DESCRIPTION = ("Plan a read-only management decision whenever the user asks whet
     "and necessary aggregate READs from meaning and recent conversation. Use even for unfamiliar business decisions. "
     "For price opinions, comparisons or changes, evaluate the existing offer first. Include the exact product, "
     "price_question and only genuinely proposed changes; exclude hypothetical cost estimates. "
-    "Treat current terms as a comparison, not a default recommendation. For pricing, include a genuine "
-    "counterproposal addressing customer value and its downside. Include a review option when current value is unclear. "
+    "Treat current terms as a comparison, not a default recommendation. Include a genuine "
+    "counterproposal or redesign, its opportunity cost and downside. Include a review option when current value is unclear. "
     "Prefer a baseline, reversible pilot and distinct alternative when feasible. Skip simple facts and actual writes. "
     "Do not emit personal identifiers. For past proposals set continuation only for an explicit follow-up.")
 
@@ -92,29 +92,44 @@ def reviews_price(plan):
                                     or plan.proposed_price or plan.market_comparison))
 
 
+def item_comparison(facts):
+    """One menu, one POS window. Catalog agreement says nothing about net payments."""
+    row = facts.get("item_record", {})
+    result = {}
+    price, low, high = (number(v) if v is not None else None for v in (
+        facts.get("registered_price"), row.get("min_price"), row.get("max_price")))
+    units = number(facts.get("pos_units_before_refunds") or 0)
+    if None not in (price, low, high) and low <= high and units and units > 0:
+        result["registered_matches_all_pos_units"] = low == high == price
+    amount = number(row["item_amount"]) if row.get("item_amount") is not None else None
+    if amount is not None:
+        for key, count in (("per_unit", units), ("per_order", number(row.get("orders") or 0))):
+            if count and count > 0:
+                result[key] = (amount / count).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return result
+
+
 def guidance(plan, may_research):
     """Scope analysis instructions to the semantic plan, without another routing call."""
     rules = [
-        "You own the final judgment. Lead with the decision and strongest evidence in the chosen mode.",
-        "Separate facts, user assumptions and hypotheses. Test the premise and alternatives against constraints, "
-        "opportunity cost and downside. Identify the next measurement, stop condition and what would change the decision.",
-        "Use only relevant stages. Check validation.reconsidered. Never present a blocked action as feasible.",
+        "Evaluate both proposal and current practice against the goal, alternatives and downside. "
+        "Use decisive evidence only. Respect blocked actions. Separate observation, assumption and inference.",
     ]
     if plan.menu_name or plan.pos_dimension:
-        rules.append("POS quantities, guests and orders differ. Item figures exclude refunds and order benefits. "
-                     "Do not question a verified registered price repeatedly or confuse it with actual payment.")
+        rules.append("Orders, units and guests differ. item_comparison is item amount per unit vs per order, "
+                     "before order benefits and refunds. If registered_matches_all_pos_units is true, "
+                     "do not ask to cross-check those prices again. It does not prove payment or willingness to pay.")
     if reviews_price(plan):
-        rules.append("Judge the requested change AND the existing price separately. A sale is not evidence that "
-                     "customers will pay more. Compare what the same spend could buy instead and the added value "
-                     "needed to justify it. If implausible for the stated unit, explicitly oppose it and explain why. "
-                     "Do not infer a local market price. Distinguish a single item from a bundle. If no comparables, "
-                     "still reason from substitution, repeat demand and contribution. Explain what would reverse your "
-                     "judgment. Use one_unit_loss only as a sensitivity test, never a target price or prediction.")
+        rules.append("First judge whether the CURRENT price is realistic for an ordinary selling unit, "
+                     "even without quotes. Weigh what else a buyer could choose for that budget. "
+                     "If the price seems implausible, say so plainly under that assumption and explain why. "
+                     "Distinguish exceptional bundles from marketing labels. Consider lowering, withdrawal "
+                     "or a different offer when keeping the baseline is risky. Sensitivity tests are not targets.")
     if plan.pos_dimension:
         rules.append("Match visit and order periods. Use hourly_arrivals for visits. Never substitute whole-period sales for a segment.")
     if plan.menu_name or plan.proposed_price or plan.discount:
-        rules.append("Compare substitution and lost volume. Use each trial's own effective price, revenue floor, "
-                     "one unit below it and contribution floor when known. Do not estimate elasticity without comparable history.")
+        rules.append("For relevant trials use their own effective price, revenue floor, "
+                     "and contribution floor when known. Do not estimate elasticity without comparable history.")
     if any(option.investment for option in plan.alternatives):
         rules.append("Compare net cash recovery over equivalent periods. Never promise returns.")
     if may_research and (plan.requires_research or plan.market_basis!="internal" or plan.market_comparison):
@@ -216,19 +231,55 @@ def quoted_amount(quote, text, percent=False):
     return value if not percent or value<=100 else None
 
 
+def _bind_conditions(plan, message, previous):
+    """A comparison label cannot silently change the merchant's selected product."""
+    prior = (previous.get("_slots") or {}).get("decision") or {}
+    own = prior.get("menu_name")
+    if own and plan.price_question and prior.get("price_question"):
+        peer = next(((v.get("catalog_reference") or {}).get("product")
+                     for v in previous.get("read_views", []) if v.get("kind") == "decision_options"
+                     and v.get("menu") == own), None)
+        mistaken = peer and peer != own and plan.menu_name == peer and peer not in message
+        if mistaken or (plan.continuation and not plan.menu_name and not plan.discount and "%" not in message):
+            plan.menu_name = own
+    if not plan.reset_discount and not plan.discount and message.count("%") == 1 and not plan.menu_name:
+        match = re.search(r"(?<![\d.,+-])(\d+(?:\.\d+)?\s*%)\s*할인", message)
+        if match and not re.search(r"최대|최소|이상|이하|미만|초과|아니|제외|대신|취소", message):
+            plan.discount = match[1]
+    return prior
+
+
+def _comparison(facts, change):
+    sample = facts.get("catalog_reference")
+    if not sample or not sample.get("median"):
+        return None
+    midpoint = number(sample["median"])
+    own = number(facts["registered_price"])
+    return dict(source="catalog_reference", virtual=bool(sample["test_stores"]),
+                match=sample["match"], own_to_median=sample["own_to_median"],
+                gap_per_unit=own-midpoint,
+                proposed_to_median=(change["effective_price"]/midpoint).quantize(
+                    Decimal(".01"), rounding=ROUND_HALF_UP) if change else None,
+                limitation="동일 제공 조건 가정의 비교용 표본. 실거래가·시장 시세·지불 의사 미확인")
+
+
 class Decision:
-    def __init__(self, plan, message, history, trusted_history=()):
+    def __init__(self, plan, message, history, trusted_history=(), *, store_id=None):
+        self.store_id = store_id
+        self.catalog = None
         self.plan = plan
         self.text = message
         self.prior = ""
         self.prior_offer = None
+        previous = trusted_history[-1] if trusted_history and trusted_history[-1].get("role")=="assistant" else {}
+        proposed_name = plan.menu_name
+        prior = _bind_conditions(plan, message, previous)
+        self.replaced_peer = proposed_name if proposed_name != plan.menu_name else None
         if plan.continuation and plan.menu_name:
-            previous = next((t for t in reversed(trusted_history) if t.get("role")=="assistant"), {})
             self.prior_offer = next((v.get("price_scenario",{}).get("proposed_price")
                 for v in previous.get("read_views",[]) if v.get("kind")==POS and v.get("scenario_menu")==plan.menu_name),None)
             if self.prior_offer is not None:
                 self.prior = next((t["content"] for t in reversed(history) if t["role"]=="user"),"")
-        prior = (trusted_history[-1].get("_slots") or {}).get("decision",{}) if trusted_history else {}
         self.inputs={}
         if plan.continuation and plan.menu_name and prior.get("menu_name")==plan.menu_name:
             self.inputs=prior.get("inputs",{})
@@ -272,6 +323,9 @@ class Decision:
         if isinstance(result, dict) and result.get("status") == "ok":
             self.observations[name] = result
             self.unavailable.pop(name,None)
+            if name == MENU and self.store_id and reviews_price(self.plan):
+                matches = self.active_product()
+                self.catalog = market_data.catalog_reference(self.store_id, matches[0]) if len(matches)==1 else None
         elif name not in self.observations:
             self.unavailable[name]="no_results" if isinstance(result,dict) and result.get("status")=="no_results" else "unavailable"
 
@@ -297,10 +351,13 @@ class Decision:
         required = ([MENU,POS] if self.plan.menu_name else []) + self.plan.evidence_tools
         return list(dict.fromkeys(n for n in required if n in allowed and n not in self.attempted))
 
+    def active_product(self):
+        return [r for r in self.observations.get(MENU,{}).get("menus",[])
+                if r.get("name")==self.plan.menu_name and r.get("is_active") and r.get("currency")=="KRW"]
+
     def evaluate(self):
         plan = self.plan
-        prices = [r for r in self.observations.get(MENU,{}).get("menus",[])
-                  if r.get("name")==plan.menu_name and r.get("is_active") and r.get("currency")=="KRW"]
+        prices = self.active_product()
         pos = self.observations.get(POS,{})
         sales = [r for r in pos.get("popular_menu",[]) if r.get("name")==plan.menu_name and r.get("currency")=="KRW"]
         facts = {"evidence_tools":list(self.observations), "period":pos.get("period"),"unavailable":dict(self.unavailable)}
@@ -329,10 +386,15 @@ class Decision:
             facts["segment"]=segment
         if len(prices)==1:
             facts["registered_price"] = prices[0]["price"]
+            if self.catalog:
+                facts["catalog_reference"] = self.catalog
             facts["menu_description_by_store"] = (prices[0].get("description") or "")[:180]
         if len(sales)==1:
             facts["pos_units_before_refunds"] = sales[0]["quantity"]
             facts["item_record"]={k:sales[0][k] for k in ("orders","min_price","max_price","item_discount","item_amount") if k in sales[0]}
+            facts["item_scope"] = dict(own_menu=plan.menu_name, units=sales[0]["quantity"],
+                                       orders=sales[0].get("orders"), period=pos.get("period"),
+                                       excludes="매장 전체 주문·고객 수·환불 조정")
         if plan.pos_dimension:
             # A comparison across all buckets is not a single eligible target.
             facts.pop("pos_units_before_refunds",None)
@@ -340,6 +402,9 @@ class Decision:
                 facts["whole_period_item_record"]=facts.pop("item_record")
             if segment and plan.buckets:
                 facts["pos_units_before_refunds"]=segment["units"]
+
+        elif facts.get("item_record"):
+            facts["item_comparison"] = item_comparison(facts)
 
         # Historical assumptions must never replace a newly stated amount.
         def user_value(field, percent=False):
@@ -360,6 +425,10 @@ class Decision:
         if new is None and not plan.proposed_price and self.prior_offer and not re.search(r"\d[\d,.]*\s*만?\s*원",self.text):
             new = number(self.prior_offer)
         discount = None if plan.reset_discount else condition("discount",True)
+        if discount and not plan.menu_name and not plan.proposed_price and new is None:
+            facts["discount_test"] = dict(percent=discount,
+                required_multiple=Decimal(100)/(100-discount) if discount < 100 else None,
+                basis="할인 적용분의 동일 구성·동일 기준가 가정, 매출 유지 배수. 이익·수요 예측 아님")
         old_cost=condition("unit_cost")
         new_cost=condition("new_unit_cost")
         extra=condition("additional_fixed_cost")
@@ -392,10 +461,12 @@ class Decision:
                         (discount or 0)/Decimal(100),old_cost,new_cost,extra or 0)
         alternatives = []
         for alternative in plan.alternatives:
-            if any(row["action"].strip()==alternative.action.strip() for row in alternatives):
+            if any("".join(row["action"].casefold().split()) == "".join(alternative.action.casefold().split()) for row in alternatives):
                 continue
             row = alternative.model_dump(exclude_none=True)
-            if (reviews_price(plan) and not (alternative.trial_price or alternative.trial_discount)
+            if "scope" not in alternative.model_fields_set and row["scope"] == "pilot":
+                row["implicit_scope"] = True
+            if (not (alternative.trial_price or alternative.trial_discount)
                     and re.fullmatch(r"(?:기존|현재|현행)?(?:판매)?(?:가격|단가|조건|가)(?:을|를)?(?:그대로)?유지",
                                      re.sub(r"\s+","",row["action"]))):
                 row["scope"]="baseline"
@@ -459,10 +530,14 @@ class Decision:
         if plan.market_basis=="local_offer" and not self.benchmark:
             missing.append("comparable_local_offers")
         missing.extend("external:" + target for target in public.get("missing_tasks", []))
-        if not plan.price_question and not any(row["scope"]=="baseline" for row in alternatives) and len(alternatives)<4:
-            alternatives.append(dict(action="현행 조건 유지",scope="baseline",measure=alternatives[0]["measure"],
-                cost_or_risk="변경안의 잠재 편익 포기",benefit_hypothesis="추가 지출과 전환 부담 회피",
-                stop_condition="비교 가능한 시험에서 순편익이 확인되면 재검토"))
+        # Provide a comparison control only for a single proposed intervention.
+        # With multiple options the status-quo check belongs in the analysis.
+        if len(alternatives) == 1 and alternatives[0]["scope"] != "baseline" and not plan.price_question:
+            candidate = alternatives[0]
+            alternatives.append(dict(action="현행 조건 유지", scope="baseline", measure=candidate["measure"],
+                cost_or_risk="미실시 시 포기할 가능성이 있는 효과 · " + candidate["benefit_hypothesis"],
+                benefit_hypothesis="변경에 따른 위험 회피 · " + candidate["cost_or_risk"],
+                stop_condition=candidate["measure"] + " 기준으로 변경안과 재비교"))
         if plan.pos_dimension and not plan.buckets:
             missing.append("target_buckets")
         if scenario:
@@ -486,26 +561,38 @@ class Decision:
                            or (self.needs_market() and not sources)),
                        "source_count":len(sources),"local_effect_verified":False,
                        "constraint":"외부 지표를 매장 원가나 수요에 직접 대입하지 않음" if sources else None})
-        demand = step("수요와 공급","관측" if sales or aggregates else "자료 부족",
+        reference = _comparison(facts, change)
+        if reference:
+            facts["catalog_comparison"] = reference
+        discount_test = facts.get("discount_test")
+        demand = step("수요와 공급","관측" if sales or aggregates or reference else "조건부 문턱" if discount_test else "자료 부족",
                       {"units":facts.get("pos_units_before_refunds"),"market_context":market["source_count"],
-                       "test_without_growth":market["market_uncertain"] or bool(change),
+                       "comparison":reference,
+                       "volume_multiple_needed":discount_test["required_multiple"] if discount_test else None,
+                       "test_without_growth":market["market_uncertain"] or bool(change or reference or discount_test),
                        "observed_scopes":list(aggregates),
                        "capacity_verified":False,"segment":segment and segment["observed_buckets"],
                        "constraint":"관측 판매량은 주문·고객 수 또는 잠재 수요가 아님"})
         options = step("소비자 선택","대안 가설",[
             {"option":a["action"], "control":a["scope"]=="baseline",
+             "value_gap":demand["comparison"]["gap_per_unit"] if demand["comparison"] else None,
              "test_units":demand["units"] if demand["test_without_growth"] or a.get("trial_basis") else None,
-             "substitution":reviews_price(plan) or (a["scope"]!="baseline" and bool(change or a.get("trial_basis") or self.needs_market()))}
+             "substitution":reviews_price(plan) or bool(discount_test) or (a["scope"]!="baseline" and bool(change or a.get("trial_basis") or self.needs_market()))}
             for a in alternatives])
         choices = [option["option"] for option in options]
         risks = step("행동경제학","검증할 가설",[
             {**option,"hypothesis":a["benefit_hypothesis"],"risk":a["cost_or_risk"],
+             "counter_test":("할인으로 늘어난 판매와 정상가 주문 잠식·구매 시점 이동을 분리" if discount_test
+                             else "같은 용도에서 추가 지출을 정당화할 구성·재구매 근거" if (option["value_gap"] or 0)>0
+                             else "표본 이하라도 제공 가치와 단위 이익을 충족하는지" if option["value_gap"] is not None else None),
              "check":a["stop_condition"] if option["substitution"] else a["measure"]}
             for option,a in zip(options,alternatives,strict=True)])
         tests = []
+        # Legacy two-way plans have only a control and the proposal trial.
+        paired = not plan.price_question and sorted(r["scope"] for r in alternatives) == ["baseline", "pilot"]
         for risk,row in zip(risks,alternatives,strict=True):
             own_trial = row.get("trial_price") or row.get("trial_discount")
-            basis = row.get("trial_basis") if own_trial else scenario
+            basis = row.get("trial_basis") if own_trial else scenario if paired and row["scope"]=="pilot" else None
             if risk["control"] or not basis:
                 continue
             units = number(risk["test_units"]).normalize() if risk["test_units"] is not None else None
@@ -517,26 +604,58 @@ class Decision:
                               volume_buffer=units-floor if units is not None and floor is not None else None,
                               contribution_floor=basis["contribution_required_units"],
                               unit_margin=basis.get("new_unit_contribution")))
+        # A user scenario is independent of the model's unpriced alternatives.
+        if scenario and not any(t["effective_price"] == scenario["effective_price"] for t in tests):
+            tests.append(dict(option=None, scope="proposal", units=scenario["baseline_units"],
+                              effective_price=scenario["effective_price"], floor=scenario["required_units"],
+                              contribution_floor=scenario["contribution_required_units"],
+                              unit_margin=scenario.get("new_unit_contribution"),
+                              volume_buffer=scenario["baseline_units"]-scenario["required_units"]
+                              if scenario["required_units"] is not None else None))
         loss = None
         if (reviews_price(plan) and plan.price_question not in ("lower","compare","assess") and not change
                 and not plan.proposed_price and not plan.discount):
             loss = _one_unit_loss(facts, segment)
-        status = "조건부 문턱" if scenario else "등록가 기준 민감도 가정" if loss else "산출 불가"
+        status = "조건부 문턱" if tests or discount_test else "등록가 기준 민감도 가정" if loss else "산출 불가"
         threshold = step("가격탄력성",status,
                          {"observed_elasticity":None,"baseline_units":demand["units"],"conditional_tests":tests,
                           "revenue_floor_units":scenario["required_units"] if scenario else None})
         if loss:
             threshold["one_unit_loss"] = loss
-        competitive=bool(self.needs_market() or threshold["conditional_tests"])
+        if discount_test:
+            threshold["discount_test"] = discount_test
+        if (reference and reference["gap_per_unit"] and demand["units"]
+                and number(demand["units"]) > 0 and number(facts["registered_price"]) > 0):
+            # Reverse stress: volume needed to replace list-price revenue at the
+            # reference price, without suggesting it as a target or observing elasticity.
+            mid = number(facts["catalog_reference"]["median"])
+            volume = number(demand["units"])
+            threshold["reference_stress"] = {
+                "basis":"제공 단위와 구성이 같다고 가정한 표본 중앙값 시나리오. 권장가 아님",
+                "minimum_units":(volume*number(facts["registered_price"])/mid).to_integral_value(rounding=ROUND_CEILING),
+                "price":mid, "baseline_units":volume}
+            facts["reference_stress"] = threshold["reference_stress"]
+            if status=="산출 불가":
+                stages[-1]["status"]="조건부 문턱"
+        competitive=bool(self.needs_market() or threshold["conditional_tests"] or reference or discount_test)
         comparable_market = bool(self.benchmark and "own" in self.benchmark and len(self.benchmark["rows"])>=2)
         stress = {t["option"]:t for t in threshold["conditional_tests"]}
         competition=step("게임이론","반응 가설" if competitive else "해당 없음",
              {"alternatives":choices,"competitor_response_verified":False,"observed_offers":self.benchmark,
-              "above_sample":[name for name,t in stress.items() if comparable_market and t["effective_price"]>self.benchmark["high"]],
+              "above_sample":[name for name,t in stress.items() if name and comparable_market and t["effective_price"]>self.benchmark["high"]],
+              "substitution_test":next((r["counter_test"] for r in risks if r["counter_test"]), None),
+              "discount_volume_hurdle":threshold.get("discount_test"),
+              "reference_stress":threshold.get("reference_stress"),
               "stress_test":[r["risk"] for r in risks if not r["control"]]})
-        margin = step("한계분석","조건부 계산" if scenario else "비용 근거 필요",
+        margin = step("한계분석","조건부 계산" if scenario or discount_test else "비용 근거 필요",
                       {"revenue_floor_units":threshold["revenue_floor_units"],
                        "contribution_floor_units":scenario["contribution_required_units"] if scenario else None})
+        if competition["discount_volume_hurdle"]:
+            margin["max_variable_cost_pct_for_positive_margin"] = 100-discount_test["percent"]
+        if competition["reference_stress"]:
+            test = competition["reference_stress"]
+            margin["reference_volume_delta"] = test["minimum_units"] - test["baseline_units"]
+            margin["reference_unit_margin"] = test["price"]-old_cost if old_cost is not None else None
         margin["exposure"]=[{"option":r["action"], "recovery":r.get("recovery"),
                               "break_even":r.get("incremental_units_to_cover_cost")} for r in alternatives]
         review = {}
@@ -568,7 +687,43 @@ class Decision:
                 pilots.append(row)
             if row.get("blocked"):
                 review[row["action"]]=row["blocked"]
+        # Stress the same period and selling unit, without claiming a demand forecast.
+        tradeoffs = []
+        if None in stress:
+            proposal = stress[None]
+            buffer = proposal["volume_buffer"]
+            floor = proposal["contribution_floor"]
+            gap = dict(scope="proposal", test_against=next((r["check"] for r in reversed(risks) if not r["control"]),None),
+                       challenge="대체 선택과 이탈 가능성을 가설로 검토",
+                       revenue_unit_buffer=buffer,
+                       contribution_unit_buffer=proposal["units"]-floor if floor is not None else None)
+            if buffer is not None and 0 <= buffer < proposal["units"]:
+                gap["lost_units_to_miss_revenue"] = buffer+1
+            tradeoffs.append(gap)
+        for i, risk in enumerate(risks, 1):
+            name = risk["option"]
+            test = stress.get(name)
+            if risk["control"] or name in review:
+                continue
+            gap = {"option_index": i, "test_against": risk["check"]}
+            if risk["substitution"]:
+                gap["challenge"] = "대체 선택과 이탈 가능성을 가설로 검토" if market["market_uncertain"] else "관측 표본과 실제 지불 의사의 차이를 검토"
+            if test and test["units"] is not None:
+                units = test["units"]
+                revenue = test["volume_buffer"]
+                floor = test["contribution_floor"]
+                margin_buffer = units - floor if floor is not None else None
+                gap.update(revenue_unit_buffer=revenue, contribution_unit_buffer=margin_buffer)
+                if revenue is not None and margin_buffer is not None:
+                    gap["goals_diverge"] = (revenue >= 0) != (margin_buffer >= 0)
+                if revenue is not None and revenue >= 0 and risk["substitution"]:
+                    gap["lost_units_to_miss_revenue"] = revenue + 1 if revenue < units else None
+            if name in competition["above_sample"]:
+                gap["above_observed_sample"] = True
+            if len(gap) > 2:
+                tradeoffs.append(gap)
         margin["reconsidered"]=review
+        margin["tradeoffs"]=tradeoffs
         baseline = next((row for row in alternatives if row["scope"]=="baseline"),None)
         comparable = [row for row in pilots if "incremental_units_to_cover_cost" in row]
         # Only compare thresholds when periods and margin per incremental unit agree.
@@ -604,7 +759,21 @@ class Decision:
             selected = None
             rationale = guard + " 현행 유지와 구성 재설계, 가격 인하의 판매량·공헌이익을 비교하세요."
         experiment = _experiment(selected, baseline["action"] if baseline else None, competition["stress_test"], stress)
-        decision = step("기회비용","조건부 판단",{"compare":choices,"margin_floor":margin["contribution_floor_units"],
+        # A comparator is needed even when the model offers no status-quo card.
+        # Link effects by option index rather than assigning a preferred direction.
+        current = {
+            "value_test":competition["substitution_test"],
+            "volume_delta_at_reference":margin.get("reference_volume_delta"),
+            "margin_at_reference":margin.get("reference_unit_margin"),
+            "cost_ceiling_exclusive_pct":margin.get("max_variable_cost_pct_for_positive_margin"),
+            "risk_hypothesis": baseline["cost_or_risk"] if baseline else None,
+            "forgone_benefits": [
+                {"option_index": i, "hypothesis": risk["hypothesis"], "test": risk["check"]}
+                for i, risk in enumerate(risks, 1)
+                if not risk["control"] and risk["option"] not in review
+            ],
+        }
+        decision = step("기회비용","조건부 판단",{"compare":choices,"status_quo":current,"margin_floor":margin["contribution_floor_units"], "tradeoffs":margin["tradeoffs"],
             "baseline":baseline["action"] if baseline else None,"recommended_trial":selected["action"] if selected else None,
             "reconsidered":margin["reconsidered"], "conflicting_metrics":market["conflicts"],
             "rationale":rationale,"opportunity_costs":[r["opportunity_cost"] for r in alternatives if "opportunity_cost" in r]})
@@ -651,14 +820,52 @@ def selectable(outcome):
             continue
         if row["scope"]=="review" and any(row.get(k) for k in ("trial_price","trial_discount","coupon_amount","investment")):
             continue
-        if row["scope"] in ("baseline","review") or not outcome["guard"]:
-            indices.append(index)
-            continue
-        price=(row.get("trial_basis") or {}).get("effective_price")
-        own=outcome["verified_facts"].get("registered_price")
-        if price is not None and own is not None and price<=number(own):
+        # A pilot is a hypothesis. Evidence gaps constrain market claims,
+        # not the direction of a reversible test. Never authorize a write here.
+        if outcome["guard"] and row.get("implicit_scope") and row["scope"]=="pilot":
+            # A default scope alone cannot establish that the plan is reversible.
+            basis = row.get("trial_basis") or {}
+            own = outcome["verified_facts"].get("registered_price")
+            if own is None or basis.get("effective_price") is None or basis["effective_price"] > number(own):
+                continue
+        if row["scope"] in ("baseline", "review", "pilot"):
             indices.append(index)
     return indices
+
+
+def answer_focus(outcome):
+    """Describe the narrative task without putting store data in the schema."""
+    facts = outcome["verified_facts"]
+    parts = [
+        "Write for a busy owner in Korean. Start with one bold decision sentence. "
+        "Use short paragraphs separated by blank lines. Explain what drives the decision and "
+        "give a concrete next action. Do not repeat the card list or internal tool errors."]
+    if facts.get("catalog_reference"):
+        parts.append("Include the catalog median in won and own_to_median in 배 in a separate short "
+                     "sentence, even with no external prices. Label the sample and the matching level. "
+                     "Explain how that gap changes your advice, conditional on comparable portions.")
+        if facts["catalog_reference"]["test_stores"]:
+            parts.append("Explicitly label it 가상 표본. Do not call it a market quote.")
+    if outcome.get("price_scenario"):
+        parts.append("Use the proposed effective price and minimum sales to maintain revenue.")
+    elif facts.get("discount_test"):
+        parts.append("Use the volume hurdle for discounted sales and check margin feasibility.")
+    elif facts.get("reference_stress"):
+        parts.append("Weigh the required volume at the reference price against actual sales before suggesting a price cut.")
+    return " ".join(parts)
+
+
+def metric_mentions(text, facts):
+    """Persist unit-aware presence flags only. Presence does not imply agreement."""
+    facts=facts or {}
+    sample=facts.get("catalog_reference") or {}
+    metrics={"median":(sample.get("median"),"원"),"multiple":(sample.get("own_to_median"),"배"),
+             "reference_units":((facts.get("reference_stress") or {}).get("minimum_units"),"개"),
+             "proposal_units":((facts.get("price_scenario") or {}).get("required_units"),"개"),
+             "discount_multiple":((facts.get("discount_test") or {}).get("required_multiple"),"배")}
+    observed={(Decimal(n.replace(",",""))*(10000 if scale else 1),unit)
+              for n,scale,unit in re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(만)?\s*(원|배|개)",text)}
+    return [key for key,(value,unit) in metrics.items() if value is not None and (Decimal(str(value)),unit) in observed]
 
 
 def reasoning_input(outcome):
@@ -672,20 +879,55 @@ def reasoning_input(outcome):
     for row in outcome["economic_analysis"]:
         stage,status,result=row["stage"],row["status"],row["result"]
         if stage=="기회비용":
-            result={"opportunity_costs":result["opportunity_costs"]}
+            result={k:result[k] for k in ("status_quo","opportunity_costs","tradeoffs") if k in result}
         elif stage=="게임이론":
-            result={"above_sample":result["above_sample"]}
+            result={k:result[k] for k in ("above_sample","substitution_test","discount_volume_hurdle") if result.get(k)}
         elif stage=="한계분석":
-            result={"contribution_floor_units":result["contribution_floor_units"]}
+            result={k:result[k] for k in ("contribution_floor_units","max_variable_cost_pct_for_positive_margin",
+                                         "reference_volume_delta","reference_unit_margin","exposure") if k in result}
         elif stage=="행동경제학":
-            result=[{"option":r["option"],"check":r["check"],"risk_hypothesis":r["risk"]} for r in result if r["substitution"]]
+            result=[{"option":r["option"],"check":r["check"],"risk_hypothesis":r["risk"],"counter_test":r["counter_test"]} for r in result if r["substitution"]]
         elif stage=="소비자 선택":
-            result=[r["option"] for r in result if r["substitution"]]
+            result=[{k:r[k] for k in ("option","control","test_units","value_gap")} for r in result if r["substitution"]]
         relevant = status not in ("해당 없음","자료 없음","자료 부족","산출 불가") and bool(result)
+        if stage == "거시경제학" and result["market_uncertain"]:
+            relevant = True
         stages.append(dict(stage=stage,status=status,**({"result":result} if relevant else {})))
+    for key in ("decision_criteria", "review_conditions"):
+        state.pop(key, None)
+    if not (state.get("review_price") or state.get("price_change") or state.get("price_scenario")):
+        state.pop("elasticity", None)
+        state.pop("basis", None)
     state.pop("one_unit_loss",None)  # already in the sensitivity stage
+    scenario = state.get("price_scenario")
+    if scenario and scenario.get("required_units") is not None:
+        # Preserve full observations for reporting. Send the break point, its
+        # downside and the unchanged-volume comparison for final reasoning.
+        floor = scenario["required_units"]
+        levels = {floor, floor-1, scenario["baseline_units"], scenario["contribution_required_units"]}
+        state["price_scenario"] = {**scenario, "scenarios": [
+            row for row in scenario["scenarios"] if row["units"] in levels]}
     state["economic_analysis"]=stages
     return state
+
+
+REVIEW_FIELDS = ("action","benefit_hypothesis","cost_or_risk","measure","stop_condition","opportunity_cost")
+
+
+def add_review(outcome, revision, answer, boundary):
+    """A post-evidence redesign is a hypothesis, never an executable or a price quote."""
+    if not isinstance(revision,dict) or set(revision)!=set(REVIEW_FIELDS):
+        return 0
+    if not all(isinstance(v,str) and 1<=len(v.strip())<=160 and not re.search(
+            r"\d|[%％]|https?://|인물_|승인|실행 완료|발급 완료|변경 완료|[\r\n]",v) for v in revision.values()):
+        return 0
+    if revision["action"] not in answer or boundary.display(revision)!=revision:
+        return 0
+    options=outcome["alternatives_as_hypotheses"]
+    if any("".join(r["action"].split())=="".join(revision["action"].split()) for r in options):
+        return 0
+    options.append(dict(revision,scope="review"))
+    return len(options)
 
 
 def match_step(outcome,index,step):
@@ -776,7 +1018,13 @@ def choice_view(outcome):
     sample=outcome.get("market_sample")
     if sample:
         sample={**sample,"rows":[{k:v for k,v in row.items() if k!="url"} for row in sample["rows"]]}
-    return dict(kind="decision_options", options=options, market_sample=sample, recommendation=outcome["validation"]["recommended_trial"],
+    return dict(kind="decision_options", options=options, market_sample=sample,
+                registered_price=outcome["verified_facts"].get("registered_price"),
+                item_scope=outcome["verified_facts"].get("item_scope"),
+                catalog_reference=outcome["verified_facts"].get("catalog_reference"),
+                discount_test=outcome["verified_facts"].get("discount_test"),
+                reference_stress=outcome["verified_facts"].get("reference_stress"),
+                recommendation=outcome["validation"]["recommended_trial"],
                 selected_index=outcome["validation"].get("selected_index"),
                 reason=outcome["validation"]["rationale"], experiment=outcome["action_plan"],
                 scenario=outcome["price_scenario"], price_change=outcome["price_change"],
@@ -827,7 +1075,7 @@ def supplement(answer, outcome):
     s=outcome["price_scenario"]
     if not s:
         loss = outcome.get("one_unit_loss")
-        if loss and str(loss["minimum_krw"]) not in answer.replace(",", ""):
+        if loss and not answer.strip():
             answer = answer.rstrip() + (
                 f"\n\n등록가로 {loss['units']:,}개를 팔았다고 가정하면 매출은 {loss['list_revenue']:,f}원입니다. "
                 f"같은 기간에 {loss['remaining']:,}개만 팔리면 개당 최소 {loss['minimum_krw']:,f}원을 받아야 "

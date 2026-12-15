@@ -12,7 +12,7 @@ const {createServer}=await import(pathToFileURL(require.resolve('vite')));
 async function probe(){
  const wait=ms=>new Promise(r=>setTimeout(r,ms));
  const {h,createRoot}=await import('/@id/virtual:picker-react');
- const {MerchantResults,CustomerReadView,MerchantReadView,WritePreviewView}=await import('/src/ai-chat-parts.tsx');
+ const {ChatMessage,MerchantResults,CustomerReadView,MerchantReadView,WritePreviewView}=await import('/src/ai-chat-parts.tsx');
  await import('/src/ai-chat.css');
  const el=document.querySelector('main'), root=createRoot(el);
  const day=new Date(Date.now()+86400000).toISOString().slice(0,10);
@@ -153,6 +153,26 @@ async function probe(){
  if(variant==='decision') await decision();
  if(variant==='coupon') await coupon('final');
  if(variant==='compare') {window.frameElement.width='768';el.style.width='690px';await compare();}
+ const views=[{kind:'decision_options',menu:'촬영권',registered_price:'25000.00',
+   item_scope:{orders:5,units:'7.000'},selected_index:2,
+   catalog_reference:{match:'similar_name',stores:4,test_stores:4,product:'촬영',mean:10200,median:10000,low:9500,high:12000,own_to_median:2.5},
+   options:['유지','기본 촬영과 보정 상품 분리'].map(action=>({action,benefit_hypothesis:'선택 확대',cost_or_risk:'작업 시간',measure:'재주문',stop_condition:'비용 증가'}))},
+   {kind:'store_pos_segments',dimension:'hour',segments:[]}];
+ root.render(h(ChatMessage,{role:'assistant',decision:true,content:'**가격을 재검토하세요.**\n\n구성 차이가 중요합니다.'},
+   h(MerchantResults,{views,render:view=>h(MerchantReadView,{view})})));
+ await wait(120);
+ ok(one('.eatlog-ai-advice strong')&&one('.eatlog-ai-summary').textContent.includes('2.5배'),'owner facts');
+ ok(one('.eatlog-ai-option').open&&one('.eatlog-ai-option summary').textContent.includes('2안'),'chosen first');
+ ok(!one('.eatlog-ai-more-result').open,'collapsed POS');
+ one('.eatlog-ai-more-result summary').click();
+ one('.eatlog-ai-summary summary').click();
+ for(const width of [320,390,768]){
+   window.frameElement.width=String(width);
+   el.style.width=Math.min(width-32,560)+'px';
+   await wait(80);
+   ok(el.scrollWidth<=el.clientWidth+1,'decision overflow '+width);
+ }
+ ok(one('.eatlog-ai-more-result').open&&one('.eatlog-ai-summary details').open,'expand evidence');
  parent.document.querySelector('output').textContent='PICKER_PASS';
 }
 const html='<!doctype html><meta charset=utf-8><main></main><output></output><script type=module>('+probe.toString()+')().catch(e=>parent.document.querySelector("output").textContent=e.message)</script>';

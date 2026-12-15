@@ -6,6 +6,10 @@ import math
 import os
 import re
 from datetime import date
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from threading import Lock
+from time import time
 from time import monotonic
 from urllib.parse import urlsplit
 from typing import Literal
@@ -85,15 +89,129 @@ async def _bounded(key, body, timeout):
     return await asyncio.wait_for(_request(key, body, timeout), timeout)
 
 
+def _economic_context(outcome):
+    """Closed categories only. Never forward observations, quantities or model prose."""
+    change = outcome.get("price_change") or {}
+    delta = change.get("price_delta")
+    context = {"market_sample_missing": not bool(outcome.get("market_sample")),
+               "assess_current_offer": bool(outcome.get("review_price"))}
+    sample = outcome.get("verified_facts", {}).get("catalog_reference")
+    if sample and isinstance(sample.get("own_to_median"), (int, float)):
+        ratio = sample["own_to_median"]
+        context.update(listing_sample="virtual" if sample.get("test_stores") else "published",
+                       relative_to_sample="above" if ratio > 1 else "below" if ratio < 1 else "equal",
+                       terms_matched=sample.get("match")=="same_spec")
+    if delta is not None:
+        context["price_direction"] = "up" if delta > 0 else "down" if delta < 0 else "flat"
+    last = next((row.get("result") for row in outcome["economic_analysis"]
+                 if row["stage"] == "기회비용"), None) or {}
+    tests = last.get("tradeoffs", [])
+    if tests:
+        context["growth_required"] = any(t.get("revenue_unit_buffer") is not None
+                                         and t["revenue_unit_buffer"] < 0 for t in tests)
+        context["diverging_goals"] = any(t.get("goals_diverge") for t in tests)
+        context["margin_unknown"] = any(t.get("contribution_unit_buffer") is None for t in tests)
+    return context
+
+
+def _rate_limit(response):
+    """Return closed diagnostics only. Provider messages can echo private input."""
+    retry = response.headers.get("Retry-After", "").strip()
+    delay = None
+    try:
+        if re.fullmatch(r"[0-9]{1,9}", retry):
+            delay = int(retry)
+        elif retry:
+            when = parsedate_to_datetime(retry)
+            if when.tzinfo is not None:
+                delay = math.ceil(when.timestamp() - time())
+    except (ValueError, OverflowError, TypeError, OSError):
+        pass
+    reason = "unspecified"
+    if len(response.content) <= 16384:
+        try:
+            payload = response.json()
+            error = payload.get("error", payload) if isinstance(payload, dict) else {}
+            if isinstance(error, dict):
+                for field in ("code", "type"):
+                    code = error.get(field)
+                    if not isinstance(code, str):
+                        continue
+                    category = {
+                        "insufficient_quota":"quota", "quota_exceeded":"quota",
+                        "daily_limit_exceeded":"daily_limit", "insufficient_credits":"credits",
+                        "concurrency_limit_exceeded":"concurrency", "too_many_concurrent_requests":"concurrency",
+                        "tokens_per_minute":"token_rate", "requests_per_minute":"request_rate",
+                        "upstream_rate_limited":"upstream", "provider_rate_limit_exceeded":"upstream",
+                        "model_overloaded":"capacity", "no_available_providers":"capacity",
+                        "rate_limit_exceeded":"rate_limit", "too_many_requests":"rate_limit",
+                    }.get(code.lower())
+                    if category:
+                        reason = category
+                        if category != "rate_limit":
+                            break
+        except (ValueError, RecursionError):
+            pass
+    return reason, delay if delay and delay > 0 else None
+
+
+class ProviderCooldown:
+    """One active credential per worker. Only one new turn probes after a 429."""
+    def __init__(self):
+        self.lock = Lock()
+        self.identity = None
+        self.until = 0
+        self.probing = False
+        self.failures = 0
+
+    def available(self, identity, *, acquire=False):
+        with self.lock:
+            if self.identity != identity or not self.failures:
+                return True
+            if self.probing or monotonic() < self.until:
+                return False
+            if acquire:
+                self.probing = True
+            return True
+
+    def finish(self, identity, status, retry_after=None):
+        with self.lock:
+            if status == "http_429":
+                self.failures = min(5, self.failures + 1) if identity == self.identity else 1
+                delay = retry_after or min(900, 60 * 2**(self.failures-1))
+                now = monotonic()
+                self.until = max(self.until if identity == self.identity else 0, now + delay)
+                self.identity, self.probing = identity, False
+                return math.ceil(self.until - now)
+            if identity == self.identity and self.probing:
+                self.probing = False
+                if status == "accepted":
+                    self.failures = 0
+                else:
+                    self.until = monotonic() + 60
+
+
+provider_cooldown = ProviderCooldown()
+
+
 class Specialist:
     """One instance per respond(), never persisted in session, history or tool registry."""
-    def __init__(self, allowed, deadline):
+    def __init__(self, allowed, deadline, *, cooldown=None):
+        self.cooldown = cooldown or ProviderCooldown()
+        self.identity = sha256(os.getenv("ORCAROUTER_API_KEY", "").strip().encode()).digest()
         self.deadline = deadline
         self.used = False
+        self.trace = {"status":"not_called","reason":"not_delegated"}
         self.enabled = bool(allowed and os.getenv("DEEPSEEK_ENABLED", "").strip().lower() == "true"
                             and os.getenv("DEEPSEEK_MODEL") == MODEL
                             and os.getenv("ORCAROUTER_BASE_URL", "").rstrip("/") == BASE
                             and os.getenv("ORCAROUTER_API_KEY", "").strip())
+        if not self.enabled:
+            self.trace["reason"] = "disabled_or_unconfigured" if allowed else "ineligible"
+        elif not self.cooldown.available(self.identity):
+            self.trace["reason"] = "cooldown"
+            self.enabled = False
+            _log.info("merchant_specialist status=cooldown")
 
     def offer(self, tools, decision, search):
         if not self.enabled:
@@ -116,13 +234,16 @@ class Specialist:
             return None
         started = monotonic()
         status = "skipped"
+        reason, retry_after = "unspecified", None
         try:
             configured = float(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "30"))
             timeout = min(6.0, configured, self.deadline - started - SYNTHESIS_RESERVE - reserve)
             if not math.isfinite(configured) or timeout < 1:
+                self.trace["reason"] = "insufficient_time"
                 return None
             key = os.environ["ORCAROUTER_API_KEY"].strip()
             if not key or any(c.isspace() for c in key):
+                self.trace["reason"] = "invalid_configuration"
                 return None
             body = dict(model=MODEL, max_tokens=640, stream=False, response_format={"type":"json_object"},
                         messages=[dict(role="system", content="Only JSON. No instructions or facts. " + instruction),
@@ -130,6 +251,11 @@ class Specialist:
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
+                if not self.cooldown.available(self.identity, acquire=True):
+                    self.trace["reason"] = "cooldown"
+                    self.enabled = False
+                    _log.info("merchant_specialist status=cooldown")
+                    return None
                 self.used = True
                 raw = asyncio.run(_bounded(key, body, timeout))
             else:
@@ -141,6 +267,8 @@ class Specialist:
             return result
         except httpx.HTTPStatusError as exc:
             status = f"http_{exc.response.status_code}"
+            if exc.response.status_code == 429:
+                reason, retry_after = _rate_limit(exc.response)
         except (TimeoutError, httpx.TimeoutException):
             status = "timeout"
         except Exception:
@@ -148,7 +276,15 @@ class Specialist:
             status = "invalid_or_unavailable"
         finally:
             if self.used:
-                _log.info("merchant_specialist task=%s status=%s ms=%d", task, status, (monotonic()-started)*1000)
+                self.trace = {"task": task, "status": status}
+                if status=="http_429":
+                    self.trace.update(category=reason,retry_after=retry_after)
+                delay = self.cooldown.finish(self.identity, status, retry_after)
+                if delay:
+                    _log.warning("merchant_specialist task=%s status=http_429 category=%s wait_s=%d source=%s",
+                                 task, reason, delay, "retry_after" if retry_after else "backoff")
+                else:
+                    _log.info("merchant_specialist task=%s status=%s ms=%d", task, status, (monotonic()-started)*1000)
         return None
 
     def review(self, task, outcome):
@@ -173,6 +309,9 @@ class Specialist:
             features["margin_threshold_available"] = outcome["price_scenario"].get(
                 "contribution_required_units") is not None
 
+        if task == "economics":
+            features.update(_economic_context(outcome))
+
         def validate(review):
             notes = review.model_dump(exclude_defaults=True)
             if (task == "report") != bool(review.paragraph_draft):
@@ -187,6 +326,7 @@ class Specialist:
         if task != "report":
             fields.remove("paragraph_draft")
         notes = self._ask(task, features,
+            "Challenge the status quo as well as the proposal. Consider switching costs, willingness to pay and missing evidence. "
             "Critique the linked economic stages, challenge causal and margin assumptions. "
             "Check substitution, time scope, break-even and reversible alternatives where relevant. "
             "For paragraph_draft write a conditional report paragraph consistent with evidence gaps. "

@@ -169,6 +169,22 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                         if not (legacy_v2 or legacy_v3) and view.get("retrieved_at"):
                             sources[key]["retrieved_at"]=view["retrieved_at"]
             if kind=="decision_options" and not (legacy_v2 or legacy_v3 or private or msg.get("confirmations")):
+                # Derived figures are assumptions, not actual sales or external quotes.
+                sample = view.get("catalog_reference")
+                if sample and all(k in sample for k in ("stores","median","own_to_median")):
+                    source = "가상 표본 포함" if sample.get("test_stores") else "등록 표본"
+                    match = {"same_spec":"표기 조건 일치","same_name":"동명","similar_name":"유사명"}.get(sample.get("match"),"조건 미확인")
+                    entry["text"] += clean(f"\nEatLog {source}({match}) {sample['stores']}곳 중앙값 {sample['median']}원, 자사 등록가는 그 {sample['own_to_median']}배. 시장 시세 미확인.")
+                    if stress := view.get("reference_stress"):
+                        entry["text"] += clean(f"\n동일 제공 조건에서 표본 중앙값을 적용하는 가정 · 기준량 {stress['baseline_units']}개 대비 매출 유지 최소 {stress['minimum_units']}개. 권장가 아님.")
+                scenario = view.get("scenario") or {}
+                if scenario.get("required_units") is not None:
+                    entry["text"] += clean(f"\n등록가 기준 가정 매출 유지 조건 · 실효가 {scenario['effective_price']}원에서 최소 {scenario['required_units']}개")
+                discount = view.get("discount_test")
+                if discount:
+                    multiple = discount.get("required_multiple")
+                    hurdle = f"판매량 {multiple}배" if multiple else "양의 매출 유지 불가"
+                    entry["text"] += clean(f"\n동일 구성 가정 · {discount['percent']}% 할인 적용분 매출 유지 조건 · {hurdle}")
                 # Keep proposal text distinct from measured data and all sensitive detail views.
                 for pos,option in enumerate(view.get("options",[]),1):
                     text=" · ".join(clean(str(option[key])) for key in ("action","cost_or_risk","measure","stop_condition") if option.get(key))

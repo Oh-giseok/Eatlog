@@ -81,7 +81,7 @@ def pending_migrations(conn):
     history = conn.execute("SELECT to_regclass('public.schema_migrations') AS id").fetchone()
     applied = {r["version"] for r in conn.execute("SELECT version FROM public.schema_migrations")} if history["id"] else set()
     files = {path.name for path in paths}
-    if applied - files:
+    if seed.unexpected_migrations(files, applied):
         raise LaunchError("이 코드에 없는 마이그레이션이 DB에 적용돼 있습니다. 팀의 최신 코드를 받아 주세요.")
     pending = [path.name for path in paths if path.name not in applied]
     if applied and any(name < max(applied) for name in pending):

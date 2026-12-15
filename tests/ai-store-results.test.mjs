@@ -12,6 +12,29 @@ try {
   const card={name:'합성 매장',address:'합성 주소',id:'1',menu:[],image_url:null,source:'eatlog',booking_supported:true};
   const external={...card,id:'2',source:'kakao',name:'지도 결과',category:'한식',place_url:'http://place.map.kakao.com/2'};
   const render=(component,props)=>renderToStaticMarkup(React.createElement(component,props));
+  for (const kind of ['store_customers','store_customer']) {
+    const row={customer_ref:'private-ref',status:'active',visit_count:5};
+    const view={kind,data:kind==='store_customer'?row:[row],display_labels:{'private-ref':'가상고객','other':'다른고객'}};
+    const html=render(MerchantReadView,{view});
+    assert.match(html,/CRM 등록명.*가상고객.*5/s);
+    assert.doesNotMatch(html,/private-ref|다른고객/);
+    assert.doesNotMatch(render(MerchantReadView,{view:{...view,display_labels:{}}}),/가상고객|private-ref/);
+  }
+  const catalogView={kind:'decision_options',options:[],catalog_reference:{
+    product:'가상 상품',stores:3,test_stores:3,mean:4200,median:4000,low:3500,high:5100,
+    match:'similar_name',own_to_median:2.25}};
+  const sample=render(MerchantReadView,{view:catalogView});
+  for(const label of ['유사한 이름','가상 비교 자료','중앙값 4,000원','2.25배']) assert.ok(sample.includes(label),label);
+  assert.doesNotMatch(render(MerchantReadView,{view:{kind:'decision_options',options:[]}}),/EatLog 등록가 비교/);
+  const {matchesPlace}=await vite.ssrLoadModule('/src/ai-chat-parts.tsx');
+  const lookup={query:'가람역 한식',regions:['가람역'],categories:['한식']};
+  const verified={...external,address:'가람역 2번 출구',category:'음식점 > 한식 > 찌개'};
+  assert.ok(matchesPlace(verified,lookup));
+  assert.ok(!matchesPlace({...verified,address:'새가람역'},lookup));
+  assert.ok(!matchesPlace({...verified,category:'음식점 > 중식'},lookup));
+  const enriched=render(StoreCardView,{card:{...card,menu:[{name:'기본 정식',is_best:true,is_representative:true}]}});
+  assert.match(enriched,/EatLog 등록 매장.*대표 · BEST · 기본 정식/s);
+  assert.doesNotMatch(render(StoreResults,{local:Array.from({length:5},(_,i)=>({...card,id:String(i)})),legacy:[],lookup,limited:true}),/추가 매장을 찾고/);
   const {MerchantResults}=await vite.ssrLoadModule('/src/ai-chat-parts.tsx');
   const comparison=render(MerchantResults,{views:[{kind:'store_pos_report'},{kind:'decision_options',
     menu:'합성 상품',options:[{action:'가격 유지'}],market_sample:{area:'합성 지역',mean:4500,median:4500,low:4000,high:5000,

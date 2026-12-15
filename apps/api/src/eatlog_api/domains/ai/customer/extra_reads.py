@@ -84,11 +84,23 @@ def customer_waitlist_terms(account_id: UUID, store_id: UUID, party_size: int | 
             result.update(detail_code=decision.detail_code, guidance=decision.guidance)
             if decision.checked_at:
                 result["checked_at"] = decision.checked_at.isoformat()
+            if getattr(decision, "admission_code", None):
+                result["admission_code"] = decision.admission_code
             if decision.detail_code == "WALK_IN":
                 intake = "walk_in_now"
         result["status"] = "ok"
         if decision.reason == "ALREADY_WAITING":
             result["own_waitlist_already_active"] = True
+    elif intake == "unsupported" and not after_call:
+        # No provisional headcount. The hours alone can rule out admission.
+        with auth.connection() as conn:
+            now = conn.execute("SELECT statement_timestamp() AS checked_at").fetchone()["checked_at"]
+            _, closed = booking_schedule.current_service_days(conn, store_id, now)
+            if closed:
+                if closed == "OUTSIDE_HOURS":
+                    closed = waitlist_eligibility._outside_hours(conn, store_id, now)
+                result.update(admission_code=closed, checked_at=now.isoformat(),
+                              guidance=waitlist_eligibility.DETAIL_MESSAGES[closed])
     result["intake_status"] = intake
     if source.get("store_name"):
         result["store_name"] = source["store_name"]

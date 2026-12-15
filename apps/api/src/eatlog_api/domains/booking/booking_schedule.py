@@ -99,13 +99,19 @@ def eligible_waitlist_day(conn: Connection, request: WaitlistRequest, at: dateti
     return day
 
 
-def waitlist_schedule_decision(conn: Connection, request: WaitlistRequest, at: datetime):
-    """Share the intake decision between the customer preview and the final write."""
-    current = [(day, breaks) for day, opened, closed, breaks in operating_windows(conn, request.store_id, at)
+def current_service_days(conn: Connection, store_id: UUID, at: datetime):
+    """Evaluate hours without assuming a party size or table availability."""
+    current = [(day, breaks) for day, opened, closed, breaks in operating_windows(conn, store_id, at)
                if opened <= at < closed]
     days = [day for day, breaks in current if not any(start <= at < end for start, end in breaks)]
+    return days, None if days else ("BREAK" if current else "OUTSIDE_HOURS")
+
+
+def waitlist_schedule_decision(conn: Connection, request: WaitlistRequest, at: datetime):
+    """Share the intake decision between the customer preview and the final write."""
+    days, unavailable = current_service_days(conn, request.store_id, at)
     if not days:
-        return None, "BREAK" if current else "OUTSIDE_HOURS"
+        return None, unavailable
     plan_id = published_plan_id(conn, request.store_id, at)
     plan = load_registered_floor_plan(conn, store_id=request.store_id, floor_plan_id=plan_id,
                                     starts_at=at, ends_at=at + timedelta(microseconds=1),

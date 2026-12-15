@@ -76,6 +76,15 @@ def local_database_identity(dsn):
     ).strip()
 
 
+def unexpected_migrations(expected, applied):
+    """0039 validates and adopts the local report tables, retaining their old ledger row."""
+    extra = applied - expected
+    adopted = "0039_crm_ai_report_artifacts.sql"
+    if adopted in expected and adopted in applied:
+        extra.discard("0037_crm_ai_report_artifacts.sql")
+    return extra
+
+
 def check_database(conn, expected_identity):
     row = conn.execute(
         "SELECT current_database() AS name, system_identifier::text AS identity FROM pg_control_system()"
@@ -87,8 +96,9 @@ def check_database(conn, expected_identity):
     if len({path.name.split("_")[0] for path in available}) != len(expected):
         raise ValueError("Duplicate migration numbers")
     applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}
-    if expected != applied:
-        raise ValueError(f"Migration history differs. Pending: {sorted(expected - applied)}")
+    extra = unexpected_migrations(expected, applied)
+    if expected - applied or extra:
+        raise ValueError(f"Migration history differs. Pending: {sorted(expected - applied)}, unexpected: {sorted(extra)}")
     for relation in ("customer_store_interests", "customer_store_promotion_consents",
                      "notifications_campaign_account_source_uq"):
         if not conn.execute("SELECT to_regclass(%s) AS relation", (f"public.{relation}",)).fetchone()["relation"]:

@@ -242,6 +242,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
         <Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble">{intro[0]}<br /><span className="eatlog-ai-subtext">{intro[1]}</span></div></div>
       </div>}
       {messages.map((item,index) => <ChatMessage key={item.id} role={item.role} content={item.content} displayAt={item.display_at}
+        decision={mode==='merchant' && item.role==='assistant' && item.read_views?.some(v=>v.kind==='decision_options')}
         appliedMode={mode==='merchant' ? item.applied_answer_mode : undefined}>
           {mode === "merchant" && storeId && session && item.report_card && (item.report_card.kind === "choose"
             ? <ReportFormatChoice disabled={busy || externalBusy || loading || item !== messages[messages.length-1]}
@@ -276,7 +277,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             }} />)}
           {mode === 'customer' && item.role === 'assistant' && (Boolean(item.store_cards?.length) || item.read_views?.some(v => ['place_search', 'search_external_places'].includes(v.kind))) && <StoreResults
             local={item.store_cards ?? []} limited={item.store_cards?.length === 5}
-            query={(item.read_views?.find(v => v.kind === 'place_search') as { query?: string } | undefined)?.query}
+            lookup={item.read_views?.find(v => v.kind === 'place_search') as { query?: string; regions?: string[]; categories?: string[] } | undefined}
             legacy={item.read_views?.flatMap(v => v.kind === 'search_external_places' ? ((v as { places?: StoreCard[] }).places ?? []).map(p => ({ ...p, source: 'kakao' as const, menu: [], image_url: null })) : []) ?? []}
             onNavigate={onStoreNavigate} onAsk={askStore} />}
           {item.role==='assistant' && index===messages.length-1 && !busy && item.read_views?.map((v,i)=>v.kind==='missing_conditions' ?

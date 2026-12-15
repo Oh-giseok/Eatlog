@@ -1,3 +1,23 @@
+**2026-12-15 M16 CRM 등록명 조회.** 매장 AI 고객 목록·방문 이력에서 sessions의 전송·재전송·대화 복원 시 crm.customers.read를 재검사하고 해당 매장의 store_customers.display_name만 카드에 표시한다. 모델 입력과 보고서에는 이 표시값을 추가하지 않는다. test_ai_merchant_stage04와 ai-store-results.test.mjs에서 권한·매장 격리, 등록명 변경, 카드 표시를 확인한다.
+
+**2026-12-15 M16 사장님용 경영 판단과 근거 표시.** 매장 채팅에서 agent와 business_decision이 제공하는 메뉴별 판매 수량·주문 건수와 공개 표본의 범위를 구분한다. 자동 조사 실패와 명시적 조사 실패를 분리한다. ai_turns.response_json 내부 슬롯에는 원문 대신 수치별 언급 여부, 문장 변경 여부와 선택적 하위 분석 상태를 기록한다. test_ai_advice_synthesis에서 공개 조사 조건·개인정보·답변 보존을, ai-schedule-browser.test.mjs에서 추천 순서와 모바일 상세 표시를 검사한다.
+
+**2026-12-15 M16 매장 AI 경영 상담과 근거 재검토.** 매장 채팅 → 업무 계획 → 권한 확인된 메뉴·POS 조회 → 경제 분석 → 답변·대안 카드 → 대화 보고서. agent, business_decision, market_comparison은 menu_items와 공개 stores 표본, POS 메뉴별 수량·주문 수를 구분한다. 내부 비교는 가상 매장 포함 여부를 표시한다. 외부 조사와 하위 분석의 결과 상태는 ai_turns.response_json 내부 슬롯에만 남긴다. test_ai_judgment_flow에서 후속 상품 선택, 표본 변화, 매출 유지 문턱, 전 상품 할인, 검토안 선택, 외부 전송 범위와 표시 문장 보존을 검사한다.
+
+**2026-12-15 C01·C02·C05·C07 고객용 AI 지역 재검색과 즉시 입장.** 고객 채팅 → 공개 목록·메뉴 가격 → 매장 상세와 예약·웨이팅. agent와 customer/store_reads는 신규 지역 조건과 기존 매장 참조를 구분한다. booking_schedule, waitlist_eligibility와 customer/extra_reads는 operating_policies의 접수 정책과 영업 일정·좌석·예약 충돌을 분리한다. 미운영 매장의 can_join은 항상 false다. test_ai_store_isolated_integration과 test_ai_waitlist_live에서 검색 문맥과 미운영 매장의 입장 가능·차단·인원 초과를 확인한다.
+
+**2026-12-15 M16 경영 상담 02-6Q~T.** 매장 질문 → 공개 조사 계획 → 8단계 분석 → 최종 답변·대안 카드 → 보고서 근거. privacy와 presentation은 전송과 표시를 분리하고 research_evidence는 과업 범위와 조회 단위를 확인한다. business_decision과 agent는 현행 위험·포기하는 편익 및 계산 문턱을 최종 판단에 전달한다. 기존 ai_turns, ai_messages 및 conversation_reports 사용. test_ai_judgment_flow, test_ai_advice_synthesis에서 인명 오탐·가상 개인정보·미검증 대상·검색 실패·대안 중복·추천 일치를 검증한다. 저장 JSON 재생은 새 모델 생성과 구분한다.
+
+**2026-12-15 C07·M16 로컬 테스트 매장 등록.** `register_demo_stores.pending_migrations`와 `seed_reservation_stores.check_database`는 공식 0039가 파일과 적용 이력 양쪽에 있을 때만 기존 `0037_crm_ai_report_artifacts.sql` 추가 이력을 인정한다. `schema_migrations`와 저장 보고서는 변경하지 않는다. `tests/test_demo_migration_history.py`에서 정상·이전 이력 및 누락·미등록 버전 거부를 검사한다. 등록 후 `verify_demo_reservation_stores.py`로 공개 매장 상세 → 메뉴 → 예약 시간·배치도 API를 검증한다. 웨이팅은 기존 매장별 운영 정책에 따라 조회한다.
+
+**2026-12-15 C01·C02·C05·C06·C07 고객 AI 매장 탐색.** 고객 채팅 → 내부 매장 카드 → 상세·예약·웨이팅 경로에서 ai.agent, ai.customer.store_reads, discovery.store_reads가 공개 매장·업종·주소·좌표와 판매 메뉴의 종류, 가격, 대표 여부를 함께 확인한다. 내부 후보가 부족할 때 ai-chat-parts가 조건에 맞는 카카오 장소만 별도 표시한다. tests/test_ai_store_isolated_integration.py와 tests/ai-store-results.test.mjs로 지역 충돌, 식사 가격, 카드 일치 및 중복을 검사한다. 신규 엔터티 없음.
+
+**2026-12-15 M16 경영 상담 02-6L~P.** 매장 채팅에서 `agent.respond`가 경영 계획과 최종 답변 생성을 분리한다. `business_decision`은 같은 메뉴의 등록가와 POS 단가 범위, 주문당·개당 항목 금액을 구분한다. `external_search`와 `research_evidence`는 외부 근거와 내부 수치를 분리하고 후보 식별 해시와 탈락 분류만 진단한다. `presentation`의 단일 본문과 추천 번호가 대안 카드와 기존 `ai_turns` 및 `conversation_reports.evidence`로 이어진다. 기존 메뉴·주문·주문 항목·대화 자료를 사용하며 신규 화면과 데이터 엔터티는 없다. `tests/test_ai_advice_synthesis.py`에서 단위 혼동, 조건부 판단 보존, 세 업종 모의 상담, 카드·보고서 연결, 검색 후보 중복과 탈락 이유를 검증한다. 저장 응답 재생과 새 모델 생성 검증은 구분한다.
+
+**2026-12-15 M16 경영 상담 02-6G~K 추가 검증.** 공개 매장 행정구역과 사용자 상품의 출처를 분리해 `harness.dispatch` → `market_comparison.scoped_offer` → 기존 공개 검색 검증 및 전송 경로를 사용한다. `tests/test_ai_research_scopes.py`에서 지역 표기 변형과 비공개 필드 차단을 모의 HTTP 요청으로 확인한다. `agent.respond` → `specialist.ProviderCooldown`은 429 이후 같은 백엔드 프로세스에서 선택적 위임만 유예한다. `tests/test_ai_research_specialist.py`에서 대기 시간, 단일 복구 요청, OpenAI 단독 처리와 검색 유지 여부를 검증한다. 기존 매장 공개 정보와 대화 엔터티를 사용하며 공급자 응답 원문은 저장하지 않는다.
+
+**2026-12-15 M16 경영 상담 02-6G~K.** 매장 채팅 → 승인된 메뉴·POS 조회와 공개 범위 검증(harness, market_comparison) → business_decision의 동일 기간 판매량·공헌이익 조건과 specialist의 선택적 반론 → agent의 최종 판단 → presentation의 대안 카드 및 기존 ai_turns → conversation_reports의 추천 근거. tests/test_ai_judgment_flow.py에서 공개 지역과 상품의 독립 검증, 개인정보 별칭, 자료 부족 시 시험안과 실행 제약, 대안별 수량 조건, 모델 요청 최소화, 본문·카드·보고서 입력 일치를 검증한다. 승인 및 저장 계약과 데이터 엔터티는 유지한다.
+
 **2026-12-15 M16 경제 판단 재검토.** 매장 상담 → 기존 메뉴·POS·외부 근거 및 사용자 가정 → business_decision·economic_analysis → agent의 추천·대안 카드와 기존 ai_turns. tests/test_ai_decision_reassessment.py에서 원가, 예산, 회수 기간, 상충 지표, 가격 대안, POS 문자열 형식을 독립적으로 바꿔 판단과 근거의 변화를 검증한다. 신규 엔터티와 화면은 없다.
 
 **2026-12-15 M16 능동적 시장 비교.** 매장 채팅의 의사결정 계획 → 권한이 확인된 매장 설정·메뉴·POS 및 공개 조사 → market_comparison → 기존 ai_turns의 대안 비교·가격 표본·출처와 분석 산출물. tests/test_ai_research_market.py와 tests/ai-store-results.test.mjs에서 공급자 장애 조합, 표본과 자사 단위, 인용 번호, 카드 순서를 검증한다. [검토 범위](../architecture/ai-evidence-review-026d.md)
@@ -391,3 +411,5 @@ M16 | 가격 인상·인하·비교·의견 → DecisionPlan → 매장 채팅·
 M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개 검증 → agent·presentation → 대안 카드. 연속된 ai_turns의 동일 대상과 이전 사용자 발화 및 현재 권한으로 조회한 판매 중 메뉴를 대조한다. test_ai_research_recovery·market·decision_reassessment에서 생략된 공개 명칭, 개인정보 분리, 등록가 포함 판단 보존, 검토안과 유지안 구분을 검사한다.
 
 **2026-12-15 고객 예약·알림함·메뉴:** C04 매장 상세 메뉴는 동일한 `menu_items`의 대표 메뉴를 상단과 원래 카테고리에서 표시한다. C05·C06 예약 확인 및 예약·웨이팅 취소는 기존 예약 API를 유지하고 공통 확인창을 사용한다. C11 알림함은 `notifications.dismissed_at`과 고객 본인 범위의 단건·전체 삭제 API를 사용하며 원본 이벤트를 유지한다. 검증은 `tests/test_customer_store_interests.py`와 `scripts/verify_demo_reservation_stores.py`를 사용한다.
+
+**2026-12-15 M16 경영 상담의 등록가 비교와 판단 보존.** 매장 AI 채팅 → 권한이 확인된 store_menu_settings → business_decision.Decision.observe → market_comparison.catalog_reference → 모델 종합 → 대안 카드와 EatLog 비교 카드. stores, menu_items의 다른 공개 영업 매장 활성 메뉴만 집계하며 등록 설명·단위 일치, 동명, 유사명을 구분한다. 테스트 주소 표기가 있는 표본은 가상 자료로 표시하고 실제 시장 근거에 넣지 않는다. 미확보 시에도 현재 가격과 대체재를 검토한다. test_ai_store_isolated_integration과 test_ai_advice_synthesis에서 비공개 제외, 비교 대상 부재, 판단 보존과 수치 검증을 확인한다.

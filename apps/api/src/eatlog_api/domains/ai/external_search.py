@@ -142,46 +142,64 @@ def plan_terms(concepts, purpose, recent, defaults):
     return (purpose, recent, terms)
 
 
-def rerank(sources, purpose, terms, today, recent):
+def rerank(sources, purpose, terms, today, recent, *, excluded=None):
     from difflib import SequenceMatcher
     ranked = []
-    for source in sources:
+    for rank, source in enumerate(sources, 1):
         host = urlsplit(source["url"]).hostname.lower()
         body = source["title"] + " " + source["excerpt"]
         compact = re.sub(r"\s+", "", body)
         if research_evidence.AD.search(compact) or research_evidence.COMMAND.search(compact):
+            if excluded:
+                excluded(rank, source, "advert_or_instruction")
             continue
         public = host.endswith((".go.kr",".gov",".kosis.kr",".bok.or.kr")) or host in ("kosis.kr","bok.or.kr")
         personal = host.startswith(("blog.","cafe.")) or host.endswith(".tistory.com")
         if purpose in ("statistics","policy") and personal:
+            if excluded:
+                excluded(rank, source, "personal_source")
             continue
         matched = sum(term in body for term in terms)
         if any(term in SEASON_TERMS and not any(t in body for t in SEASON_TERMS[term]) for term in terms):
+            if excluded:
+                excluded(rank, source, "season")
             continue
         if terms and matched < min(2, len(terms)):
+            if excluded:
+                excluded(rank, source, "topic")
             continue
         if purpose == "statistics" and not re.search(r"\d",body):
+            if excluded:
+                excluded(rank, source, "missing_number")
             continue
         if purpose == "offer" and not re.search(r"\d[\d,.]*\s*(?:만\s*)?원", body):
+            if excluded:
+                excluded(rank, source, "missing_currency")
             continue
         published = source.get("published_date","")
         if published and (published > today.isoformat() or
                           (recent and (today-datetime.fromisoformat(published).date()).days > 365)):
+            if excluded:
+                excluded(rank, source, "publication_date")
             continue
         if recent and not published and not re.search(r"(?<!\d)"+str(today.year)+r"(?!\d)",body):
+            if excluded:
+                excluded(rank, source, "undated")
             continue
         preferred = (public if purpose in ("statistics","policy","event") else
                      host.endswith((".ac.kr",".edu")) if purpose=="study" else not personal)
         direct = (purpose=="offer" and not personal and re.search("메뉴판|공식|판매가|가격표", body)
                   or purpose=="study" and not personal and re.search("제조사|연구소|연구원|대학교|학회", body))
-        ranked.append(((preferred, bool(direct), matched, published if recent else ""),source))
+        ranked.append(((preferred, bool(direct), matched, published if recent else ""),rank,source))
     kept = []
-    for _, row in sorted(ranked,key=lambda pair:pair[0],reverse=True):
+    for _, rank, row in sorted(ranked,key=lambda pair:pair[0],reverse=True):
         if any(row["url"] == old["url"] or (
                re.findall(r"[-+]?\d[\d,.]*%?", row["title"] + " " + row["excerpt"]) ==
                re.findall(r"[-+]?\d[\d,.]*%?", old["title"] + " " + old["excerpt"]) and
                SequenceMatcher(None,row["excerpt"],old["excerpt"],autojunk=False).ratio() >= .92)
                for old in kept):
+            if excluded:
+                excluded(rank, row, "duplicate")
             continue
         kept.append(row)
     return kept
@@ -242,11 +260,18 @@ def _evidence_windows(rows, plan, today, run, transport):
                 break
         return supported
 
-    for row in rows:
+    for rank, row in enumerate(rows, 1):
         src = public_source(row)
-        if not src or not src.get("link_available", True) or boundary.minimize_text(src["url"]) != src["url"]:
-            continue
-        if unsafe(src["title"] + row["content"]):
+        reason = None
+        if not src or not src.get("link_available", True):
+            reason = "invalid_link"
+        elif boundary.minimize_text(src["url"]) != src["url"]:
+            reason = "privacy"
+        elif unsafe(src["title"] + row["content"]):
+            reason = "advert_or_instruction"
+        run.record("provider_candidate", rank=rank, reason=reason or "inspect",
+                   source=research_loop.fingerprint(src["url"]) if src else None)
+        if reason:
             continue
         hits = inspect(row, row["content"][:12000], goals)
         if not hits:
@@ -340,10 +365,17 @@ def _fetch_once(topic, terms, transport, run):
         rows = _evidence_windows(rows, plan, today, run, transport)
     seasons = [term for term in terms if term in SEASON_TERMS]
     ranked = []
+    goals = tuple(research_loop.tasks(plan).values()) if plan else ()
     def excluded(index, source, reason):
         if plan:
+            # A passage may cover a required task yet fail a separate ranking gate.
+            # Flag for review only, never relax a gate or log the passage itself.
+            matched = []
+            if source and reason not in ("invalid_link", "privacy", "advert_or_instruction"):
+                matched = [i for i, goal in enumerate(goals)
+                           if research_evidence.assess(goal, source, today)[0] == "직접 근거"]
             run.record("excluded", rank=index, source=research_loop.fingerprint(
-                source["url"] if source else ""), reason=reason)
+                source["url"] if source else ""), reason=reason, matched_tasks=matched)
 
     boundary = ModelBoundary() if plan else None
     for index, row in enumerate(rows, 1):
@@ -389,12 +421,7 @@ def _fetch_once(topic, terms, transport, run):
     if plan:
         # Apply hard gates before fuzzy duplicate removal or provider ranking.
         candidates.sort(key=lambda s: len(research_loop.coverage(plan, [s], today)[1]))
-        filtered = rerank(candidates, purpose, (), today, recent)
-        for index, source in enumerate(candidates, 1):
-            if source not in filtered:
-                excluded(index, source, "duplicate" if rerank([source], purpose, (), today, recent)
-                         else "source_type_date_unit_or_untrusted_text")
-        return filtered
+        return rerank(candidates, purpose, (), today, recent, excluded=excluded)
     return rerank(candidates,purpose,terms,today,recent) if planned else candidates
 
 
@@ -548,11 +575,11 @@ def search(account_id, store_id, topic, terms=()):
         return unavailable
 
 
-def grounded_answer(result, answer, *, mixed=False, views=()):
+def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
     """Keep citations local to their supporting sentence, with conservative numeric checks."""
     view = reference_view(result,answer)
     if not view:
-        return unavailable_answer({},answer,mixed,views), None
+        return unavailable_answer({},answer,mixed,views,facts=facts), None
     sources = {s["url"]:s for s in view["data"]}
     used = {}
     missing = result.get("missing_metrics",[])
@@ -579,7 +606,13 @@ def grounded_answer(result, answer, *, mixed=False, views=()):
             continue
         urls = re.findall(r'https?://[^\s<>\[\]()"]+',line)
         if not urls:
-            if (mixed and independent(line, views)) or not line.strip():
+            if mixed:
+                for part in research_evidence.local_clauses(line, facts, views):
+                    if isinstance(part, research_evidence.Claim):
+                        lines.append(part.text)
+                    elif independent(part, views):
+                        lines.append(part)
+            elif not line.strip():
                 lines.append(line)
             continue
         body = re.sub(r'https?://[^\s<>\[\]()"]+', '', line)
@@ -635,7 +668,7 @@ def claim_lines(answer):
         yield from re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*))\s+(?!https?://)|(?<=이며)\s+(?=주변|외부|경쟁|타사)|(?<=이고)\s+(?=주변|외부|경쟁|타사)|(?<=,)\s+(?=주변|외부|경쟁|타사)",paragraph)
 
 
-def unavailable_answer(result, answer, mixed, views=()):
+def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=False):
     cause = (result or {}).get("cause")
     notice = {
         "missing_public_subject":"공개 조사 대상을 안전하게 확인할 수 없어 검색하지 않았습니다. 공개 명칭을 확인해 주세요.",
@@ -655,14 +688,17 @@ def unavailable_answer(result, answer, mixed, views=()):
         notice = "관련 자료는 찾았지만 최근 기준월을 확인할 수 없어 현재 수치로 인용하지 않았습니다."
     kept = []
     lost_context = False
-    for line in claim_lines(answer):
-        line = line.strip()
+    explained = False
+    for line in (part for sentence in claim_lines(answer)
+                 for part in research_evidence.local_clauses(sentence, facts if mixed else None, views)):
+        verified = line if isinstance(line, research_evidence.Claim) else None
+        line = verified.text if verified else line.strip()
         if not line or re.search(r"https?://|www\.|〔출처|\[\d+\]",line):
             lost_context |= bool(line)
             continue
         if (lost_context or not kept) and re.match(r"^(?:이는|이것은|이 수치는|이 금액은|해당 수치는)\s",line):
             continue
-        claim = research_evidence.local_claim(line,views)
+        claim = verified or research_evidence.local_claim(line,views)
         if not claim.admissible:
             lost_context = True
             continue
@@ -678,8 +714,18 @@ def unavailable_answer(result, answer, mixed, views=()):
             line = re.sub(r"(?:이며|이고|하며)$","",line.rstrip(",，")).rstrip()+"입니다."
         if line not in kept and line != notice:
             kept.append(line)
+            explained |= claim.kind == "LIMITATION" and "external_public_search" in claim.dependencies
             lost_context = False
-    return notice + ("\n\n" + "\n".join(kept) if kept else "")
+    # Preserve model paragraphs whenever verification did not change the text.
+    original = [part.strip() for part in claim_lines(answer) if part.strip()]
+    body = answer.strip() if kept == original else "\n".join(kept)
+    if optional and cause=="missing_public_subject" and body:
+        return body
+    if explained and cause in ("empty", "insufficient"):
+        return body
+    if facts and kept:
+        return body + "\n" + notice
+    return notice + ("\n\n" + body if kept else "")
 
 
 def independent(line, views=()):

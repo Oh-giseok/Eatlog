@@ -134,18 +134,26 @@ def field_customer_candidates(account_id, store_id, query: str, offset: int = 0)
             "basis": "individual_booking_records_not_crm_identity; no cross-record aggregation"}
 
 
+def crm_display_names(conn, account_id, store_id, ids):
+    authorize(conn, account_id, store_id, "crm.customers.read")
+    rows = conn.execute(
+        "SELECT id, display_name FROM store_customers WHERE store_id=%s AND id=ANY(%s)",
+        (store_id, ids),
+    ).fetchall()
+    return {str(row["id"]): (row["display_name"] or "").strip() for row in rows}
+
+
 def customer_card_labels(account_id, store_id, kind: str, record_ids: list[str]):
     """Resolve names only after tool execution, for the authorized UI projection."""
     if not record_ids:
         return {}
     ids = [UUID(value) for value in record_ids[:20]]
     with auth.connection() as conn, conn.transaction():
-        authorize(conn, account_id, store_id,
-                  "crm.customers.read" if kind == "crm" else "reservations.manage")
         if kind == "crm":
-            rows = conn.execute("SELECT id,display_name AS label FROM store_customers WHERE store_id=%s AND id=ANY(%s)",
-                                (store_id, ids)).fetchall()
+            labels = crm_display_names(conn, account_id, store_id, ids)
+            return {key: value or "익명 고객" for key, value in labels.items()}
         else:
+            authorize(conn, account_id, store_id, "reservations.manage")
             rows = conn.execute("""SELECT r.id,coalesce(a.display_name,sc.display_name,r.contact_name_snapshot) AS label
                 FROM reservations r LEFT JOIN accounts a ON a.id=r.booked_by_account_id LEFT JOIN store_customers sc
                 ON (sc.id,sc.store_id)=(r.store_customer_id,r.store_id)

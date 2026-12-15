@@ -269,6 +269,28 @@ class MerchantStage04Reads(unittest.TestCase):
         self.assertNotIn("홍지수", repr(result["candidates"]))
         self.assertNotIn("contact_name_snapshot", repr(result))
 
+    def test_crm_display_only_on_authorized_visible_cards(self):
+        from eatlog_api.domains.ai import sessions, presentation
+        own, foreign = uuid4(), uuid4()
+        for ref, store in [(own, self.store), (foreign, self.other_store)]:
+            self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'가상고객','active')", (ref, store))
+        session = {"mode": "merchant", "store_id": self.store}
+        data = [{"customer_ref": str(ref)} for ref in (own, foreign)]
+        raw = {"read_views": [{"kind": "store_customers", "data": data},
+                              {"kind": "store_customer", "data": data[1]}]}
+        visible = presentation.visible(raw)
+        sessions._crm_display(self.conn, self.owner, session, [visible])
+        roster, detail = visible["read_views"]
+        self.assertEqual(roster["display_labels"], {str(own): "가상고객"})
+        self.assertEqual(detail["display_labels"], {})
+        self.assertNotIn("display_labels", repr(raw))
+        with self.assertRaises(HTTPException):
+            sessions._crm_display(self.conn, self.denied, session, [presentation.visible(raw)])
+        self.conn.execute("UPDATE store_customers SET display_name='새등록명' WHERE id=%s", (own,))
+        restored = presentation.visible(raw)
+        sessions._crm_display(self.conn, self.owner, session, [restored])
+        self.assertEqual(restored["read_views"][0]["display_labels"][str(own)], "새등록명")
+
     def test_crm_name_search_never_returns_name_or_contact(self):
         for _ in range(2):
             self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'홍 지수','active')", (uuid4(), self.store))

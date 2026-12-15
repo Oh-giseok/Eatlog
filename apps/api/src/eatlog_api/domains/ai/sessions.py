@@ -181,6 +181,38 @@ def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.curren
         return visible_history(conn, session_id, account)
 
 
+def _crm_display(conn, account_id, session, messages):
+    """Resolve current CRM labels only on visible cards, after storage and report generation."""
+    if session["mode"] != "merchant":
+        return
+    from .merchant.extra_reads import crm_display_names
+
+    cards = []
+    ids = set()
+    for message in messages:
+        for index, view in enumerate(message.get("read_views") or []):
+            if view.get("kind") not in ("store_customers", "store_customer"):
+                continue
+            data = view.get("data")
+            refs = set()
+            for row in data if isinstance(data, list) else [data]:
+                if isinstance(row, dict) and row.get("customer_ref"):
+                    try:
+                        ref = UUID(str(row["customer_ref"]))
+                    except ValueError:
+                        continue
+                    ids.add(ref)
+                    refs.add(str(ref))
+            cards.append((message, index, refs))
+    if not cards:
+        return
+    names = crm_display_names(conn, account_id, session["store_id"], list(ids)) if ids else {}
+    for message, index, refs in cards:
+        views = message["read_views"]
+        labels = {key: names[key] or "이름 미등록" for key in refs if key in names}
+        views[index] = {**views[index], "display_labels": labels}
+
+
 def visible_history(conn, session_id, account, *, permissions=None, analysis_only=False):
     scope = permissions if permissions is not None else conn
     session = load_session(scope, session_id, account["id"])
@@ -244,6 +276,8 @@ def visible_history(conn, session_id, account, *, permissions=None, analysis_onl
             result["custom_title"] = record["title"] if record else None
     report_tools = [row.pop("_report_tools",None) for row in messages]
     visible = [presentation.visible(row) for row in messages]
+    if not analysis_only:
+        _crm_display(scope, account["id"], session, visible)
     if analysis_only and session["mode"]=="merchant":
         from .conversation_reports import GROUPS
         from .report_fields import SOURCES
@@ -365,6 +399,7 @@ def send_message(session_id: UUID, data: NewMessage,
                     from .customer_decisions import authorize_action
                     authorize_action(conn, account['id'], session['store_id'], response['confirmations'][0]['action'])
                 visible = presentation.visible(response)
+                _crm_display(conn, account["id"], session, [visible])
                 card = visible.get("report_card")
                 if session["mode"] == "merchant" and card and card.get("kind") == "saved":
                     from .report_artifacts import replay_file_metadata
@@ -559,6 +594,7 @@ def send_message(session_id: UUID, data: NewMessage,
                 (json.dumps(response, ensure_ascii=False, default=str), turn_id),
             )
             result_view = presentation.visible(response)
+            _crm_display(conn, account["id"], session, [result_view])
             if plan and plan.selection != "choose" and file_details:
                 result_view["report_card"] = {**result_view["report_card"], **file_details}
             return result_view

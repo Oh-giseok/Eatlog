@@ -129,6 +129,117 @@ class IsolatedStoreReads(unittest.TestCase):
             self.assertEqual([s['id'] for s in search_public_stores(query)['stores']], [str(self.public)])
         self.assertEqual(search_public_stores('다른역 시험국밥집')['stores'], [])
 
+    def test_catalog_merchant_reference_uses_only_public_peers(self):
+        from eatlog_api.domains.ai import business_decision as b
+        from test_ai_decision_support import BASE
+        name = "여울밤수프"
+        self.conn.execute("UPDATE menu_items SET name=%s,current_price=28000 WHERE id=%s", (name,self.menu))
+        for sid in (self.empty,self.private,self.inactive):
+            self.conn.execute("INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active) VALUES (%s,%s,%s,7000,'KRW',true)",
+                              (uuid4(),sid,name+"면"))
+        self.conn.execute("UPDATE stores SET address='연습동 (테스트 주소)' WHERE id=%s",(self.empty,))
+        plan = b.DecisionPlan(goal="실현 가능성",proposal="단가 검토",menu_name=name,price_question="assess",alternatives=[BASE])
+        decision = b.Decision(plan,"가격 검토",[],store_id=self.public)
+        self.assertIsNone(decision.catalog)
+        menu = harness.dispatch(b.MENU,{"query":name},self.owner,"merchant",self.public)
+        decision.observe(b.MENU,menu)
+        outcome = decision.evaluate()
+        ref = b.reasoning_input(outcome)["verified_facts"]["catalog_reference"]
+        self.assertEqual((ref["stores"],ref["test_stores"],ref["own_to_median"]),(1,1,4))
+        self.assertEqual(ref["match"],"similar_name")
+        self.assertEqual(b.choice_view(outcome)["catalog_reference"],ref)
+        self.assertNotIn(str(self.empty),str(ref))
+        self.assertIsNone(outcome["market_sample"])
+        self.conn.execute("UPDATE menu_items SET name=%s WHERE store_id=%s",(name,self.empty))
+        decision.observe(b.MENU,menu)
+        self.assertEqual(decision.catalog["match"],"same_name")
+        self.conn.execute("UPDATE menu_items SET description='보통 1그릇' WHERE name=%s",(name,))
+        menu = harness.dispatch(b.MENU,{"query":name},self.owner,"merchant",self.public)
+        decision.observe(b.MENU,menu)
+        self.assertEqual(decision.catalog["match"],"same_spec")
+        self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s",(self.empty,))
+        decision.observe(b.MENU,menu)
+        self.assertIsNone(decision.catalog)
+        self.assertEqual(len(decision.evaluate()["economic_analysis"]),8)
+
+    def test_catalog_new_area_after_booking_does_not_inherit_store(self):
+        from eatlog_api.domains.ai import presentation
+        station = '나루' + self.public.hex[:6] + '역'
+        self.conn.execute("UPDATE stores SET address=%s WHERE id=%s", (station, self.public))
+        self.conn.execute("UPDATE menu_items SET name='밤수프' WHERE id=%s", (self.menu,))
+        history = [dict(role="assistant", content="날짜를 선택하세요.", read_views=[
+            dict(kind="reservation_available_times", store_id=str(self.empty), confirmed_fields=[])])]
+        self.assertEqual(agent.customer_read_context(history)["store_id"], str(self.empty))
+        client = httpx.Client
+
+        def respond(request):
+            last = json.loads(request.content)["input"][-1]
+            if last.get("type") == "function_call_output":
+                output = dict(type="message", content=[dict(type="output_text", text="조회 결과입니다.")])
+            else:
+                args = dict(region=station, query="밤수프", max_price=20000, inclusive=True, store_id=str(self.empty))
+                output = dict(type="function_call", name="search_public_menus_by_price",
+                              arguments=json.dumps(args), call_id="price")
+            return httpx.Response(200, json=dict(status="completed", output=[output]))
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY":"test-key","EATLOG_OPENAI_MODEL":"test-model"}), \
+                patch.object(agent.httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond))):
+            result = presentation.visible(agent.respond(
+                f"{station}에서 2만원 이하 밤수프집 추천해줘.", [], "customer", self.owner, trusted_history=history))
+        self.assertEqual([row["id"] for row in result["store_cards"]], [str(self.public)])
+
+    def test_catalog_preserves_station_and_category_across_tool_choices(self):
+        from eatlog_api.domains.ai.customer import store_reads as catalog
+        station = '가람' + self.public.hex[:6] + '역'
+        self.conn.execute("UPDATE stores SET address=%s WHERE id=%s", (station, self.public))
+        self.conn.execute("UPDATE stores SET address=%s WHERE id=%s", ('새'+station, self.empty))
+        category = '분류' + self.public.hex[:6]
+        cid = uuid4()
+        self.conn.execute("INSERT INTO food_categories(id,name,status) VALUES (%s,%s,'active')", (cid,category))
+        self.conn.execute("UPDATE menu_items SET food_category_id=%s WHERE id=%s", (cid,self.menu))
+        filters = catalog.explicit_filters(f'{station} 근처 {category} 매장')
+        offered = {'search_public_stores', 'discover_public_stores', 'search_external_places'}
+        for name,args in [('search_public_stores',{'query':station}),
+                          ('discover_public_stores',{'region':station}),
+                          ('search_external_places',{'query':category})]:
+            tool, params = catalog.align_search(name,args,filters,offered)
+            self.assertNotEqual(tool,'search_external_places')
+            rows = harness.dispatch(tool,params,self.owner,'customer')['stores']
+            self.assertEqual([s['id'] for s in rows],[str(self.public)])
+        self.assertEqual([s['id'] for s in catalog.search_public_stores(station)['stores']], [str(self.public)])
+
+    def test_catalog_region_name_collision_and_coordinates(self):
+        from eatlog_api.domains.ai.customer import store_reads as catalog
+        stem = '도시' + self.public.hex[:7]
+        for sid, lon in [(self.public, 128.001), (self.empty, 128.002)]:
+            self.conn.execute("UPDATE stores SET address=%s, latitude=36, longitude=%s WHERE id=%s",
+                              (stem + '시 중앙로', lon, sid))
+        self.conn.execute("UPDATE stores SET name=%s WHERE id=%s", (stem + ' 식당', self.public))
+        expected = {str(self.public), str(self.empty)}
+        first = catalog.search_public_stores(stem)['stores']
+        self.assertEqual({s['id'] for s in first}, expected)
+        self.assertEqual(catalog.search_public_stores(stem)['stores'], first)
+        near = catalog.discover_public_stores(StoreDiscoveryQuery(latitude=36,longitude=128))
+        self.assertTrue(near['distance_order'])
+        self.assertEqual([s['id'] for s in near['stores'] if s['id'] in expected],
+                         [str(self.public),str(self.empty)])
+        far = catalog.discover_public_stores(StoreDiscoveryQuery(latitude=36,longitude=129))
+        self.assertFalse(expected.intersection(s['id'] for s in far['stores']))
+
+    def test_catalog_price_matches_only_the_requested_food(self):
+        from eatlog_api.domains.ai.customer import store_reads as catalog
+        dish = self.public.hex[:10]
+        self.conn.execute("UPDATE stores SET name=%s WHERE id=%s", ('가람'+dish,self.public))
+        self.conn.execute("UPDATE menu_items SET name=%s,current_price=16000,is_best=true WHERE id=%s",
+                          (dish,self.menu))
+        for kind,price in [('food',9000),('drink',1500),('alcohol',2000)]:
+            self.conn.execute("""INSERT INTO menu_items(id,store_id,name,current_price,currency,is_active,menu_kind)
+                                 VALUES (%s,%s,%s,%s,'KRW',true,%s)""",(uuid4(),self.public,kind,price,kind))
+        self.assertEqual(catalog.search_public_menus_by_price(10000,True,dish)['stores'],[])
+        self.assertEqual(catalog.search_public_menus_by_price(3000,True,store_id=self.public)['stores'],[])
+        match = catalog.search_public_menus_by_price(16000,True,dish)['stores'][0]['menu']
+        self.assertEqual([(m['name'],m['is_best']) for m in match],[(dish,True)])
+
     def test_shared_public_search_and_detail_visibility(self):
         self.assertEqual({x.id for x in discovery.search_stores('AI4 synthetic')}, {self.public,self.empty})
         self.assertEqual({x.id for x in discovery.discover_stores(StoreDiscoveryQuery(region='Test address'))}, {self.public,self.empty})

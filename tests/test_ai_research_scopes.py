@@ -21,7 +21,7 @@ def row(text, key):
 
 @patch.dict(os.environ, TAVILY_API_KEY="fixture", DEEPSEEK_ENABLED="false")
 class Scopes(unittest.TestCase):
-    def dispatch(self, message, args, replies, advisor=None):
+    def dispatch(self, message, args, replies, advisor=None, *, area=None, product=None):
         self.queries = []
         client = httpx.Client
         def provider(req):
@@ -34,6 +34,10 @@ class Scopes(unittest.TestCase):
         with patch.object(search.auth, "connection"), patch.object(search, "authorize") as authorize, \
              patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(provider))), \
              loop.scope() as run:
+            if area and product:
+                run.market_scope = {"area":area}
+                run.product = product
+            self.run = run
             run.refinement_advisor = advisor
             result = harness.dispatch(search.TOOL, args, uuid4(), "merchant", uuid4(),
                                       research_topic="optional", research_terms=search.public_terms(message),
@@ -76,6 +80,35 @@ class Scopes(unittest.TestCase):
         self.assertEqual(len(self.queries), 1)
         self.assertNotIn("미확인", str(self.queries))
         self.assertEqual(result["task_evidence"][0]["task"], "2/subject")
+
+    def test_published_city_qualifies_product_through_http_boundary(self):
+        for product,area in (("라떼","수원"),("커피","서울")):
+            for fields in ([product,area+"시"], [product,area,"가격"], [area+" "+product+" 가격"]):
+                with self.subTest(fields=fields):
+                    self.dispatch(product+" 가격 검토", dict(purpose="offer",required_entities=fields),
+                                  [[],[],[]],area=area,product=product)
+                    self.assertGreater(len(self.queries),0)
+                    self.assertTrue(all(area in q and product in q for q in self.queries))
+                    self.assertIn("area:published",self.run.validated_plan.diagnostics)
+
+    def test_city_suffix_and_followup_scope_do_not_leak_private_clauses(self):
+        for msg in ("커피 시장 조사", "커피 매장과 비교", "커피 가격 비교. 김가상 고객의 전화번호는 010-0000-0000"):
+            with self.subTest(msg=msg):
+                self.dispatch(msg,dict(purpose="offer",required_entities=["서울특별시","커피","가격"]),
+                              [[],[],[]],area="서울",product="커피")
+                self.assertTrue(self.queries)
+                for query in self.queries:
+                    self.assertIn("서울",query)
+                    self.assertIn("커피",query)
+                    self.assertNotRegex(query, "김가상|010|전화번호")
+
+    def test_scope_never_attests_an_unrelated_subject(self):
+        for fields in (["서울","라떼"], ["수원","라떼","홍길동"], ["수원시","라떼","내부자료"],
+                       ["수원","라떼","010-1234-5678"], ["수원시","라떼","없는역"]):
+            with self.subTest(fields=fields):
+                self.dispatch("라떼 가격 검토",dict(purpose="offer",required_entities=fields),
+                              [],area="수원",product="라떼")
+                self.assertEqual(self.queries,[])
 
     def test_scope_ambiguity_and_unattested_target(self):
         for args in (dict(tasks=[task("서울"),task("커피")]), dict(tasks=[task("서울")])):

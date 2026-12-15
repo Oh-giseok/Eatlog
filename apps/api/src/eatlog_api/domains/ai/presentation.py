@@ -32,15 +32,12 @@ def decision_format(names, indices, *, review_price=False):
     schema=fmt["schema"]
     if not names:
         schema["properties"]["display_tools"]={"type":"array","items":{"type":"string"},"maxItems":0}
-    schema["required"].extend(["option","judgment"])
-    schema["properties"].update(option={"type":"integer","enum":indices},judgment={"type":"string"})
+    schema["required"].append("option")
+    schema["properties"]["option"] = {"type":"integer","enum":indices}
     if review_price:
-        schema["properties"] = {
-            "price_assessment": {"type":"string","minLength":1,"maxLength":240,
-                "description":"Korean conditional assessment of CURRENT value per serving and customer alternatives. "
-                    "No figures, names, market claims or proposed action."},
-            **{k:schema["properties"][k] for k in ("option","judgment","answer","display_tools")}}
-        schema["required"]=list(schema["properties"])
+        schema["properties"]["price_assessment"] = {
+            "type":"boolean", "description":"Did answer assess current value per selling unit?"}
+        schema["required"].append("price_assessment")
     return result
 
 
@@ -66,7 +63,9 @@ def price_appraisal(value, boundary, registered_price=None):
         return "등록 단가" if registered_price is not None and amount==number(registered_price) else match[0]
     kept=[]
     for line in re.split(r"(?<=[.!?])\s+|\n+",value.strip()):
-        if not line or boundary.minimize_text(line)!=line:
+        if not kept:
+            line = re.sub(r"^(?:다만|그러나|하지만|따라서)[, ]+", "", line)
+        if not line or boundary.display(line)!=line:
             continue
         claim=re.sub(r"(?<![\d.,+-])[\d,]+(?:\.\d+)?\s*(?:만|천)?\s*원",checked_price,line)
         claim=re.sub(r"(?<![\d.,])1\s*(?=인분|그릇|잔|접시|인용)", "", claim)
@@ -85,6 +84,15 @@ def clean_decision(value):
     if isinstance(value,list):
         return [clean_decision(v) for v in value]
     return decision_prose(value) if isinstance(value,str) else value
+
+
+def decision_display(value, boundary, outcome):
+    """Only server-known display labels may disambiguate a bare noun before a role."""
+    from . import report_fields
+    labels = {word for label in report_fields.STATUS.values() for word in label.split()}
+    if outcome["verified_facts"].get("registered_price") is not None:
+        labels.add(outcome["menu_name"])
+    return clean_decision(boundary.display(value, labels=labels))
 
 
 def decision_prose(text):

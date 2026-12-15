@@ -270,19 +270,19 @@ def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic
             if args.occasion:
                 research_terms = tuple(dict.fromkeys((args.occasion,*research_terms)))[:5]
             if research_message is not None:
-                from .research_evidence import plan_request
-                research_terms = plan_request(research_message, args, research_terms, external_search.CONCEPTS)
+                from .market_comparison import scoped_offer
                 run = external_search.research_loop.current()
+                research_terms = scoped_offer(research_message, args, research_terms, external_search.CONCEPTS,
+                                              run.market_scope, run.product)
                 if (run.resolve_area and research_terms.local and research_terms.purpose=="offer"
                         and not research_terms.blocked and not research_terms.parts
                         and not research_terms.comparisons and len(research_terms.must)==1
                         and not research_terms.must[0].endswith("역")):
                     run.market_scope = run.resolve_area()
                     if run.market_scope.get("area"):
+                        from .market_comparison import localize
                         run.product = research_terms.must[0]
-                if run.product:
-                    from .market_comparison import localize
-                    research_terms = localize(research_terms,run.market_scope,run.product)
+                        research_terms = localize(research_terms,run.market_scope,run.product)
                 run.validated_plan = research_terms
                 run.record("validated_plan", purpose=research_terms.purpose, required=len(args.required_entities),
                            optional=len(args.concepts), comparisons=len(args.comparisons),

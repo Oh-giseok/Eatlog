@@ -1295,6 +1295,71 @@
 .eatlog-ai-options details { display: block; }
 .eatlog-ai-options summary { color: #112940; line-height: 1.55; cursor: pointer; }
 .eatlog-ai-options details > div { margin-block: 6px; }
+.eatlog-ai-advice {
+    display: grid;
+    gap: 12px;
+    line-height: 1.75;
+    word-break: keep-all;
+    grid-template-columns: minmax(0, 1fr);
+}
+.eatlog-ai-advice > div:first-child > strong:first-child { font-size: 15px; }
+.eatlog-ai-results:has(.eatlog-ai-options) { width: 100%; min-width: 0; }
+.eatlog-ai-results .eatlog-ai-options {
+    width: 100%;
+    font-size: 13px;
+    line-height: 1.65;
+    word-break: keep-all;
+    font-variant-numeric: tabular-nums;
+}
+.eatlog-ai-options > small { font-size: 12px; line-height: 1.55; }
+.eatlog-ai-figures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    color: var(--ai-muted);
+    font-size: 12px;
+}
+.eatlog-ai-figures b { display: block; font-size: 15px; color: var(--ai-navy); }
+.eatlog-ai-benchmark {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: #eef4fa;
+}
+.eatlog-ai-benchmark > b { font-size: 21px; color: #164c7d; }
+.eatlog-ai-option {
+    margin-top: 7px;
+    padding: 0 10px;
+    border: 1px solid var(--ai-line);
+    border-radius: 10px;
+}
+.eatlog-ai-option.chosen { border-color: #8ba8c3; background: #f6f9fc; }
+.eatlog-ai-option > summary { display: flex; align-items: center; gap: 8px; }
+.eatlog-ai-option > summary::after { content: '+'; margin-left: auto; font-size: 17px; }
+.eatlog-ai-option[open] > summary::after { content: '−'; }
+.eatlog-ai-option > summary b {
+    color: #425c75;
+    margin-right: 6px;
+    font-size: 12px;
+}
+.eatlog-ai-option.chosen > summary b {
+    display: inline-block;
+    background: var(--ai-navy);
+    color: white;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+}
+.eatlog-ai-option[open] > summary { border-bottom: 1px solid var(--ai-line); }
+.eatlog-ai-option > div:has(> b) { display:grid; grid-template-columns: 5.8em minmax(0,1fr); gap: 8px; }
+.eatlog-ai-option > div b { color: #425c75; font-size: 12px; }
+.eatlog-ai-option[open] { padding-bottom: 5px; }
+@media (max-width: 430px) {
+    .eatlog-ai-option > div:has(> b) { grid-template-columns: 1fr; gap: 0; }
+}
 .eatlog-ai-sensitivity { max-width: 100%; min-width: 0; overflow-x: auto; border-radius: 8px; }
 .eatlog-ai-sensitivity table { width: 100%; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; border-collapse: collapse; }
 .eatlog-ai-sensitivity th, .eatlog-ai-sensitivity td { padding: 8px; text-align: right; border-bottom: 1px solid #dae4ec; }

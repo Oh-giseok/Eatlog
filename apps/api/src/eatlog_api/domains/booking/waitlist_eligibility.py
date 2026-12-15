@@ -23,6 +23,7 @@ class WaitlistEligibility(BaseModel):
     party_size: int
     checked_at: datetime | None = None
     detail_code: str | None = None
+    admission_code: str | None = None
     guidance: str | None = None
     can_join: bool
     reason: Literal["AVAILABLE", "WAITLIST_DISABLED", "ALREADY_WAITING",
@@ -125,9 +126,7 @@ def get_waitlist_eligibility(
         detail = None
         if row["policy_id"] is None:
             reason = "SETUP_UNAVAILABLE"
-        elif not row["waitlist_enabled"]:
-            reason = "WAITLIST_DISABLED"
-        elif conn.execute(
+        elif row["waitlist_enabled"] and conn.execute(
             """SELECT 1 FROM waitlist_entries
                WHERE store_id=%s AND requested_by_account_id=%s AND is_active LIMIT 1""",
             (store_id, account["id"]),
@@ -169,6 +168,16 @@ def get_waitlist_eligibility(
                     today = row["checked_at"].astimezone(ZoneInfo(row["timezone"])).date()
                     guidance = ("아직 영업 시작 전이에요." if local.date()==today else "오늘 영업이 종료됐어요.")
                 guidance += f" 다음 영업 예정 시각은 매장 현지 시간 {local:%m월 %d일 %H:%M}이에요."
+        admission = None
+        if row["policy_id"] is not None and not row["waitlist_enabled"]:
+            # A closed queue does not decide walk-in eligibility. Keep the original
+            # intake contract and expose the independently verified seating snapshot.
+            if detail == "AVAILABLE":
+                detail = "SEAT_RESTRICTED"
+                guidance = DETAIL_MESSAGES[detail]
+            admission = detail
+            reason = detail = "WAITLIST_DISABLED"
+            guidance = DETAIL_MESSAGES[reason] + " " + guidance
         return WaitlistEligibility(store_id=store_id, party_size=party_size,
-                                   detail_code=detail, guidance=guidance, checked_at=row["checked_at"],
+                                   detail_code=detail, admission_code=admission, guidance=guidance, checked_at=row["checked_at"],
                                    can_join=reason == "AVAILABLE", reason=reason)

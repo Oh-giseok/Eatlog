@@ -48,24 +48,53 @@ def search_stores(keyword: str) -> list[StoreSearchResult]:
     return [StoreSearchResult.model_validate(row) for row in rows]
 
 
+# Resolve each word once, not once per candidate store. A station name is
+# never approximated by a city or a partially matching station.
+CATALOG_TERMS = """terms AS MATERIALIZED (
+    SELECT word, word ~ '^.{2,}역$' AS station,
+           ARRAY(SELECT id FROM food_categories WHERE status='active' AND lower(name)=word) AS categories,
+           EXISTS (SELECT FROM stores area WHERE area.status='active' AND area.is_published
+                   AND EXISTS (SELECT FROM regexp_split_to_table(lower(area.address),'[[:space:]]+') a
+                       WHERE (a=word AND word ~ '(시|도|군|구|읍|면|동|리|로|길)$')
+                          OR a IN (word||'시',word||'도',word||'구',word||'광역시',word||'특별시'))) AS region
+    FROM (SELECT DISTINCT lower(unnest(%s::text[])) AS word) tokens
+)"""
+
+
+def catalog_conditions(*, priced=False):
+    """Resolve matches as sets. Price and dish must belong to the same item."""
+    other = """strpos(lower(m.name),t.word)>0 OR
+               (lower(s.name)=t.word AND NOT EXISTS (
+                   SELECT FROM menu_items dish WHERE dish.store_id=s.id AND dish.is_active
+                   AND dish.menu_kind IN ('food','side') AND strpos(lower(dish.name),t.word)>0))""" if priced else """
+        strpos(lower(s.name),t.word)>0 OR strpos(lower(s.address),t.word)>0 OR s.id=ANY(t.menu_stores)"""
+    return f"""NOT EXISTS (SELECT FROM matches t WHERE NOT COALESCE(CASE
+        WHEN cardinality(t.categories)>0 THEN s.id=ANY(t.category_stores)
+        WHEN t.station THEN t.word=ANY(regexp_split_to_array(lower(s.address),'[^가-힣a-z0-9]+'))
+        WHEN t.region THEN EXISTS (SELECT FROM regexp_split_to_table(lower(s.address),'[[:space:]]+') part
+                                   WHERE starts_with(part,t.word))
+        ELSE {other} END, FALSE))"""
+
+
+def catalog_matches(*, priced=False):
+    menu = "" if priced else """, ARRAY(SELECT store_id FROM menu_items m WHERE m.is_active
+                AND m.menu_kind IN ('food','side') AND strpos(lower(m.name),t.word)>0) AS menu_stores"""
+    return f"""{CATALOG_TERMS}, matches AS MATERIALIZED (
+        SELECT t.*, ARRAY(
+            SELECT store_id FROM store_food_categories WHERE food_category_id=ANY(t.categories)
+            UNION SELECT store_id FROM menu_items m WHERE m.food_category_id=ANY(t.categories)
+              AND m.is_active AND m.menu_kind IN ('food','side')
+        ) AS category_stores{menu} FROM terms t)"""
+
+
 def search_stores_terms(terms: list[str]) -> list[StoreSearchResult]:
-    """All requested terms must match a public store's name, address or active menu."""
+    """All requested terms must match a public store's name, address or active food menu."""
     with auth.connection() as conn:
         rows = conn.execute(
-            f"""SELECT s.id,s.name,s.address,{representative_category_sql('s.id')},
+            f"""WITH {catalog_matches()}
+               SELECT s.id,s.name,s.address,{representative_category_sql('s.id')},
                        {representative_image_sql('s.id')} FROM stores s
-               WHERE s.status='active' AND s.is_published
-                 AND NOT EXISTS (
-                   SELECT 1 FROM unnest(%s::text[]) AS term(value)
-                   WHERE strpos(lower(s.name),lower(term.value))=0
-                     AND strpos(lower(s.address),lower(term.value))=0
-                     AND NOT EXISTS (
-                       SELECT 1 FROM store_food_categories sfc JOIN food_categories fc ON fc.id=sfc.food_category_id
-                       WHERE sfc.store_id=s.id AND fc.status='active' AND strpos(lower(fc.name),lower(term.value))>0)
-                     AND NOT EXISTS (
-                       SELECT 1 FROM menu_items m
-                       WHERE m.store_id=s.id AND m.is_active
-                         AND strpos(lower(m.name),lower(term.value))>0))
+               WHERE s.status='active' AND s.is_published AND {catalog_conditions()}
                ORDER BY s.name,s.id LIMIT 6""", (terms,),
         ).fetchall()
     return [StoreSearchResult.model_validate(row) for row in rows]
@@ -77,7 +106,7 @@ def get_store_search() -> StoreSearch:
 
 def representative_price_filter(store_id_column: str) -> str:
     return f"""AND EXISTS (
-        SELECT 1 FROM menu_items m WHERE m.store_id={store_id_column} AND m.is_representative
+        SELECT 1 FROM menu_items m WHERE m.store_id={store_id_column} AND m.is_representative AND m.is_active AND m.menu_kind IN ('food','side')
           AND CASE WHEN m.current_price <= 30000 THEN 'up_to_30000'
                    WHEN m.current_price < 50000 THEN '30000_to_50000'
                    WHEN m.current_price < 100000 THEN '50000_to_100000'
@@ -96,11 +125,11 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
                          JOIN food_categories AS fc ON fc.id = sfc.food_category_id
-                         WHERE sfc.store_id = stores.id AND lower(fc.name) = lower(%s)
+                         WHERE sfc.store_id = stores.id AND fc.status='active' AND lower(fc.name) = lower(%s)
                      ) OR EXISTS (
                          SELECT 1 FROM menu_items AS mi
                          JOIN food_categories AS fc ON fc.id = mi.food_category_id
-                         WHERE mi.store_id = stores.id AND mi.is_active AND lower(fc.name) = lower(%s)
+                         WHERE mi.store_id = stores.id AND mi.is_active AND mi.menu_kind IN ('food','side') AND fc.status='active' AND lower(fc.name) = lower(%s)
                      ))
                    {representative_price_filter('stores.id') if price_params else ''}
                    ORDER BY name, id""",
@@ -121,11 +150,11 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
                          JOIN food_categories AS fc ON fc.id = sfc.food_category_id
-                         WHERE sfc.store_id = nearby.id AND lower(fc.name) = lower(%s)
+                         WHERE sfc.store_id = nearby.id AND fc.status='active' AND lower(fc.name) = lower(%s)
                      ) OR EXISTS (
                          SELECT 1 FROM menu_items AS mi
                          JOIN food_categories AS fc ON fc.id = mi.food_category_id
-                         WHERE mi.store_id = nearby.id AND mi.is_active AND lower(fc.name) = lower(%s)
+                         WHERE mi.store_id = nearby.id AND mi.is_active AND mi.menu_kind IN ('food','side') AND fc.status='active' AND lower(fc.name) = lower(%s)
                      ))
                    {representative_price_filter('nearby.id') if price_params else ''}
                    ORDER BY closeness DESC, id""",
