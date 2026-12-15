@@ -71,7 +71,8 @@ const weekdays = ['월요일', '화요일', '수요일', '목요일', '금요일
 const blankDay = (mode: Day['mode'] = 'unset'): Day => ({ mode, open: '', close: '', breakStart: '', breakEnd: '', overnight: false });
 const shortTime = (value: string | null) => value?.slice(0, 5) ?? '';
 const newMenuRow = (): MenuRow => ({ localId: crypto.randomUUID(), menu_item_id: '', name: '', description: '',
-  current_price: '', currency: 'KRW', is_active: true, is_representative: false, image_asset_id: null, image_url: null });
+  current_price: '', currency: 'KRW', is_active: true, is_representative: false,
+  menu_kind: 'food', menu_group: '기본 메뉴', is_best: false, image_asset_id: null, image_url: null });
 const newExceptionRow = (): ExceptionRow => ({ localId: crypto.randomUUID(), saved: false, date: '', is_closed: true,
   starts_at: '', ends_at: '', note: '' });
 
@@ -427,7 +428,9 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     if (!item.name.trim() || !Number.isFinite(Number(item.current_price)) || Number(item.current_price) <= 0) throw new Error('메뉴명과 0보다 큰 가격을 입력해 주세요.');
     const payload = { name: item.name.trim(), description: item.description || null, current_price: item.current_price,
       currency: item.currency, image_asset_id: item.image_asset_id,
-      is_representative: item.is_representative && item.is_active && item.currency === 'KRW' };
+      menu_kind: item.menu_kind, menu_group: item.menu_group.trim(), is_best: item.is_best && item.is_active,
+      is_representative: item.is_representative && item.is_active && item.currency === 'KRW' && ['food','side'].includes(item.menu_kind) };
+    if (!payload.menu_group) throw new Error('메뉴 카테고리를 입력해 주세요.');
     if (item.menu_item_id) {
       await settingsRequest(`${base}/settings/menu/${encodeURIComponent(item.menu_item_id)}`, {
         method: 'PATCH', body: JSON.stringify({ ...payload, is_active: item.is_active }),
@@ -633,7 +636,8 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         </TableRow></TableHead><TableBody>
           {shownMenus.map((item) => <TableRow key={item.localId}><TableCell><Stack direction="row" gap={1} alignItems="center">
             {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 0.5 }} />}
-            {item.name}{item.is_representative && <Chip size="small" label="대표 메뉴" />}
+            {item.name}{item.is_representative && <Chip size="small" label="대표 메뉴" sx={{ bgcolor: '#102841', color: '#fff' }} />}
+            {item.is_best && <Chip size="small" label="BEST" sx={{ bgcolor: '#FFEBD8', color: '#934611' }} />}
           </Stack></TableCell><TableCell>{item.description}</TableCell><TableCell>{Number(item.current_price).toLocaleString('ko-KR')} {item.currency}</TableCell><TableCell>{item.is_active ? '판매 중' : '판매 중지'}</TableCell><TableCell><Button variant="outlined" size="small" onClick={() => editMenu(item)}>수정</Button></TableCell></TableRow>)}
           {!shownMenus.length && <TableRow><TableCell colSpan={5} align="center"><CrmEmptyState title={menuQuery ? '검색 결과가 없습니다.' : '등록된 메뉴가 없습니다.'} /></TableCell></TableRow>}
         </TableBody></Table></TableContainer>
@@ -651,9 +655,22 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
           </Stack>
           <TextField label="메뉴 설명" multiline minRows={3} size="small" value={item.description ?? ''} onChange={(event) => changeMenu(item.localId, { description: event.target.value })} fullWidth />
           <TextField select label="판매 상태" size="small" value={item.is_active ? 'active' : 'inactive'} onChange={(event) => changeMenu(item.localId, { is_active: event.target.value === 'active' })} sx={{ minWidth: 120 }}><MenuItem value="active">판매</MenuItem><MenuItem value="inactive">판매 중지</MenuItem></TextField>
-          <FormControlLabel label="대표 메뉴로 지정" control={<Switch checked={item.is_representative && item.is_active && item.currency === 'KRW'}
-            disabled={!canWrite || !item.is_active || item.currency !== 'KRW'}
+          <Stack direction={{ xs: 'column', sm: 'row' }} gap={1}>
+            <TextField select label="메뉴 유형" size="small" value={item.menu_kind} sx={{ flex: 1 }} onChange={(event) => {
+              const kind = event.target.value as StoreMenu['menu_kind'];
+              changeMenu(item.localId, { menu_kind: kind, menu_group: { food: '기본 메뉴', side: '사이드', drink: '음료', alcohol: '주류' }[kind] });
+            }}>
+              <MenuItem value="food">음식</MenuItem><MenuItem value="side">사이드</MenuItem>
+              <MenuItem value="drink">음료</MenuItem><MenuItem value="alcohol">주류</MenuItem>
+            </TextField>
+            <TextField label="메뉴 카테고리" size="small" value={item.menu_group} inputProps={{ maxLength: 40 }} sx={{ flex: 1 }}
+              onChange={(event) => changeMenu(item.localId, { menu_group: event.target.value })} />
+          </Stack>
+          <FormControlLabel label="대표 메뉴로 지정" control={<Switch checked={item.is_representative && item.is_active && item.currency === 'KRW' && ['food','side'].includes(item.menu_kind)}
+            disabled={!canWrite || !item.is_active || item.currency !== 'KRW' || !['food','side'].includes(item.menu_kind)}
             onChange={(_, checked) => changeMenu(item.localId, { is_representative: checked })} />} />
+          <FormControlLabel label="이 카테고리의 BEST 메뉴로 지정" control={<Switch checked={item.is_best && item.is_active}
+            disabled={!canWrite || !item.is_active} onChange={(_, checked) => changeMenu(item.localId, { is_best: checked })} />} />
           <Stack direction="row" justifyContent="flex-end" gap={1} flexWrap="wrap">
             {item.menu_item_id && <Button color="error" sx={{ mr: 'auto' }} disabled={!canWrite} onClick={() => deleteMenu(item)}>메뉴 삭제</Button>}
             <Button variant="outlined" disabled={busy} onClick={cancel}>취소</Button>

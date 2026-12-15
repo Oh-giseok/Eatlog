@@ -22,6 +22,7 @@ export type FloorPlan = {
 export type StoreMenu = {
   menu_item_id: string; name: string; description: string | null;
   current_price: string; currency: string; is_active: boolean; is_representative: boolean;
+  menu_kind: 'food' | 'side' | 'drink' | 'alcohol'; menu_group: string; is_best: boolean;
   image_asset_id: string | null; image_url: string | null;
 };
 export type WeeklyPeriod = {

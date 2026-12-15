@@ -15,7 +15,7 @@ export type CustomerStoreDetailData = {
   id: string; name: string; address: string; introduction?: string | null; timezone: string; image_urls?: string[];
   // 백엔드 요청 중인 필드. false일 때만 막고, 아직 오지 않으면(undefined) 기존처럼 열어 둔다.
   reservation_enabled?: boolean; waitlist_enabled?: boolean;
-  menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null }[];
+  menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null; is_representative?: boolean; is_best?: boolean; menu_kind?: string; menu_group?: string }[];
   weekly_hours: (Period & { weekday: number })[];
   hours_exceptions: { service_date: string; is_closed: boolean | null; periods: Period[] }[];
 };
@@ -303,17 +303,41 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 }
 
 function MenuList({ items, onPhoto }: { items: CustomerStoreDetailData['menu']; onPhoto: (url: string) => void }) {
-  return <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>
-    {items.map((item) => <Stack key={item.id} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.5 }}>
+  const representative = items.find(item => item.is_representative);
+  const foodGroups = new Map<string, CustomerStoreDetailData['menu']>();
+  const sideGroups = new Map<string, CustomerStoreDetailData['menu']>();
+  for (const item of items) {
+    if (item === representative) continue;
+    const groups = item.menu_kind === 'side' ? sideGroups : foodGroups;
+    const title = item.menu_group || (item.menu_kind === 'side' ? '사이드' : '기본 메뉴');
+    const key = title.toLowerCase();
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  const renderItem = (item: CustomerStoreDetailData['menu'][number]) =>
+    <Stack key={item.id} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.5 }}>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography fontWeight={700} sx={{ fontSize: 15 }}>{item.name}</Typography>
+        <Stack direction="row" alignItems="center" gap={0.75} flexWrap="wrap">
+          <Typography fontWeight={700} sx={{ fontSize: 15 }}>{item.name}</Typography>
+          {item.is_representative && <Chip label="대표 메뉴" size="small" sx={{ bgcolor: customerColors.navy, color: '#fff', fontWeight: 700 }} />}
+          {item.is_best && <Chip label="BEST" size="small" sx={{ bgcolor: '#FFEBD8', color: '#934611', fontWeight: 700 }} />}
+        </Stack>
         {item.description && <Typography sx={{ fontSize: 13, color: customerColors.secondaryText, mt: 0.25 }} noWrap>{item.description}</Typography>}
         <Typography fontWeight={800} sx={{ fontSize: 15, mt: 0.5 }}>{priceText(item.price, item.currency)}</Typography>
       </Box>
       {item.image_url && <ButtonBase aria-label={`${item.name} 사진 확대`} onClick={() => onPhoto(`/api${item.image_url}`)} sx={{ flexShrink: 0, borderRadius: '10px', cursor: 'zoom-in' }}>
         <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 72, height: 72, borderRadius: '10px', objectFit: 'cover' }} />
       </ButtonBase>}
-    </Stack>)}
+    </Stack>;
+  return <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>
+    {representative && renderItem(representative)}
+    {[...foodGroups.values(), ...sideGroups.values()].map(group => <Box key={group[0].id} sx={{ pt: 1.5 }}>
+      <Typography component="h3" fontWeight={800} color={customerColors.navy}>
+        {group[0].menu_group || (group[0].menu_kind === 'side' ? '사이드' : '기본 메뉴')}
+      </Typography>
+      <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>{group.map(renderItem)}</Stack>
+    </Box>)}
   </Stack>;
 }
 

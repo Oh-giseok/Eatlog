@@ -15,6 +15,10 @@ class MenuItem(BaseModel):
     price: Decimal
     currency: str
     image_url: str | None = None
+    is_representative: bool = False
+    menu_kind: str = "food"
+    menu_group: str = "기본 메뉴"
+    is_best: bool = False
 
 
 class HoursPeriod(BaseModel):

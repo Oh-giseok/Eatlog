@@ -227,9 +227,9 @@ function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
   if (!result.stores.length) return <Typography role="status" variant="body2" color="text.secondary" sx={{ py: 2 }}>선택한 지역과 음식 종류에 해당하는 공개 매장이 없어요.</Typography>;
 
   const pageCount = Math.ceil(result.stores.length / 5);
-  return <Swiper key={query} slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor style={{ paddingBottom: 4 }}>
+  return <Swiper key={query} slidesPerView={1} slidesPerGroup={1} spaceBetween={8} grabCursor style={{ paddingBottom: 4 }}>
     {Array.from({ length: pageCount }, (_, pageIndex) => (
-      <SwiperSlide key={pageIndex} style={{ width: pageIndex === pageCount - 1 ? '100%' : 'calc(min(100vw, 480px) - 80px)', height: 'auto' }}>
+      <SwiperSlide key={pageIndex} style={{ height: 'auto' }}>
         <Stack spacing={0.5} sx={{ pr: 2 }}>
           {result.stores.slice(pageIndex * 5, pageIndex * 5 + 5).map(store => (
             <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
