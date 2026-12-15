@@ -95,18 +95,27 @@ def validate_reservation_slot(
 
 
 def eligible_waitlist_day(conn: Connection, request: WaitlistRequest, at: datetime) -> date | None:
-    windows = [day for day, opened, closed, breaks in operating_windows(conn, request.store_id, at)
-               if opened <= at < closed and not any(start <= at < end for start, end in breaks)]
-    if not windows:
-        return None
+    day, _ = waitlist_schedule_decision(conn, request, at)
+    return day
+
+
+def waitlist_schedule_decision(conn: Connection, request: WaitlistRequest, at: datetime):
+    """Share the intake decision between the customer preview and the final write."""
+    current = [(day, breaks) for day, opened, closed, breaks in operating_windows(conn, request.store_id, at)
+               if opened <= at < closed]
+    days = [day for day, breaks in current if not any(start <= at < end for start, end in breaks)]
+    if not days:
+        return None, "BREAK" if current else "OUTSIDE_HOURS"
     plan_id = published_plan_id(conn, request.store_id, at)
     plan = load_registered_floor_plan(conn, store_id=request.store_id, floor_plan_id=plan_id,
                                     starts_at=at, ends_at=at + timedelta(microseconds=1),
                                     party_size=request.party_size)
-    if not plan or not any(table.min_capacity <= request.party_size <= table.max_capacity
+    if not plan or not plan.tables:
+        return None, "SETUP_UNAVAILABLE"
+    if not any(table.min_capacity <= request.party_size <= table.max_capacity
                            for table in plan.tables):
-        return None
+        return None, "PARTY_UNSUPPORTED"
     # A fully unavailable persisted snapshot is conclusive even before call holds are integrated.
     if any(table.is_available for table in plan.tables):
-        return None
-    return min(windows)
+        return None, "CHECK_WALK_IN"
+    return min(days), "AVAILABLE"

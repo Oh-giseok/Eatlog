@@ -1,7 +1,9 @@
 import type { ReviewEvidence } from './customer-review-write';
 import type { Plan } from './reservation-floor-plan';
 
-export type AiForm = ({action:'create_review';visit_id:string} & ReviewEvidence) |
+export type AiForm = {action:'create_campaign';title:string;start_date:string;end_date:string;description:string;
+  coupon?:{name:string;discount_amount:number;minimum_payment_amount:number}} |
+  ({action:'create_review';visit_id:string} & ReviewEvidence) |
   {action:'create_phone_reservation'; store_id:string;contact_name:string;contact_phone:string;scheduled_start:string;party_size:number;table_id:string};
 export type SlotList = { slots:{scheduled_start:string;available_table_count:number}[]; timezone:string };
 export type PhoneLookup = (date:string,party:number,start?:string)=>Promise<SlotList | Plan | null>;

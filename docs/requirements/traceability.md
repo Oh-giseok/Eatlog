@@ -1,3 +1,19 @@
+**2026-12-15 M16 경제 판단 재검토.** 매장 상담 → 기존 메뉴·POS·외부 근거 및 사용자 가정 → business_decision·economic_analysis → agent의 추천·대안 카드와 기존 ai_turns. tests/test_ai_decision_reassessment.py에서 원가, 예산, 회수 기간, 상충 지표, 가격 대안, POS 문자열 형식을 독립적으로 바꿔 판단과 근거의 변화를 검증한다. 신규 엔터티와 화면은 없다.
+
+**2026-12-15 M16 능동적 시장 비교.** 매장 채팅의 의사결정 계획 → 권한이 확인된 매장 설정·메뉴·POS 및 공개 조사 → market_comparison → 기존 ai_turns의 대안 비교·가격 표본·출처와 분석 산출물. tests/test_ai_research_market.py와 tests/ai-store-results.test.mjs에서 공급자 장애 조합, 표본과 자사 단위, 인용 번호, 카드 순서를 검증한다. [검토 범위](../architecture/ai-evidence-review-026d.md)
+
+**2026-12-15 M16 공개 근거 검토.** 매장 상담 → harness·research_evidence·research_loop → public_passages·specialist → agent·external_search의 인용 검증 → 기존 ai_turns 및 분석 산출물. 신규 화면·테이블·승인은 없다. [평가 기록](../architecture/ai-evidence-review-026d.md)과 tests/test_ai_research_semantics.py에서 가격·약정·기준월, 상충 수치, 문서 개인정보 및 위임 장애를 검증한다.
+
+**2026-12-15 M16 외부 조사 과업 분리.** 매장 채팅 → harness의 공개 조사 계획 → research_evidence·research_loop → 기존 Tavily 공급자 → 검증된 근거와 누락 안내. 기존 ai_turns·산출물과 화면을 유지한다. [검증 결과](../architecture/ai-research-plan-026c.md)와 tests/test_ai_research_scopes.py·test_ai_research_specialist.py에서 지역·기관·기간 보존, 조건별 재검색, 혼합 개인정보 차단을 확인한다.
+
+**2026-12-15 M16 매장 상담 선택적 검토.** 기존 CRM 채팅 → agent·harness → specialist·research_loop·external_search → OpenAI 검토 → 기존 ai_turns 및 PDF·Word·JSON 산출물 흐름. 신규 화면과 엔터티는 없다. [위임 경계](../architecture/ai-specialist-026b.md)와 `tests/test_ai_research_specialist.py`에서 검색 순위, 재검색 예산, 경제 분석, 보고서 근거, 개인정보 분리 및 장애 복귀를 확인한다.
+
+**2026-12-14 M16 매장 경영 상담.** 기존 CRM 채팅에서 매장별 메뉴 설정·POS 집계·공개 자료를 조회하고 가격·판매량 시나리오와 조건부 대안을 제공한다. 업무 실행은 기존 승인 절차를 따른다. 기존 메뉴, 주문 항목, AI 세션과 분석 산출물을 사용한다. 검증 경로는 `tests/test_ai_business_decision.py` 및 `tests/test_ai_economic_analysis.py`이다.
+
+M16 매장 상담 → 외부 자료 펼치기 및 보고서 원문 링크. agent·harness·external_search에서 권한과 검색 계획을 확인하고 ai_turns의 read_views와 기존 보고서 근거를 재사용한다. 검증 대상은 검색어 보호, 중복·기준일·인용 필터, 도구 반복과 최종 응답이다.
+
+**2026-12-14 C07 고객 웨이팅 안내.** 고객 매장 상세·웨이팅 화면과 AI READ `public_waitlist_policy`는 같은 `waitlist-eligibility` 판정을 사용한다. 기존 `can_join`과 `reason`은 유지하고 좌석 배정, 사용 제한, 예약 준비시간, 운영 일정으로 확인한 안내를 추가했다. 신청·승인은 기존 경로를 유지한다. 격리 DB 시나리오는 `tests/customer/test_booking_storage.py`, 모델 대역 대화는 `tests/test_ai_discovery.py`에 있다.
+
 **2026-12-11 C05/M04-M06-M08 reservation setup:** A store-versioned 15/30/45/60-minute setup interval (default 30) is snapshotted on each new reservation. Customer slot and floor-plan reads, booking writes, POS table state, walk-in admission, and early reserved-customer admission now share the protected interval. Existing reservations retain a zero-minute snapshot; post-start grace remains separate. Migration 0038, API integration V82. [Contract](../architecture/reservation-setup-window-2026-12-11.md).
 
 **2026-12-11 C09-C10/M07-M10 app-visible store events:** Existing customer Membership and Coupons pages now call customer-owned APIs; CRM owners can opt in active events for the app. Only an app account explicitly linked to an active membership at the same store can read that event. Coupons still require actual issue. Migration 0037 and V81. [Contract](../architecture/customer-store-membership-events-2026-12-11.md).
@@ -336,3 +352,40 @@ M16 분석 보고서 — 0039의 명시적 저장과 산출물 조회 경로 재
 매장 채팅의 조회 → 공개 근거 확인 → 보고서 저장 → 기존 출처 확인 흐름과 고객·매장 승인 경로는 [0040 실행 구조·검증](../architecture/ai-agent-harness-audit-1211.md) 및 [모델 도구 목록](../architecture/ai-agent-tool-inventory-0040.md)을 참조한다. 서버 세션 메시지 API, ai_turns·ai_messages 및 crm_ai_saved_reports·crm_ai_saved_report_files의 연결과 두 탭 재전송은 tests/test_ai_sessions_db.py에서 검증한다.
 
 M16 매장 AI 승인 카드에서 캠페인 쿠폰 발급, 앱 공개, 멤버십 적립 기준 변경을 기존 업무 서비스로 실행한다. 고객 웨이팅과 매장 승인, 외부 출처 재사용, 기간별 산출물 표 검증은 [실행 검증 기록](../architecture/ai-agent-live-validation-1211.md)을 참조한다.
+
+M16 매장 AI 상담에서 공개 검색과 내부 조회를 결합할 때 agent.py → harness.py → research_evidence.py·external_search.py가 필수 조사 대상과 출처를 검증한다. 기존 ai_turns·ai_messages의 검증된 조회 카드와 시험가별 조건을 conversation_reports.py가 산출물 근거로 재사용한다. 검색 제한, POS 보존, 대안별 매출 유지 조건은 tests/test_ai_research_evidence.py에서 검증한다.
+
+C07·C13 고객 AI 웨이팅 후속 질문 → public_waitlist_policy → GET /customer/stores/{store_id}/waitlist-eligibility와 공통 판정 → 안내·상세보기. ai_messages와 ai_turns에서 대상·인원만 복원하고 operating_hours, operating_policies, seat_allocations, seating_blocks, reservations를 재확인한다. tests/test_ai_waitlist_live.py와 tests/customer/test_booking_storage.py에서 신청 없이 판정·재조회·예약 준비시간을 검증한다.
+
+## 2026-12-14 · M01/M04/M06/M08/M16 및 고객 예약 알림
+
+직원 초대 철회·피드백 읽음 승인, POS 접수 및 요일·시간대 주문, CRM 전화예약·익명 방문, 고객 본인의 예약 시작 알림을 기존 AI 채팅에 연결한다. [화면·업무 API·데이터 엔터티·검증 시나리오 대조표](../architecture/ai-main-sync-0042.md).
+
+
+## 2026-12-14 · M16 공개 자료 조사와 인용
+
+매장 AI → 공개 조사 → 참고자료 접힘 카드 → 분석 산출물. 기존 화면과 승인 정책을 유지하고 agent·harness·research_loop에서 조사 단위별로 검증한다. ai_execution_runs, ai_messages, crm_ai_saved_reports를 기존 계약으로 사용한다. test_ai_research_loop.py가 회귀·부분 근거·권한 재검사·출처 전달을 검사한다. [동기화 및 검증 범위](../architecture/ai-public-research-023.md)
+
+M16 매장 채팅 공개 조사 → research_loop.gather·public_provider.request → ai_execution_runs 및 ai_messages의 기존 출처 카드. 승인된 동적 검색 한도, 근거 채택과 고객용 차단은 tests/test_ai_research_activation.py 및 [운영 정책](../architecture/ai-public-research-023.md)에서 검증한다.
+
+M16 매장용 AI 공개 조사와 출처 검증 → 매장 채팅 참고자료 및 분석 산출물 → harness.dispatch, research_evidence.build, research_loop.gather, public_provider, external_search → ai_execution_runs, ai_tool_events, ai_messages와 기존 보고서 데이터. 복합 필드·개인정보·검색 깊이·원표 인용은 tests/test_ai_research_depth.py와 [STAGE 02-3A 실험](../architecture/ai-public-research-023a.md)에 기록했다. 화면 및 DB 계약 변경 없음.
+
+M16 외부 조사 개인정보 보호 → 매장 채팅·재작성·보고서 생성 → privacy.ModelBoundary, research_evidence.build, public_provider._validate → 기존 ai_messages와 ai_tool_events, 요청별 메모리 내 링크 → tests/test_ai_research_privacy.py. [전송 범위 및 제한](../architecture/ai-public-research-023a.md) 참조.
+
+C05 · M01 · M16 STAGE 02-4 → 고객 예약 시간 재조회·좌석 선택, 매장 POS·캠페인·대화 분류 승인 → ai.agent, harness, merchant_records, operations_reads → pos_arrivals, crm_ai_conversation_records, crm_ai_categories 및 기존 예약·주문 → test_ai_orchestration_024.py, test_ai_customer_decisions_db.py, test_ai_benefit_reads_db.py, ai-schedule-browser.test.mjs. [실행과 검증](../architecture/ai-agent-024.md) · [업무 대조표](../architecture/ai-agent-024-matrix.md)
+
+C05·C06·M01·M16 및 기존 AI 업무 → 예약 조건 카드·정보 수정·전화예약·리뷰 폼과 전체 조회 및 승인 도구 → ai.slots, agent, sessions, presentation → ai_turns.response_json 내부 조건과 기존 승인 기록 → tests/test_ai_slots.py, tests/ai-schedule-browser.test.mjs, 기존 격리 승인 회귀. [기능별 필수·선택 조건과 검증 범위](../architecture/ai-slot-filling-024.md)
+
+C05·C06·M16 | 챗봇 예약 조건 수정과 매장 대안 선택 → ai.workflow·business_decision·decision_metrics → ai_turns, POS 항목, 캠페인 승인 및 보고서 근거 → test_ai_workflow·test_ai_customer_decisions_db·test_ai_decision_support·ai-schedule-browser. [02-4 보완 및 02-5 검증](../architecture/ai-decision-025.md)
+
+C05·C06·M16 | 기존 챗봇 → ai.agent·privacy에서 모델 요청 최소화 → 매장용 Harness의 research_evidence·research_loop·public_provider에서 현재 질문의 공개 조사 범위와 Search·Extract 전송 검증. 기존 ai_turns 및 보고서 근거 재사용, 신규 저장 항목 없음. [02-6A 데이터 경계와 검증](../architecture/ai-research-privacy-026a.md)
+
+M16 | 매장 상담 → agent·business_decision·specialist → 대안 비교 카드 → conversation_reports. 기존 ai_turns의 답변과 read_views를 사용한다. 보류·현행 유지·시험안 선택, 근거 누락과 위임 실패, 보고서 추천안 일치를 검증한다. [02-6D 판단 통합](../architecture/ai-evidence-review-026d.md)
+
+M16 | 매장 상담 → agent·harness → research_evidence·research_loop·external_search → 답변과 참고자료. 공개 매장 프로필의 시·군·구 수준 지역과 질문에서 검증한 조사 대상만 검색에 사용한다. test_ai_research_recovery·depth·market에서 복합 지표 누락, 상세 주소 차단, 공식 원문 확인, 외부 근거 부족 시 조언 보존을 검증한다.
+
+M16 | 메뉴 가격 상담 → agent·business_decision → 매장 채팅·DecisionCard. 메뉴 등록가와 같은 메뉴 POS 수량으로 판매량 한 단위 감소 시 매출 유지 단가를 역산한다. ai_turns의 기존 답변과 대안 카드를 보존하고 같은 판단 문구는 화면에 한 번만 표시한다. test_ai_decision_reassessment·test_ai_research_market에서 미지정 가격, 표본 부족, 외부 서비스 장애를 검증한다.
+
+M16 | 가격 인상·인하·비교·의견 → DecisionPlan → 매장 채팅·대안 카드·대화 보고서. 현재 상품의 조건부 가치 평가와 실행안 선택을 분리해 ai_turns의 기존 답변·카드에 반영한다. review는 실행 없는 검토안이다. test_ai_research_market·test_ai_decision_reassessment에서 외부 조회 실패, 제안가 초기화, 동일 가격 재계산 방지, 카드 마스킹을 검증한다.
+
+M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개 검증 → agent·presentation → 대안 카드. 연속된 ai_turns의 동일 대상과 이전 사용자 발화 및 현재 권한으로 조회한 판매 중 메뉴를 대조한다. test_ai_research_recovery·market·decision_reassessment에서 생략된 공개 명칭, 개인정보 분리, 등록가 포함 판단 보존, 검토안과 유지안 구분을 검사한다.

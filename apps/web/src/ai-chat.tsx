@@ -4,7 +4,8 @@ import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
 import { AiApiError, aiSessionKey, type AiScreenContext, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
 import { ReportArtifacts, ReportFormatChoice } from "./crm-report-artifacts";
-import { Avatar, ChatMessage, ChatProgress, CustomerReadView, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
+import { MissingConditions } from './ai-entry-forms';
+import { MerchantResults, Avatar, ChatMessage, ChatProgress, CustomerReadView, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
 import './ai-chat.css';
 
 
@@ -49,7 +50,9 @@ function RetryIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.5 6" /><path d="M20 4v7h-7" /></svg>;
 }
 
-const merchantPages = ['dashboard', 'crm_customers', 'crm_reservations', 'crm_waitlist', 'crm_visits', 'crm_sales', 'crm_settings', 'crm_complaints', 'crm_reviews'] as const;
+
+
+const merchantPages = ['dashboard', 'crm_customers', 'crm_reservations', 'crm_waitlist', 'crm_visits', 'crm_sales', 'crm_settings', 'crm_complaints', 'crm_reviews', 'crm_staff', 'crm_campaigns', 'crm_pos'] as const;
 type MerchantPage = typeof merchantPages[number];
 const merchantCardPage: Record<string, MerchantPage> = {
   get_own_store_operations: 'crm_settings', store_current_policy: 'crm_settings', store_menu_settings: 'crm_settings',
@@ -66,13 +69,15 @@ const merchantCardPage: Record<string, MerchantPage> = {
   store_current_visitor_people: 'crm_visits',
   store_customer_name_candidates: 'crm_customers', store_repeat_visits: 'crm_customers',
   store_reviews: 'crm_reviews', store_review_report: 'crm_reviews', store_complaints: 'crm_complaints', store_complaint: 'crm_complaints', store_complaint_summary: 'crm_complaints',
+  store_coupon_history:'crm_campaigns', store_pos_arrivals:'crm_pos', store_pos_tables:'crm_pos', store_staff_summary:'crm_staff', store_conversation_index:'crm_sales',
+  store_phone_groups: 'crm_customers', store_anonymous_visits: 'crm_customers', store_pos_segments: 'crm_sales',
   store_pos_report: 'crm_sales', store_order_detail: 'crm_sales', store_recorded_payments: 'crm_sales',
   store_daily_report: 'crm_sales', store_sales_summary: 'crm_sales', store_visit_comparison: 'crm_sales',
   store_refunds: 'crm_sales', store_no_show_report: 'crm_sales',
   store_customer_visit_analysis: 'crm_customers', store_customer_booking_analysis: 'crm_customers', store_customer_payment_menu_analysis: 'crm_customers',
   store_selected_customer_membership: 'crm_customers',
 };
-const merchantPageLabels: Record<MerchantPage, string> = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약 관리', crm_waitlist: '웨이팅 관리', crm_visits: '방문 관리', crm_sales: '분석 리포트', crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰' };
+const merchantPageLabels: Record<MerchantPage, string> = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약 관리', crm_waitlist: '웨이팅 관리', crm_visits: '방문 관리', crm_sales: '분석 리포트', crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰', crm_staff: '직원 관리', crm_campaigns: '이벤트·쿠폰', crm_pos: 'POS' };
 
 export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onTurnComplete, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; storeId: string | null; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; onTurnComplete?: () => void; externalBusy?: boolean }) {
   const [session, setSession] = React.useState<AiSession | null>(null);
@@ -203,7 +208,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   };
 
   const prepareForm = busy || loading || externalBusy ? undefined : (form: import('./ai-chat-client').AiForm) => {
-    void send({form,message:form.action==='create_review'?'리뷰 작성 내용을 확인해 주세요.':'전화 예약 내용을 확인해 주세요.',
+    void send({form,message:form.action==='create_review'?'리뷰 작성 내용을 확인해 주세요.':form.action==='create_campaign'?'캠페인 생성 내용을 확인해 주세요.':'전화 예약 내용을 확인해 주세요.',
       key:crypto.randomUUID(),answerMode:mode==='customer'?'auto':selectedMode});
   };
   const submit = (event: React.FormEvent) => {
@@ -236,13 +241,20 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       {!loading && !messages.length && !attempt && !blocked && <div className="eatlog-ai-row eatlog-ai-row-assistant">
         <Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble">{intro[0]}<br /><span className="eatlog-ai-subtext">{intro[1]}</span></div></div>
       </div>}
-      {messages.map(item => <ChatMessage key={item.id} role={item.role} content={item.content} displayAt={item.display_at}
+      {messages.map((item,index) => <ChatMessage key={item.id} role={item.role} content={item.content} displayAt={item.display_at}
         appliedMode={mode==='merchant' ? item.applied_answer_mode : undefined}>
           {mode === "merchant" && storeId && session && item.report_card && (item.report_card.kind === "choose"
             ? <ReportFormatChoice disabled={busy || externalBusy || loading || item !== messages[messages.length-1]}
                 save={fmt => void send({message:fmt+"로 저장해 줘.",reportChoiceMessageId:item.id,key:crypto.randomUUID(),answerMode:selectedMode})}/>
             : <ReportArtifacts storeId={storeId} recordId={item.report_card.kind==="saved" ? item.report_card.record_id ?? session.id : session.id} lookup={item.report_card.kind==="list"?item.report_card:undefined} only={item.report_card.kind === "saved" ? item.report_card : undefined}/>)}
           {item.role === 'assistant' && item.confirmations?.map((preview, i) => <WritePreviewView key={`${preview.action}-${i}`} preview={preview} mode={mode} storeId={storeId} sessionId={session?.id}
+            onCampaigns={onMerchantNavigate?()=>onMerchantNavigate("crm_campaigns"):undefined} blocked={busy || loading || Boolean(externalBusy)}
+            onEdit={mode==='customer' && !busy && item===messages[messages.length-1] ? ()=>{
+              const floor=messages.slice(-2).flatMap(m=>m.read_views??[]).find(v=>v.kind==='reservation_floor_plan') as Record<string,unknown>|undefined;
+              void send({message:'확정 전 방문 조건을 다시 선택할게요.',key:crypto.randomUUID(),answerMode:'auto',
+                selection:floor?.scheduled_start && floor.store_id && floor.party_size ? {page:'reservation',reservation_step:'conditions',
+                  selected_store_id:String(floor.store_id),reservation_start:String(floor.scheduled_start),party_size:Number(floor.party_size)} : undefined});
+            }:undefined}
             onDecision={async card => {
               const activeGeneration = generation.current;
               if (mode==='merchant' && card.state!=='pending') {
@@ -267,8 +279,11 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             query={(item.read_views?.find(v => v.kind === 'place_search') as { query?: string } | undefined)?.query}
             legacy={item.read_views?.flatMap(v => v.kind === 'search_external_places' ? ((v as { places?: StoreCard[] }).places ?? []).map(p => ({ ...p, source: 'kakao' as const, menu: [], image_url: null })) : []) ?? []}
             onNavigate={onStoreNavigate} onAsk={askStore} />}
-          {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
-          {mode === 'merchant' && item.role === 'assistant' && item.read_views?.map((view, i) => <React.Fragment key={`${view.kind}-${i}`}><MerchantReadView sessionId={session?.id} onPrepareForm={prepareForm} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={ref => {
+          {item.role==='assistant' && index===messages.length-1 && !busy && item.read_views?.map((v,i)=>v.kind==='missing_conditions' ?
+            <MissingConditions key={i} inputs={(v as Record<string,unknown>).inputs} fill={chooseExample}/> : null)}
+          {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['missing_conditions','place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView formMessage={view.kind==='my_reviewable_visits' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy || (view.kind.startsWith("reservation_") && item !== messages[messages.length - 1]) ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
+          {mode === 'merchant' && item.role === 'assistant' && item.read_views && <MerchantResults views={item.read_views.filter(v=>v.kind!=='missing_conditions')} render={(view,i,views)=><React.Fragment key={i}>
+            <MerchantReadView answer={item.content} formMessage={view.kind==='store_phone_booking_form' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} sessionId={session?.id} onPrepareForm={index===messages.length-1 ? prepareForm : undefined} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={ref => {
             if (busyRef.current || loading || externalBusy) return;
             setBooking(undefined); setSelectedCustomerRef(ref);
             void send({ message: '선택한 고객 상세 보여줘', key: crypto.randomUUID(), answerMode: selectedMode, customerRef: ref });
@@ -276,7 +291,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             if (busyRef.current || loading || externalBusy) return;
             setSelectedCustomerRef(null); setBooking({ kind, id });
             void send({ message: view.kind==='store_recall_candidates' ? '선택한 웨이팅 팀의 재호출을 준비해 주세요.' : `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
-          }} />{onMerchantNavigate && merchantCardPage[view.kind] && !item.read_views?.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>)}
+          }} />{onMerchantNavigate && merchantCardPage[view.kind] && !views.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>} />}
           {mode === 'merchant' && item.role === 'assistant' && item.ui_actions?.filter((action, i, actions) =>
             action.action === 'open_page' && !action.store_id && merchantPages.includes(action.page as MerchantPage) &&
             !item.read_views?.some(view => merchantCardPage[view.kind] === action.page) &&

@@ -13,7 +13,7 @@ store_waitlist_entry store_visits store_visit store_customers store_customer
 store_customer_attributed_payments store_phone_booking_form
 """.split())
 
-SOURCES = {"store_coupon_totals":"매장 전체 쿠폰 누적 발급·사용", "store_campaigns":"취소되지 않은 캠페인의 회수 제외 누적 발급", "store_current_policy":"현재 운영 정책","store_menu_settings":"등록 메뉴", "store_pos_menu":"판매 메뉴", "store_current_seats":"좌석 현황",
+SOURCES = {"store_coupon_history":"발급 이력 · 회수 제외 누적", "store_pos_tables":"POS 접수 테이블 조회 시점", "store_pos_segments":"POS 주문 구간", "store_phone_groups":"전화예약 그룹", "store_anonymous_visits":"익명 방문", "store_coupon_totals":"매장 전체 쿠폰 누적 발급·사용", "store_campaigns":"취소되지 않은 캠페인의 회수 제외 누적 발급", "store_current_policy":"현재 운영 정책","store_menu_settings":"등록 메뉴", "store_pos_menu":"판매 메뉴", "store_current_seats":"좌석 현황",
            "store_layout_overview":"좌석 구성", "store_complaint_summary":"문의 집계", "store_refunds":"환불 집계",
            "store_today_reservation_people":"당일 예약", "store_current_visitor_people":"현재 방문 인원"}
 MEASURES = {"slot_minutes":("예약 시간 간격","분"),"occupancy_minutes":("예약 이용시간","분"),
@@ -78,6 +78,29 @@ def project_groups(result, scalar_contract):
 
 def supplemental(kind, row, question, clean, period, scalar_contract):
     """Walk aggregate containers only. Retain field identity, unit and local period."""
+    if kind == "store_pos_tables":
+        rows=row.get("tables")
+        if rows:
+            yield "현재 POS 테이블",len(rows),"개","pos_table_count",period
+            if all(t.get("pos_state") for t in rows):
+                yield "현재 빈 테이블",sum(t["pos_state"]=="empty" for t in rows),"개","pos_empty_tables",period
+        return
+    if kind == "store_pos_segments":
+        for sample in row.get("segments", []):
+            bucket = sample["bucket"]
+            label = f"{bucket}시" if row["dimension"] == "hour" else "월화수목금토일"[bucket-1]+"요일"
+            label = (clean(row.get("menu_name")) + " " + label).strip()
+            for key, title, unit in (("orders","주문","건"), ("units","판매 수량","개"),
+                                     ("item_amount","주문 항목 금액",sample["currency"]),
+                                     ("item_discount","항목 할인",sample["currency"])):
+                yield f"{label} {title}", sample.get(key), unit, f"segment:{label}:{key}", period
+        return
+    if kind in ("store_phone_groups","store_anonymous_visits"):
+        for key,label,unit in (("group_count","전화예약 그룹","그룹"),("reservation_count","전화예약","건"),
+                               ("repeated_groups","복수 방문 그룹","그룹"),("party_total","익명 방문 인원","명")):
+            if key in row and key not in scalar_contract:
+                yield label,row[key],unit,key,period
+        return
     context = question.replace(" ","")
     def relevant(label):
         return any(word in context for word in label.split() if len(word)>1)

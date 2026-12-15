@@ -189,7 +189,10 @@ class CustomerDecisionsDB(TestCase):
         # Separate test schema per case. Compare committed business rows without including AI turns or audit.
         tables=("stores","operating_policies","operating_hours","operating_exceptions","seating_resources",
                 "menu_items","reservations","waitlist_entries","visits","seat_allocations","sales_orders","sales_order_items",
-                "reviews","review_replies","complaints","complaint_messages","customer_notes","store_campaigns","issued_coupons")
+                "reviews","review_replies","complaints","complaint_messages","customer_notes","store_campaigns","issued_coupons",
+                "store_review_reads","store_complaint_reads","store_staff_invitations","pos_arrivals","crm_ai_categories")
+        if getattr(self,"track_records",False):
+            tables+=("crm_ai_conversation_records",)
         with self.connect() as conn:
             return {table:conn.execute(sql.SQL("SELECT md5(COALESCE(string_agg(r::text, '|' ORDER BY r::text), '')) AS hash FROM {} r").format(
                 sql.Identifier(table))).fetchone()["hash"] for table in tables}
@@ -220,6 +223,8 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(history[-1]["content"], response.json()["answer"])
             self.assertIsNotNone(history[-1]["display_at"])
             self.assertLessEqual(history[-2]["display_at"], history[-1]["display_at"])
+            if action == "expire_waitlist_call":
+                self.assertEqual(response.json()["confirmations"][0]["after"]["status"], "call_expired")
             self.assertEqual(original,self.business_snapshot(),"Preview changed business data")
             return f"/ai/sessions/{session}/confirmations/"+response.json()["confirmations"][0]["confirmation_id"]
 
@@ -285,6 +290,183 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM issued_coupons").fetchone()["n"],2)
             self.assertTrue(conn.execute("SELECT app_visible FROM store_campaigns").fetchone()["app_visible"])
 
+    def test_invitation_read_preview_and_revoke(self):
+        from eatlog_api.domains.ai import harness
+        from fastapi import HTTPException
+        prepare, apply = self.staff_owner()
+        ref = str(uuid4())
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO store_staff_invitations
+                (id,store_id,created_by_account_id,token_hash,role_code,expires_at)
+                VALUES (%s,%s,%s,%s,'manager',now()+interval '1 hour')""",
+                (ref,self.store,self.account,"a"*64))
+        for user,store in [(uuid4(),self.store),(self.account,uuid4())]:
+            with self.assertRaises(HTTPException):
+                harness.dispatch("store_staff_summary",{},user,"merchant",store)
+        result=harness.dispatch("store_staff_summary",{},self.account,"merchant",self.store)
+        self.assertEqual(result["pending"][0]["id"],ref)
+        self.assertNotIn("token",str(result))
+        self.assertNotIn(str(self.account),str(result))
+        stale = prepare("revoke_staff_invitation", invitation_id=ref)
+        with self.connect() as conn:
+            conn.execute("UPDATE store_staff_invitations SET expires_at=expires_at+interval '10 minutes' WHERE id=%s",(ref,))
+        apply(stale, state="changed")
+        apply(prepare("revoke_staff_invitation", invitation_id=ref))
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT status FROM store_staff_invitations").fetchone()["status"], "revoked")
+
+    def test_recommended_coupon_to_explicit_approval(self):
+        import json
+        import httpx
+        from eatlog_api.domains.ai import agent, business_decision
+        self.staff_owner()
+        session=self.client.post("/ai/sessions",json=dict(mode="merchant",store_id=str(self.store),request_key=str(uuid4()))).json()["id"]
+        def ask(message,**extra):
+            r=self.client.post(f"/ai/sessions/{session}/messages",json=dict(message=message,request_key=str(uuid4()),**extra))
+            self.assertEqual(r.status_code,201,r.text)
+            return r.json()
+        calls=[]
+        def model(req):
+            body=json.loads(req.content)
+            if not calls:
+                self.assertIn(business_decision.TOOL,[t["name"] for t in body["tools"]])
+                baseline=dict(action="현행",scope="baseline",benefit_hypothesis="비용 유지",cost_or_risk="이탈",measure="방문",stop_condition="방문 감소")
+                opt=dict(baseline,action="재방문 정액 쿠폰",scope="pilot",coupon_amount=2000,coupon_minimum=30000)
+                plan=dict(goal="고객 유지",proposal="단계 시험",alternatives=[baseline,opt])
+                item=dict(type="function_call",name=business_decision.TOOL,call_id="option",arguments=json.dumps(plan))
+            else:
+                item=dict(type="message",content=[dict(type="output_text",text="첫째 유지, 둘째 쿠폰")])
+            calls.append(item)
+            return httpx.Response(200,json=dict(status="completed",output=[item]))
+        real=httpx.Client
+        with patch.dict(os.environ,{"OPENAI_API_KEY":"offline-fixture"}),patch.object(agent.httpx,"Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(model))):
+            result=ask("재방문 촉진 대안의 비용과 위험을 따져줘")
+            self.assertFalse(result["confirmations"])
+            draft=ask("두 번째 방법으로 쿠폰 만들어줘")
+            self.assertEqual(draft["read_views"][0]["fields"],dict(discount_amount=2000,minimum_payment_amount=30000))
+            self.assertFalse(draft["confirmations"])
+            start=datetime.now(UTC).date()+timedelta(days=3)
+            form=dict(action="create_campaign",title="제안 검증",start_date=str(start),end_date=str(start+timedelta(days=4)),
+                      coupon=dict(name="재방문",**draft["read_views"][0]["fields"]))
+            preview=ask("조건 확인",form=form)["confirmations"][0]
+            self.assertEqual(preview["after"]["discount_amount"],2000)
+            self.assertEqual(len(calls),2)
+        with self.connect() as conn:
+            self.assertFalse(conn.execute("SELECT id FROM store_campaigns WHERE title='제안 검증'").fetchone())
+        url=f"/ai/sessions/{session}/confirmations/"+preview["confirmation_id"]
+        self.assertEqual(self.client.post(url,json=dict(decision="confirm",store_id=str(self.store))).status_code,200)
+        with self.connect() as conn:
+            row=conn.execute("SELECT id,app_visible,discount_amount FROM store_campaigns WHERE title='제안 검증'").fetchone()
+            self.assertEqual(row["discount_amount"],2000)
+            self.assertFalse(row["app_visible"])
+            self.assertFalse(conn.execute("SELECT id FROM issued_coupons WHERE campaign_id=%s",(row["id"],)).fetchone())
+
+    def test_campaign_terms_form_and_months(self):
+        self.staff_owner()
+        session=self.client.post("/ai/sessions",json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
+        def ask(message,**kw):
+            response=self.client.post(f"/ai/sessions/{session}/messages",json={"message":message,"request_key":str(uuid4()),**kw})
+            self.assertEqual(response.status_code,201,response.text)
+            return response.json()
+        first=ask("다음 주 월요일부터 일주일 동안 3만원 이상 결제하면 5천원 할인하는 쿠폰을 만들고 싶어.")
+        card=first["read_views"][0]
+        self.assertEqual(card["kind"],"campaign_input")
+        self.assertEqual(card["fields"]["discount_amount"],5000)
+        self.assertFalse(first["confirmations"])
+        revised=ask("할인 금액을 3천원으로 바꿔줘")["read_views"][0]["fields"]
+        self.assertEqual((revised["discount_amount"],revised["minimum_payment_amount"]),(3000,30000))
+        limited=ask("발급 수량을 100개로 해줘")
+        self.assertIn("수량",limited["answer"])
+        approved=ask("내용 확인",form=dict(action="create_campaign",title="기간 한정",start_date=revised["start_date"],
+            end_date=revised["end_date"],coupon=dict(name="방문 혜택",discount_amount=3000,minimum_payment_amount=30000)))
+        pending=approved["confirmations"][0]
+        self.assertEqual(pending["after"]["discount_amount"],3000)
+        url=f"/ai/sessions/{session}/confirmations/"+pending["confirmation_id"]
+        with self.connect() as conn:
+            self.assertFalse(conn.execute("SELECT id FROM store_campaigns WHERE title='기간 한정'").fetchone())
+        for _ in range(2):
+            r=self.client.post(url,json={"decision":"confirm","store_id":str(self.store)})
+            self.assertEqual(r.status_code,200,r.text)
+        with self.connect() as conn:
+            rows=conn.execute("SELECT id,app_visible,discount_amount,minimum_payment_amount FROM store_campaigns WHERE title='기간 한정'").fetchall()
+            self.assertEqual(len(rows),1)
+            self.assertFalse(rows[0]["app_visible"])
+            self.assertEqual(rows[0]["discount_amount"],3000)
+            self.assertFalse(conn.execute("SELECT id FROM issued_coupons WHERE campaign_id=%s",(rows[0]["id"],)).fetchone())
+        ask("쿠폰 하나 만들어줘")
+        self.assertFalse(ask("쿠폰 생성 취소할게")["read_views"])
+        comparison=ask("지난달과 이번 달 매출을 비교하고 시간대별 주문량과 방문객 수도 분석해줘.")
+        self.assertIn("지난달 전체",comparison["answer"])
+        self.assertEqual(set(comparison["tools_used"]),{"store_operations_report","store_pos_segments","store_recorded_payments"})
+        self.assertFalse(any(v.get("previous") for v in comparison["read_views"]))
+
+    def test_agent_folder_and_campaign(self):
+        from eatlog_api.domains.ai import harness
+        prepare,apply=self.staff_owner()
+        def index():
+            return harness.dispatch("store_conversation_index",{},self.account,"merchant",self.store)
+        apply(prepare("create_folder",name="시험 분류"))
+        folder=next(f for f in index()["folders"] if f["name"]=="시험 분류")
+        ref=str(folder["category_id"])
+        apply(prepare("rename_folder",category_id=ref,name="수정 분류"))
+        self.track_records=True
+        record=str(index()["records"][0]["record_id"])
+        apply(prepare("rename_record",record_id=record,title="변경된 제목"))
+        apply(prepare("put_category",record_id=record,category_id=ref))
+        self.assertTrue(any(str(r["category_id"])==ref and r["title"]=="변경된 제목" for r in index()["records"]))
+        apply(prepare("remove_category",record_id=record))
+        apply(prepare("delete_folder",category_id=ref))
+        self.assertFalse(any(str(f["category_id"])==ref for f in index()["folders"]))
+        apply(prepare("create_campaign",title="검증용 기획",starts_at="2099-01-01T00:00:00+09:00",ends_at="2099-01-02T00:00:00+09:00"))
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM store_campaigns WHERE title='검증용 기획'").fetchone()["n"],1)
+
+    def test_agent_pos_arrivals(self):
+        from eatlog_api.domains.ai import harness
+        prepare,apply=self.staff_owner()
+        def read(name):
+            return harness.dispatch(name,{},self.account,"merchant",self.store)
+        self.assertTrue(read("store_pos_tables")["tables"])
+        apply(prepare("register_pos_arrival",party_size=2))
+        arrival=next(r for r in read("store_pos_arrivals")["arrivals"] if r["kind"]=="walk_in")
+        ref=str(arrival["arrival_id"])
+        apply(prepare("call_pos_arrival",arrival_id=ref,table_id=str(self.table)))
+        apply(prepare("admit_pos_arrival",arrival_id=ref))
+        with self.connect() as conn:
+            self.assertIsNotNone(conn.execute("SELECT visit_id FROM pos_arrivals WHERE id=%s",(ref,)).fetchone()["visit_id"])
+
+    def test_agent_expire_pos(self):
+        prepare,apply=self.staff_owner()
+        apply(prepare("register_pos_arrival",party_size=2))
+        with self.connect() as conn:
+            ref=str(conn.execute("SELECT id FROM pos_arrivals WHERE store_id=%s",(self.store,)).fetchone()["id"])
+        apply(prepare("call_pos_arrival",arrival_id=ref,table_id=str(self.table)))
+        with self.connect() as conn:
+            conn.execute("""UPDATE pos_arrivals SET registered_at=now()-interval '40 minutes',
+                called_at=now()-interval '30 minutes',call_expires_at=now()-interval '10 minutes' WHERE id=%s""",(ref,))
+        apply(prepare("expire_pos_arrival",arrival_id=ref))
+        with self.connect() as conn:
+            self.assertIsNotNone(conn.execute("SELECT cancelled_at FROM pos_arrivals WHERE id=%s",(ref,)).fetchone()["cancelled_at"])
+
+    def test_change_unpaid_line(self):
+        from eatlog_api.domains.ai import harness
+        prepare,apply=self.staff_owner()
+        apply(prepare("seat_walk_in",table_id=str(self.table),party_size=2))
+        apply(prepare("create_menu_item",changes={"name":"시험 상품","current_price":"7000"}))
+        with self.connect() as conn:
+            visit=str(conn.execute("SELECT id FROM visits").fetchone()["id"])
+            menu=str(conn.execute("SELECT id FROM menu_items").fetchone()["id"])
+        apply(prepare("create_order",visit_id=visit,items=[dict(menu_item_id=menu,quantity=1)]))
+        with self.connect() as conn:
+            order=str(conn.execute("SELECT id FROM sales_orders").fetchone()["id"])
+        data=harness.dispatch("store_order_detail",dict(record_id=order),self.account,"merchant",self.store)["order"]
+        params=dict(visit_id=visit,order_id=order,order_item_id=data["items"][0]["id"],expected_revision=data["revision"])
+        stale=prepare("change_unpaid_line",quantity=3,**params)
+        apply(prepare("change_unpaid_line",quantity=2,**params))
+        apply(stale,"changed")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT net_amount FROM sales_orders").fetchone()["net_amount"],14000)
+
     def test_staff_pos_and_walkin(self):
         prepare,apply=self.staff_owner()
         apply(prepare("seat_walk_in",table_id=str(self.table),party_size=2))
@@ -299,6 +481,17 @@ class CustomerDecisionsDB(TestCase):
             orders=conn.execute("SELECT id,gross_amount FROM sales_orders").fetchall()
             self.assertEqual([o["gross_amount"] for o in orders],[10000])
             order=str(orders[0]["id"])
+        from eatlog_api.domains.ai import harness
+        for dimension in ("hour", "weekday"):
+            report = harness.dispatch("store_pos_segments", {"dimension":dimension,"menu_name":"검수 한상"},
+                                      self.account, "merchant", self.store)
+            self.assertEqual(report["segments"][0]["orders"],1)
+            self.assertEqual(float(report["segments"][0]["item_amount"]),10000)
+        arrivals=harness.dispatch("store_pos_arrivals",{},self.account,"merchant",self.store)
+        self.assertEqual(arrivals["arrivals"][0]["party_size"],2)
+        self.assertNotIn("display_name",str(arrivals))
+        self.assertEqual(harness.dispatch("store_anonymous_visits",{},self.account,"merchant",self.store)["party_total"],2)
+        self.assertEqual(harness.dispatch("store_phone_groups",{},self.account,"merchant",self.store)["status"],"no_results")
         for action,q,total in [("update_order",2,20000),("append_order_items",1,30000)]:
             apply(prepare(action,visit_id=visit,order_id=order,items=items(q)))
             with self.connect() as conn:
@@ -349,7 +542,7 @@ class CustomerDecisionsDB(TestCase):
         apply(prepare("expire_reservation_grace",reservation_id=str(reservation)))
         with self.connect() as conn:
             row = conn.execute("SELECT status,is_active FROM waitlist_entries WHERE id=%s", (entry,)).fetchone()
-            self.assertEqual(row, {"status":"cancelled","is_active":False})
+            self.assertEqual(row, {"status":"call_expired","is_active":False})
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking",(entry,)).fetchone()["n"], 0)
             self.assertEqual(conn.execute("SELECT status FROM reservations").fetchone()["status"],"grace_expired")
 
@@ -413,6 +606,26 @@ class CustomerDecisionsDB(TestCase):
         self.assertEqual(response.status_code, 409)
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM reservations").fetchone()["n"], 0)
+
+    def test_called_reservation_keeps_hold_and_allows_owner_cancellation(self):
+        from eatlog_api.domains.ai import harness
+        url=self.prepare("create_reservation", request={"store_id":str(self.store), **self.selection()})
+        self.assertEqual(self.confirm(url),"completed")
+        with self.connect() as conn:
+            row=conn.execute("UPDATE reservations SET status='called' WHERE booked_by_account_id=%s RETURNING id",
+                             (self.account,)).fetchone()
+        rid=str(row["id"])
+        own=harness.dispatch("my_reservations", {"status":"called"},self.account,"customer")
+        self.assertEqual(own["reservations"][0]["reservation_id"],rid)
+        self.assertEqual(harness.dispatch("my_reservations",{"status":"called"},uuid4(),"customer")["reservations"],[])
+        cancel=self.prepare("cancel_reservation",reservation_id=rid)
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT status FROM reservations WHERE id=%s",(rid,)).fetchone()["status"],"called")
+        self.assertEqual(self.confirm(cancel),"completed")
+        self.assertEqual(self.confirm(cancel),"completed")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT status FROM reservations WHERE id=%s",(rid,)).fetchone()["status"],"cancelled")
+            self.assertFalse(conn.execute("SELECT 1 FROM seat_allocations WHERE reservation_id=%s AND is_blocking",(rid,)).fetchone())
 
     def test_booking_lifecycle_and_atomic_replay(self):
         url=self.prepare("create_reservation",request={"store_id":str(self.store),**self.selection()})
@@ -516,6 +729,7 @@ with TestClient(app) as client:
         prepare,apply=self.staff_owner()
         with self.connect() as conn:
             complaint=str(conn.execute("SELECT id FROM complaints").fetchone()["id"])
+        apply(prepare("mark_complaint_read",record_id=complaint))
         for visibility in ("public","internal"):
             apply(prepare("add_store_message",complaint_id=complaint,visibility=visibility,body="검수 메시지 "+visibility))
         apply(prepare("resolve_complaint",complaint_id=complaint))
@@ -647,6 +861,7 @@ with TestClient(app) as client:
         self.assertEqual(result.status_code,201,result.text)
         review_id = result.json()["id"]
         prepare,apply=self.staff_owner()
+        apply(prepare("mark_review_read",record_id=review_id))
         for action in ("create_reply","edit_reply","delete_reply"):
             args={} if action=="delete_reply" else {"body":"검수 답변 "+action}
             apply(prepare(action,review_id=review_id,**args))

@@ -31,7 +31,7 @@ def order_detail(account_id, store_id, record_id: UUID):
             return {"status": "not_found"}
         snapshot = store_visit_writes.order_snapshot(conn, record_id, store_id)
     return {"status": "ok", "order": {key: snapshot[key] for key in
-            ("order_id", "status", "currency", "gross_amount", "discount_amount", "net_amount", "items")}}
+            ("order_id", "visit_id", "revision", "status", "currency", "gross_amount", "discount_amount", "net_amount", "items")}}
 
 
 def customer_name_candidates(account_id, store_id, query: str, offset: int = 0):

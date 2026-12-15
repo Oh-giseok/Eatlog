@@ -1,0 +1,207 @@
+"""No outbound calls. Decision plan arguments are synthetic, not NLU assertions."""
+import json
+import unittest
+from decimal import Decimal as D
+from unittest.mock import patch
+
+from eatlog_api.domains.ai import business_decision as b, decision_metrics as m, conversation_reports, workflow
+
+BASE=dict(scope="baseline",action="기존안 유지",benefit_hypothesis="비용 유지",cost_or_risk="기회 상실",measure="주문",stop_condition="감소")
+PILOT=dict(scope="pilot",action="구간 한정 시험",benefit_hypothesis="추가 판매",cost_or_risk="이탈",measure="공헌이익",stop_condition="공헌이익 감소")
+PERIOD=dict(start_date="2026-11-15",end_date="2026-12-14",timezone="Asia/Seoul")
+
+
+def evaluate(message, history=(), units=12, **kwargs):
+    args=dict(goal="수익",proposal="가격 검토",menu_name="제품",alternatives=[BASE,PILOT])
+    plan=b.DecisionPlan(**{**args,**kwargs})
+    d=b.Decision(plan,message,history,history)
+    d.observe(b.MENU,dict(status="ok",menus=[dict(name="제품",is_active=True,price="150000",currency="KRW")]))
+    if units is not None:
+        d.observe(b.POS,dict(status="ok",period=PERIOD,popular_menu=[dict(name="제품",quantity=units,currency="KRW",orders=11,min_price="130000",max_price="145000")]))
+    return d.evaluate()
+
+
+class Support(unittest.TestCase):
+    def test_floor(self):
+        for p,q in [(150000,12),(160000,12),(180000,10),(200000,9),(250000,8),(300000,6)]:
+            s=b.price_scenario(150000,12,p)
+            self.assertEqual(s["required_units"],q)
+            self.assertTrue(any(x["units"]>12 for x in s["scenarios"]))
+            for row in s["scenarios"]:
+                self.assertEqual(row["revenue_delta"],p*row["units"]-1800000)
+                self.assertEqual(row["revenue"]>=1800000,row["units"]>=q)
+        s=b.price_scenario(150000,12,150000,D(".30"))
+        self.assertEqual((s["required_units"],s["required_volume_change_pct"]),(18,D("42.86")))
+        self.assertEqual(b.price_scenario(150000,12,200000,D(".10"))["price_change_pct"],20)
+
+    def test_evidence_and_sensitivity(self):
+        result=evaluate("20만원",proposed_price="20만원")
+        self.assertEqual(result["verified_facts"]["item_record"]["orders"],11)
+        self.assertEqual(result["verified_facts"]["item_record"]["min_price"],"130000")
+        self.assertEqual(result["price_scenario"]["baseline_units"],12)
+        self.assertIsNone(result["price_scenario"]["baseline_contribution"])
+        answer="20만원에는 9개가 필요하고 8개면 160만원입니다."
+        self.assertEqual(b.supplement(answer,result),answer)
+        for q in (None,0):
+            result=evaluate("20만원",units=q,proposed_price="20만원")
+            self.assertEqual(result["price_change"]["price_change_pct"],D("33.33"))
+            self.assertEqual(result["price_scenario"] is None,q is None)
+
+    def test_cost_and_no_endorsement(self):
+        result=evaluate("20만원이면 되겠지? 원가 21만원",proposed_price="20만원",unit_cost="21만원")
+        self.assertFalse(result["action_plan"])
+        self.assertIn("보류",result["validation"]["rationale"])
+        self.assertIsNone(result["price_scenario"]["contribution_required_units"])
+        row=b.price_scenario(100,20,120,old_cost=20,new_cost=60,fixed=100,volumes=[20])["scenarios"][0]
+        self.assertGreater(row["revenue_delta"],0)
+        self.assertEqual(row["incremental_result"],-500)
+        self.assertIsNone(b.price_scenario(0,0,0)["required_volume_change_pct"])
+
+    def test_investment(self):
+        r=m.recovery(30000000,1000000,24,4500000,6000)
+        self.assertEqual(list(r.values()),[30,1250000,15,5000])
+        self.assertIsNone(m.recovery(0,0,1,100)["roi_pct"])
+        self.assertIsNone(m.recovery(10,0)["periods_to_recover"])
+        self.assertIsNone(m.recovery(10,-20)["periods_to_recover"])
+        self.assertEqual(m.payment_means(300,2,3,same_scope=True),dict(per_order=150,per_guest=100))
+        self.assertFalse(m.payment_means(300,2,3,same_scope=False))
+        self.assertEqual(b.quoted_amount("3천만원","3천만원 투자"),30000000)
+        alt=dict(PILOT,investment="3천만원",periodic_cash="100만원",comparison_period="월",target_periods=24)
+        result=evaluate("3천만원 투자 24개월 월 순현금 유입 100만원",alternatives=[BASE,alt])
+        self.assertEqual(result["alternatives_as_hypotheses"][1]["recovery"]["periods_to_recover"],30)
+
+    def test_arc_guard(self):
+        x=dict(store="a",menu="x",currency="KRW",open_days=30,hours=200,promotion=False,season="winter",supply="normal",
+               sample_verified=True,actual_price_verified=True,price=100,units=100)
+        y=dict(x,price=200,units=50)
+        self.assertEqual(m.comparable_arc(x,y)["category"],"단위탄력")
+        for k,v in dict(store="b",currency="USD",menu="y",open_days=28,price=100,sample_verified=False,actual_price_verified=False).items():
+            self.assertIsNone(m.comparable_arc(x,{**y,k:v}))
+
+    def test_segment_not_total(self):
+        d=b.Decision(b.DecisionPlan(goal="수익",proposal="시간 한정",menu_name="제품",discount="10%",pos_dimension="weekday",
+            alternatives=[BASE,PILOT]),"평일에만 10% 할인",[])
+        d.observe(b.POS,dict(status="ok",period=PERIOD,popular_menu=[dict(name="제품",quantity=12,currency="KRW")]))
+        d.observe(b.MENU,dict(status="ok",menus=[dict(name="제품",is_active=True,price="150000",currency="KRW")]))
+        row=dict(bucket=7,currency="KRW",units="10",orders=2,item_amount=3000,item_discount=100)
+        obs=dict(status="ok",dimension="weekday",menu_name="제품",period=PERIOD,segments=[row])
+        d.observe("store_pos_segments",obs)
+        self.assertIsNone(d.evaluate()["price_scenario"])
+        obs["segments"].extend([dict(row,bucket=2,units=2),dict(row,bucket=2,currency="USD")])
+        self.assertEqual(d.evaluate()["price_scenario"]["baseline_units"],2)
+        obs["period"]={}
+        self.assertIsNone(d.evaluate()["price_scenario"])
+
+    def test_continuation_and_scope(self):
+        first=evaluate("20만원, 원가 8만원",proposed_price="20만원",unit_cost="8만원")
+        history=[dict(role="assistant",content="요약",_slots=dict(decision=dict(menu_name="제품",inputs=first["inputs"],**first["scope"])))]
+        result=evaluate("그럼 25만원이면?",history,continuation=True,proposed_price="25만원")
+        self.assertEqual(result["price_scenario"]["new_unit_contribution"],170000)
+        result=evaluate("판매량이 아닌 손님만 절반이면?",history,continuation=True)
+        self.assertEqual(result["price_scenario"]["baseline_units"],12)
+        self.assertIsNone(evaluate("다른 주제",history)["price_scenario"])
+        self.assertIsNone(evaluate("다른 메뉴",history,menu_name="별개",continuation=True)["price_scenario"])
+        self.assertEqual(evaluate("가격 유지",history,continuation=True,reset_price=True)["price_change"]["price_delta"],0)
+
+    def test_report_shared_values(self):
+        result=evaluate("20만원 8만원",proposed_price="20만원",unit_cost="8만원")
+        view=dict(kind=b.POS,period=PERIOD,price_scenario=result["price_scenario"],scenario_menu="제품")
+        history=json.loads(json.dumps([dict(role="assistant",created_at="2026-12-14T10:00:00+09:00",content="매출",read_views=[view,b.choice_view(result)])],default=str))
+        data=conversation_reports.evidence(history)
+        facts={r["field"]:r for r in data["metrics"]}
+        self.assertEqual(D(facts["simulation:8:revenue"]["value"]),1600000)
+        self.assertEqual(D(facts["simulation:8:contribution"]["value"]),960000)
+        self.assertEqual(facts["simulation:8:contribution"]["classification"],"scenario")
+        from uuid import uuid4
+        report=conversation_reports.get_report(uuid4(),uuid4(),uuid4(),"검수",data,use_saved_evidence=True)
+        charts=[c for c in report["charts"] if c["labels"]=="scenario"]
+        self.assertEqual(len(charts),2)
+        for chart in charts:
+            self.assertIn("예측 아님",chart["title"])
+            for point in chart["data"]:
+                self.assertEqual(point["exact_value"],report["metrics"][point["metric_index"]]["exact_value"])
+
+    def test_option_handoff(self):
+        view=dict(kind="decision_options",options=[BASE,dict(PILOT,action="재방문 쿠폰",coupon_amount=1000,coupon_minimum=8000)])
+        history=[dict(role="assistant",read_views=[view])]
+        with patch.object(workflow,"context",return_value=dict(name="가상",timezone="Asia/Seoul")):
+            r=workflow.campaign_draft("두 번째 안으로 쿠폰 만들어줘",history,None,None,"prepare")
+            self.assertEqual(r["read_views"][0]["fields"],dict(discount_amount=1000,minimum_payment_amount=8000))
+            self.assertFalse(r["confirmations"])
+            view["options"][1]["trial_discount"]="10%"
+            self.assertFalse(workflow.campaign_draft("2번으로 쿠폰 만들어줘",history,None,None,"prepare")["read_views"])
+            self.assertFalse(workflow.campaign_draft("두 번째는 어때?",history,None,None,"advice"))
+
+    def test_advisory_path(self):
+        """Model stub chooses the plan. Assert exposure, dispatch, carry and synthesis, not intent accuracy."""
+        import os
+        import httpx
+        from test_ai_merchant_stage04 import MerchantStage04Reads
+        from eatlog_api.domains.ai import agent
+        case=MerchantStage04Reads()
+        case.setUpClass()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        samples=[
+            '순대국 가격을 15만원에서 20만원으로 올리면 매출이 증가하지 않을까?',
+            '고급 재료를 사용하니까 30만원을 받아도 되지 않을까?',
+            '가격을 20만원으로 올리고 평일에 10% 할인하면 어떨까?',
+            '경쟁 매장이 가격을 30% 인하했는데 우리도 따라갈까?',
+            '여유자금 3천만원으로 인테리어와 배달 주방 중 어떤 투자부터 하는 것이 좋을까?',
+            '비싼 메뉴를 하나 추가하면 기존 메뉴가 저렴해 보여서 고객 구매율이 올라갈까?',
+            '점심 가격을 올리고 저녁 가격을 낮추면 어떨까?',
+            '할인 쿠폰을 발급하면 매출은 늘어도 이익은 줄어들까?',
+            '아르바이트 직원을 추가 채용하는 것과 서빙로봇을 도입하는 것 중 어떤 방법이 좋을까?',
+            '웨이팅이 긴데 테이블을 추가 설치해야 할까?',
+            '예약 노쇼를 줄이기 위해 예약금을 받는 것이 좋을까?',
+            '판매량이 적은 메뉴를 없애는 것이 좋을까?',
+            '영업시간을 두 시간 연장하면 이익이 증가할까?',
+            '고객 재방문을 늘리기 위해 멤버십을 만들고 싶어.',
+            '광고비를 두 배로 늘리면 매출도 두 배가 될까?',
+            '메뉴 가격을 유지하면서 제공량을 줄이면 어떨까?',
+            '원가가 상승했지만 가격을 올리고 싶지 않아. 다른 방법을 찾아줘.',
+            '매출 증가보다 순이익 증가가 더 중요한데 어떤 메뉴를 집중 판매해야 할까?',
+            '평일 고객을 늘릴 대안을 비교하고 실제 실행 가능한 쿠폰을 만들어줘.',
+            '지금까지 추천한 전략 중 가장 위험이 적은 방법을 구체적인 수치와 함께 알려줘.',
+            '도시락 용기 보증제를 운영하면 회수 비용을 감당할까?',
+            '빵을 마감 전에 묶어 팔면 폐기 비용을 줄일 수 있나?',
+            '호텔 세탁을 외주화할지 고민이에요',
+            '무인 보관함 설치가 창구 혼잡에 도움이 될까?',
+            '공방 수업 정원을 줄여 만족도를 높이는 게 나을까?',
+            '정기 배송을 격주로 바꾸는 게 효율적일까?',
+            '농산물 직거래 대신 공동구매를 검토해줘',
+            '심야에 공유 주방을 빌려주면 어떤 부담이 생길까?',
+            '예약 고객에게 비대면 체크인을 제공할 가치가 있을까?',
+            '오전 생산을 두 번으로 나눌 때 비용과 효과를 따져줘']
+        def ask(question,mode="auto",history=None):
+            outputs=[]
+            def reply(client,url,json,**kw):
+                if not outputs:
+                    self.assertIn(b.TOOL,[t["name"] for t in json["tools"]],question)
+                    if mode!="auto":
+                        self.assertIn(agent.MODE_SETTINGS[mode][1],json["instructions"])
+                    plan=dict(goal="운영 검토",proposal=question,alternatives=[BASE,PILOT],evidence_tools=["store_operations_report"])
+                    output=dict(type="function_call",call_id="choice",name=b.TOOL,arguments=dumps(plan))
+                else:
+                    payload=loads(json["input"][-1]["output"])
+                    self.assertEqual(len(payload["economic_analysis"]),8)
+                    self.assertIn("store_operations_report",payload["verified_facts"]["evidence_tools"])
+                    text="조건부 시험을 검토하세요."
+                    if "text" in json:
+                        text=dumps(dict(answer=text,display_tools=[]))
+                    output=dict(type="message",content=[dict(type="output_text",text=text)])
+                outputs.append(output)
+                return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[output]})
+            dumps,loads=json.dumps,json.loads
+            with patch.dict(os.environ,{"OPENAI_API_KEY":"offline-fixture"}),patch.object(httpx.Client,"post",reply):
+                result=agent.respond(question,[],"merchant",case.owner,case.store,answer_mode=mode,trusted_history=history or [])
+            self.assertFalse(result["confirmations"])
+            self.assertTrue(any(v["kind"]=="decision_options" for v in result["read_views"]))
+            self.assertEqual(result["tools_used"].count("store_operations_report"),1)
+            return result
+        for i,question in enumerate(samples):
+            with self.subTest(case=i+1):
+                ask(question)
+        for mode in ["auto",*agent.MODE_SETTINGS]:
+            with self.subTest(mode=mode):
+                ask(samples[-1],mode)

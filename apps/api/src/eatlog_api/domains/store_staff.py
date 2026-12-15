@@ -161,7 +161,7 @@ def accept_invitation(data: InvitationToken, account: Annotated[dict, Depends(au
 @router.delete("/stores/{store_id}/staff/invitations/{invitation_id}", status_code=204)
 def revoke_invitation(store_id: UUID, invitation_id: UUID,
                       account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         owner(conn, store_id, account["id"])
         changed = conn.execute(
             """UPDATE store_staff_invitations SET status='revoked',revoked_at=now()

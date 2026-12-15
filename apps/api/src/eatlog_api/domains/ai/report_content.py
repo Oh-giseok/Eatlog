@@ -50,6 +50,31 @@ def has_editorial_answer(material):
                for _,_,text in analysis_turns(material))
 
 
+def _cited_indicator(body, src):
+    """Only retain a single named statistic bound to its own cited period and unit."""
+    from .research_evidence import PERIOD, PUBLIC_DOMAINS, claim_supported
+    from urllib.parse import urlsplit
+    host = urlsplit(src["url"]).hostname or ""
+    if not any(host == d or host.endswith("." + d) for d in PUBLIC_DOMAINS):
+        return False
+    match = re.fullmatch(
+        r"(20\d\d년\s*\d{1,2}월)\s+([가-힣]{2,14}(?:지수|상승률|하락률|증가율))(?:는|은|이|가|:)?\s*"
+        r"([-+]?\d+(?:\.\d+)?%?)(?:입니다|이다)?[.]?", body)
+    if not match:
+        return False
+    period, metric, value = match.groups()
+    text = src["title"] + " " + src["excerpt"]
+    periods = PERIOD.findall(text)
+    if not periods or set(periods) != set(PERIOD.findall(period)):
+        return False
+    if metric.endswith("률") != value.endswith("%"):
+        return False
+    return (claim_supported(body, text) and
+            bool(re.search(re.escape(metric) + r"(?:\([A-Z]{2,10}\))?(?:는|은|이|가|:)?"
+                           + r"(?:" + str(int(periods[0][1])) + r"월중)?"
+                           + re.escape(value) + r"(?![\d.%원])", re.sub(r"\s+", "", src["excerpt"]))))
+
+
 def sentences(text):
     heading = ""
     for line in text.splitlines():
@@ -135,7 +160,7 @@ def add_category_charts(report):
     existing = {frozenset(c["indices"]) for c in report["charts"]}
     for i,m in enumerate(metrics):
         family,sep,_ = m["field"].partition(":")
-        if sep and not m["conflict"] and family not in {"reservation_share","menu_quantity"}:
+        if sep and not m["conflict"] and family not in {"reservation_share","menu_quantity","price_scenario","simulation","trial"}:
             groups[(family,m["unit"],str(m["period"]),m["source"],m["basis"],m["message"])].append(i)
     for (family,unit,_,source,_,_),indices in groups.items():
         if len(indices)<2 or frozenset(indices) in existing:continue
@@ -148,6 +173,29 @@ def add_category_charts(report):
                  "exact_value":metrics[i]["exact_value"],"metric_index":i} for i in indices]
         report["charts"].append({"title":title,"type":"bar","labels":"name","unit":unit,"indices":indices,
                                  "periods":[metrics[indices[0]]["period"]],"data":data})
+
+
+def add_sensitivity(report):
+    """Only compare quantities from the same quoted price and observation."""
+    groups=defaultdict(list)
+    for i,m in enumerate(report["metrics"]):
+        match=re.fullmatch(r"simulation:(\d+(?:\.0+)?):(revenue|contribution)",m["field"])
+        if not match or m.get("classification")!="scenario" or m["conflict"]:
+            continue
+        quantity,measure=match.groups()
+        groups[(m["message"],str(m["period"]),m["basis"],measure,m["unit"])].append((Decimal(quantity),i))
+    for (_,_,_,key,unit),series in groups.items():
+        if len(series)<2 or len({q for q,_ in series})!=len(series):
+            continue
+        points=[]
+        for quantity,i in sorted(series):
+            metric=report["metrics"][i]
+            points.append(dict(label=f"{int(quantity):,}개",metric_index=i,period=metric["period"],
+                               value=metric["value"],exact_value=metric["exact_value"]))
+        label="매출" if key=="revenue" else "공헌이익"
+        title=metric["name"].rsplit(" · ",1)[0]+" · 가정 판매량별 "+label+" (예측 아님)"
+        report["charts"].append(dict(type="bar",labels="scenario",title=title,unit=unit,
+            indices=[p["metric_index"] for p in points],periods=[metric["period"]],data=points))
 
 
 def add_daily_comparisons(report, relevant):
@@ -195,6 +243,8 @@ def structure(report, turns, topics, overview, material):
             if body in seen or "[생략]" in body or "[보호된 내용 생략]" in body:continue
             refs = match_numbers(body,metrics,indices)
             quoted=[s for s in sources if body.rstrip(".") in s.get("excerpt","")]
+            if refs is None and not quoted and len(referenced) == 1:
+                quoted = [s for s in sources if s["url"] in referenced and _cited_indicator(body, s)]
             if refs is None and quoted:
                 refs=[]
             if refs is None:
@@ -281,6 +331,7 @@ def structure(report, turns, topics, overview, material):
                                   if not v.startswith(("이 대화에 저장된 외부","판단에 사용할 주제별"))]
     if overview or "방문" in topics:
         add_category_charts(report)
+    add_sensitivity(report)
     add_daily_comparisons(report, set(eligible) if overview else set(mentions))
     # Keep confirmed zeros in the evidence table. A categorical chart with
     # no magnitude has no visual comparison; a flat time series still does.

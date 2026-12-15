@@ -27,13 +27,13 @@ CUSTOMER_FIELDS = {
     "my_visit": ("visit",),
     "reservation_floor_plan": ("store_id", "scheduled_start", "party_size", "plan_state", "canvas_width", "canvas_height", "tables", "more_results",
                                "availability_is_snapshot"),
-    "reservation_available_times": ("store_id", "service_date", "timezone", "party_size",
+    "reservation_available_times": ("store_name","store_id", "service_date", "timezone", "party_size",
                                     "duration_minutes", "slots", "availability_is_snapshot",
                                     "requested_time", "requested_available_table_count"),
     "public_booking_policy": ("store_id", "reservation_duration_minutes", "reservation_interval_minutes",
                               "reservation_grace_minutes"),
     # Server-only reference for a follow-up turn; omitted on delivery and history restore.
-    "public_waitlist_policy": ("party_size",),
+    "public_waitlist_policy": ("party_size", "store_name", "detail_code", "checked_at"),
     "my_notifications": ("notifications", "unread_count", "shown", "source_may_be_truncated", "day", "unread_only"),
     "my_reviews": ("reviews", "shown", "more_results", "day"),
     "public_store_reviews": ("store_id", "reviews", "shown", "more_results", "source_may_be_truncated"),
@@ -66,6 +66,18 @@ def project(name, result):
 def _project_card(name, result):
     if not isinstance(result, dict):
         return None
+    if name in ("store_pos_tables","store_pos_arrivals","store_conversation_index") and result.get("status") in ("ok","no_results"):
+        fields = {"tables":("label","pos_state","min_capacity","max_capacity"),
+                  "arrivals":("receipt_number","party_size","kind","status","table_label","business_date"),
+                  "folders":("name",),"records":("title","created_at")}
+        return {"kind":name,"more_results":bool(result.get("more_results")),
+                **{k:[{f:r[f] for f in keys if f in r} for r in result[k]] for k,keys in fields.items() if k in result}}
+    if name in ("store_phone_groups", "store_anonymous_visits", "store_pos_segments") and result.get("status") == "ok":
+        return {"kind": name, **{k:result[k] for k in (
+            "period","segments","basis","dimension","menu_name","group_count","reservation_count",
+            "visit_count","repeated_groups","party_total") if k in result}}
+    if name == "store_coupon_history":
+        return {"kind":name, **{k:result[k] for k in ("entries","issued_count","redeemed_count","more_results","source_may_be_truncated")}}
     if name == "store_coupon_totals":
         return {"kind": name, **{key: result[key] for key in ("status", "issued_count", "redeemed_count")}}
     if name == "store_campaigns" and "issued_count" in result:
@@ -95,7 +107,7 @@ def _project_card(name, result):
                 "store_repeat_visits", "store_daily_report", "store_current_waiting",
                 "store_current_visits") and result.get("status") == "ok":
         allowed = {
-            "store_operations_report": ("period", "reservation_total", "reservation_by_status", "cancellation_percent", "no_show_percent", "waitlist_total", "waitlist_by_status", "visit_count", "guest_count", "hourly_arrivals", "admitted_sample", "average_wait_minutes", "call_sample", "average_call_to_admit_minutes", "basis"),
+            "store_operations_report": ("period", "reservation_total", "reservation_by_status", "cancellation_percent", "no_show_percent", "waitlist_total", "waitlist_by_status", "visit_count", "guest_count", "hourly_arrivals", "admitted_sample", "average_wait_minutes", "median_wait_minutes", "max_wait_minutes", "over_day_count", "call_sample", "average_call_to_admit_minutes", "basis"),
             "store_booking_comparison": ("current_period", "previous_period", "current", "previous", "basis"),
             "store_pos_report": ("period", "orders_by_status", "popular_menu", "basis"),
             "store_recorded_payments": ("period", "current", "previous", "previous_start", "previous_end", "basis"),

@@ -148,17 +148,30 @@ def daily_tables(source, items, full_detail):
 
 
 def blocks(r):
-    yield "핵심 요약","text",r["summary"]
+    cited = {url for section in r["analysis_sections"] for url in section.get("source_urls", [])}
+    sources = {}
+    for src in r["sources"]:
+        if not cited or src["url"] in cited:
+            sources.setdefault(src["url"],src)
+    numbers = {url:i for i,url in enumerate(sources,1)}
+    summary = r["summary"]
+    for section in r["analysis_sections"]:
+        if section["body"] and section["body"] in summary:
+            refs = [f"[{numbers[url]}]" for url in dict.fromkeys(section.get("source_urls",[])) if url in numbers]
+            if refs:
+                summary = summary.replace(section["body"],section["body"]+" "+" ".join(refs),1)
+    yield "핵심 요약","text",summary
     metrics=r["metrics"]
     featured=[metrics[i] for i in r.get("key_metric_indices",range(min(3,len(metrics))))]
     if featured:
         for start in range(0,len(featured),3):
             yield "주요 운영 지표","kpi",featured[start:start+3]
     def chart(spec):
-        for start in range(0,len(spec["indices"]),7):
-            indices=spec["indices"][start:start+7]
+        size = 8 if spec.get("labels") == "scenario" else 7
+        for start in range(0,len(spec["indices"]),size):
+            indices=spec["indices"][start:start+size]
             yield spec["title"], "chart", [{**metrics[i],"chart_type":spec.get("type","bar"),
-                "label":metrics[i]["name"] if spec.get("labels")=="name" else period_text(metrics[i]["period"]),
+                "label":spec["data"][start+n]["label"] if spec.get("labels")=="scenario" else metrics[i]["name"] if spec.get("labels")=="name" else period_text(metrics[i]["period"]),
                 "point":spec.get("data",[{}]*len(spec["indices"]))[start+n]} for n,i in enumerate(indices)]
     for spec in r.get("charts",[]):
         if spec.get("type")!="stacked":
@@ -167,7 +180,8 @@ def blocks(r):
     for section in r["analysis_sections"]:
         if (section["body"] and section["body"] not in r["summary"]
                 and all(plan["action"]!=section["body"] for plan in r["strategies"])):
-            paragraphs[section["category"]].append(section["body"])
+            markers = " ".join(f"[{numbers[url]}]" for url in dict.fromkeys(section.get("source_urls",[])) if url in numbers)
+            paragraphs[section["category"]].append((section["body"]+" "+markers).strip())
     for category, bodies in paragraphs.items():
         yield category, "finding", "\n\n".join(dict.fromkeys(bodies))
     groups=defaultdict(list)
@@ -207,7 +221,7 @@ def blocks(r):
     notes=["출처  ·  "+s for s in r.get("data_sources",[])]+list(dict.fromkeys(r["limitations"]))
     if notes and not single_table_source(r):
         yield "데이터 출처 및 분석 한계","notes",notes
-    if r["sources"]:yield "외부 참고 자료","links",r["sources"]
+    if sources:yield "외부 참고 자료","links",list(sources.values())
 
 
 def graphic(data):
@@ -288,7 +302,9 @@ def cover_lines(r):
 
 
 def source_label(src):
-    return " · ".join(filter(None, [src["title"],src.get("publisher"),("게시 " + src["published_date"]) if src.get("published_date") else None, ("확인 " + str(src["retrieved_at"])) if src.get("retrieved_at") else ("기록 " + src["recorded_at"][:10]) if src.get("recorded_at") else None]))
+    import re
+    title = re.sub(r"<[^>]+>|[*#`]|https?://\S+", "", src["title"])
+    return " · ".join(filter(None, [title,src.get("publisher"),("게시 " + src["published_date"]) if src.get("published_date") else None, ("확인 " + str(src["retrieved_at"])) if src.get("retrieved_at") else ("기록 " + src["recorded_at"][:10]) if src.get("recorded_at") else None]))
 
 
 def layout(report):
@@ -355,9 +371,8 @@ def pdf(r, output):
                 story.extend([panel([[[para(plan["priority"]+"   "+lines[0],11),*[para(line,9,after=0) for line in lines[1:]]]]],[width]),Spacer(1,4)])
         elif kind=="notes":story.append(panel([[[para(line,9,after=2) for line in data]]],[width]))
         elif kind=="links":
-            for src in data:
-                p=para("");story.append(Paragraph("<link href="+quoteattr(src["url"])+">"+escape(source_label(src)+" · "+src["url"])+"</link>",p.style))
-                if src.get("excerpt"):story.append(para(src["excerpt"],9))
+            for index,src in enumerate(data,1):
+                p=para("");story.append(Paragraph("<link href="+quoteattr(src["url"])+">"+escape(f"[{index}] "+source_label(src)+" · 원문 보기")+"</link>",p.style))
     def footer(canvas, current):
         canvas.setStrokeColor(colors.HexColor("#DCE5EB"));canvas.line(18*mm,14*mm,A4[0]-18*mm,14*mm)
         canvas.setFont("EatLogKorean",8);canvas.drawString(18*mm,9*mm,"EATLOG  /  AI ANALYSIS REPORT")
@@ -424,11 +439,10 @@ def word(r,output):
                     shade(cell._tc.get_or_add_tcPr(),"10283E" if i==0 else "EAF0F5" if i%2 else "FFFFFF")
                     if not i:par.runs[0].font.color.rgb=RGBColor.from_string("FFFFFF")
         elif kind=="links":
-            for src in data:
-                p=doc.add_paragraph(source_label(src)+"  ");link=OxmlElement("w:hyperlink")
+            for index,src in enumerate(data,1):
+                p=doc.add_paragraph(f"[{index}] "+source_label(src)+"  ");link=OxmlElement("w:hyperlink")
                 link.set(qn("r:id"),doc.part.relate_to(src["url"],RT.HYPERLINK,is_external=True))
-                run=p.add_run(src["url"]);run.font.underline=True;link.append(run._r);p._p.append(link)
-                if src.get("excerpt"):doc.add_paragraph(src["excerpt"])
+                run=p.add_run("원문 보기");run.font.underline=True;link.append(run._r);p._p.append(link)
     doc.save(output)
 
 

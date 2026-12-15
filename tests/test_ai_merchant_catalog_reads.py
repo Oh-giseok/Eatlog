@@ -127,6 +127,17 @@ class MerchantCatalogReadTests(unittest.TestCase):
         with patch.object(catalog_reads.store_policies, "get_policies", return_value={"current_policy": None, "pending_policy": current}):
             self.assertEqual(catalog_reads.store_current_policy(account, store)["status"], "not_configured")
 
+    def test_called_reservation_still_blocks_seat(self):
+        resource = uuid4()
+        table = {"id":resource,"label":"T1","parent_resource_id":None,"min_capacity":1,"max_capacity":2}
+        hold = {"resource_id":resource,"reservation_id":uuid4(),"reservation_status":"called",
+                "visit_id":None,"waitlist_entry_id":None}
+        conn = Connection(datetime.now(timezone.utc),[{"id":uuid4(),"version":1}],[table],[table],[hold],[])
+        with patch.object(seat_reads.auth,"connection",return_value=conn), patch.object(seat_reads,"authorize"):
+            seats=seat_reads.store_current_seats(uuid4(),uuid4())
+        self.assertEqual(seats["counts"]["reservation_hold"],1)
+        self.assertEqual(seats["counts"]["free"],0)
+
     def test_current_seats_distinguish_holds_restrictions_and_overdue_arrival(self):
         now = datetime.now(timezone.utc)
         ids = [uuid4() for _ in range(7)]

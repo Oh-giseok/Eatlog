@@ -33,7 +33,7 @@ class UICommand(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: Literal['open_page','set_filter']
     page: Literal['home','search','store_detail','reservation','reservations','waitlist','history',
-                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews']
+                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews','crm_settings','crm_complaints','crm_staff','crm_campaigns','crm_pos']
     filter_name: Literal['period','category','status'] | None = None
     store_id: UUID | None = None
     filter_value: Literal['today','yesterday','last_7','last_15','last_30','this_week','this_month',
@@ -56,12 +56,12 @@ class UICommand(BaseModel):
 
 
 CUSTOMER_PAGES = frozenset({'home','search','store_detail','reservation','reservations','waitlist','history'})
-MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews'})
+MERCHANT_PAGES = frozenset({'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews','crm_settings','crm_complaints','crm_staff','crm_campaigns','crm_pos'})
 
 # Entries are added only after the corresponding shared service contract and
 # integration tests are reviewed. Existing implementations remain available
 # for isolated tests, but are not exposed to the model by default.
-from . import external_search, tools, report_commands
+from . import business_decision, external_search, tools, report_commands
 
 APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
                                    *tools.CUSTOMER_DETAIL_SPECS, *tools.MERCHANT_DETAIL_SPECS))
@@ -70,7 +70,7 @@ APPROVED_DOMAIN_TOOLS = frozenset((*tools.SPECS, *tools.MERCHANT_SPECS,
 class ScreenContext(BaseModel):
     model_config = ConfigDict(extra='forbid')
     page: Literal['home','search','store_detail','reservation','reservations','waitlist','history',
-                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews']
+                  'dashboard','crm_customers','crm_reservations','crm_waitlist','crm_visits','crm_sales','crm_reviews','crm_settings','crm_complaints','crm_staff','crm_campaigns','crm_pos']
     period_start: date | None = None
     period_end: date | None = None
     selected_store_id: UUID | None = None
@@ -109,10 +109,38 @@ class ConfirmationProposal(BaseModel):
     execution_available: Literal[False] = False
 
 
-class PublicResearchRequest(BaseModel):
+class ResearchTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    topic: external_search.PublicTopic
+    product_label: str | None = Field(default=None, max_length=32, description=(
+        "Only for an explicitly quoted public product or brand label. Local evidence matching only. "
+        "Also supply its separate public product category in required_entities. Never use a person or address."))
+    purpose: Literal["statistics","offer","policy","event","study","case","general"] = "general"
+    concepts: list[str] = Field(default_factory=list, max_length=8)
+    comparisons: list[str] = Field(default_factory=list, max_length=3,
+        description="Two or three distinct public comparison products verbatim in this request. Keep shared locations and other constraints in required_entities.")
+    aspects: list[Literal["adoption","monthly","cost","sample","institution","premium"]] = Field(
+        default_factory=list, max_length=6,
+        description="Independent evidence needs, e.g. deployment and monthly fee. Never substitute purchase price for rent.")
+    required_entities: list[str] = Field(default_factory=list, max_length=8, description="One atomic public subject per item, copied verbatim from this question. Keep location, product and metric separate. Put evidence requirements in aspects, not here. No inferred places, dates, task descriptions or private identifiers.")
+    recent: bool = False
+
+
+class PublicResearchRequest(ResearchTask):
+    topic: external_search.PublicTopic = external_search.PublicTopic.PUBLIC
+    tasks: list[ResearchTask] = Field(default_factory=list, max_length=3, description=(
+        "For independently scoped public clauses or coordinated lists with distinct subjects, "
+        "supply one task per clause in order with mandatory verbatim public subjects. "
+        "For shared scope use comparisons, metrics or aspects instead. Never copy user text or private fields."))
     occasion: Literal["봄","여름","가을","겨울","연말","연초","공휴일","기념일"] | None = None
+
+
+def normalize_research_arguments(args, message):
+    """Discard an invented category, never use it as a query or an authority."""
+    if (isinstance(args, dict) and message and isinstance(args.get("topic"), str)
+            and args["topic"] not in {t.value for t in external_search.PublicTopic}
+            and (args.get("required_entities") or args.get("concepts") or args.get("tasks"))):
+        return {**args, "topic": external_search.PublicTopic.PUBLIC.value}
+    return args
 
 
 class PriorEvidenceRequest(BaseModel):
@@ -156,7 +184,7 @@ class ReportFormat(BaseModel):
     format: Literal["pdf","docx","json"]
 
 
-def registry(mode, *, research=False, report_format=None, prior=False):
+def registry(mode, *, research=False, report_format=None, prior=False, decision=False):
     if mode not in ('customer', 'merchant'):
         raise ValueError('Invalid role')
     specs = tools.SPECS if mode == 'customer' else tools.MERCHANT_SPECS
@@ -167,12 +195,15 @@ def registry(mode, *, research=False, report_format=None, prior=False):
     result.update({name: {**spec, 'type': ToolType.READ, 'roles': (mode,),
                           'requires_confirmation': False}
                    for name, spec in specs.items()})
+    if decision and mode == "merchant":
+        result[business_decision.TOOL] = {"schema":business_decision.DecisionPlan,
+            "description":business_decision.DESCRIPTION, "type":ToolType.READ, "permissions":("server_session",)}
     if prior and mode == "merchant":
         result[PRIOR_EVIDENCE] = {"schema":PriorEvidenceRequest, "description":"Retrieve the last matching verified observations, source titles and URLs, or report formats for a follow-up. Use before a new external search for previous sources. Historical observations are not current facts.",
             "type":ToolType.READ,"permissions":("server_session",)}
     if research and mode == 'merchant':
-        result[external_search.TOOL] = {'schema': PublicResearchRequest if research=="optional" else tools.NoArguments,
-                                        'description': 'Look up public industry evidence once for an external question or a store-specific recommendation that benefits from market examples. Skip for internal facts, generic brainstorming, copywriting or actions.',
+        result[external_search.TOOL] = {'schema': PublicResearchRequest,
+                                        'description': 'Plan public research in one call. Separate independent scopes into tasks, preserve common constraints and evidence needs. Skip for internal facts, generic brainstorming, copywriting or actions.',
                                         'type': ToolType.READ, 'permissions': ('reports.read',)}
     if mode=="merchant" and report_format=="plan":
         result[PLAN_REPORT] = {"schema":report_commands.SaveRequest, "description":"When the user explicitly wants fresh analysis AND a saved file in this request, choose its formats before reading data. This schedules a save only after successful observations and synthesis. Do not use for analysis alone.",
@@ -184,13 +215,13 @@ def registry(mode, *, research=False, report_format=None, prior=False):
     return result
 
 
-def definitions(mode, *, include_navigation=True, research=False, report_format=None, prior=False):
+def definitions(mode, *, include_navigation=True, research=False, report_format=None, prior=False, decision=False):
     # Keep legacy names dispatchable for existing callers, but give the model
     # one clear tool per public search/detail/complaint intent.
     legacy_customer_aliases = {'search_stores', 'store_detail', 'my_complaints'} if mode == 'customer' else set()
     return [{'type':'function','name':name,'description':spec['description'],
              'parameters':spec['schema'].model_json_schema(),'strict':False}
-            for name,spec in registry(mode, research=research, report_format=report_format, prior=prior).items()
+            for name,spec in registry(mode, research=research, report_format=report_format, prior=prior, decision=decision).items()
             if name not in legacy_customer_aliases and (include_navigation or name != 'ui_action')]
 
 
@@ -212,9 +243,11 @@ class Budget:
         return True
 
 
-def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic=None, research_terms=(), report_format=None, prior_history=None):
+def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic=None, research_terms=(), research_message=None, report_format=None, prior_history=None):
     spec=registry(mode, research="optional" if research_topic=="optional" else research_topic is not None, report_format=report_format,prior=prior_history is not None).get(name)
     if spec is None: raise ValueError('Unknown or disallowed tool')
+    if name == external_search.TOOL:
+        arguments = normalize_research_arguments(arguments, research_message)
     args=spec['schema'].model_validate(arguments)
     if name == PLAN_REPORT:
         if args.target != "current_analysis":
@@ -232,9 +265,35 @@ def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic
                 "reservation_execution_available":False}
     if name == external_search.TOOL:
         if isinstance(args, PublicResearchRequest):
-            research_topic = args.topic
+            if research_topic == "optional" or args.topic != external_search.PublicTopic.PUBLIC:
+                research_topic = args.topic
             if args.occasion:
                 research_terms = tuple(dict.fromkeys((args.occasion,*research_terms)))[:5]
+            if research_message is not None:
+                from .research_evidence import plan_request
+                research_terms = plan_request(research_message, args, research_terms, external_search.CONCEPTS)
+                run = external_search.research_loop.current()
+                if (run.resolve_area and research_terms.local and research_terms.purpose=="offer"
+                        and not research_terms.blocked and not research_terms.parts
+                        and not research_terms.comparisons and len(research_terms.must)==1
+                        and not research_terms.must[0].endswith("역")):
+                    run.market_scope = run.resolve_area()
+                    if run.market_scope.get("area"):
+                        run.product = research_terms.must[0]
+                if run.product:
+                    from .market_comparison import localize
+                    research_terms = localize(research_terms,run.market_scope,run.product)
+                run.validated_plan = research_terms
+                run.record("validated_plan", purpose=research_terms.purpose, required=len(args.required_entities),
+                           optional=len(args.concepts), comparisons=len(args.comparisons),
+                           targets=len(research_terms.must), indicators=len(research_terms.metrics),
+                           constraints=research_terms.requirements, diagnostics=research_terms.diagnostics)
+                run.needs_cost_review = any(
+                    part.purpose in ("case","study","general") and
+                    {"adoption","cost","monthly","maintenance"}.intersection(part.requirements)
+                    for part in research_terms.parts or (research_terms,))
+            else:
+                research_terms = external_search.plan_terms(args.concepts,args.purpose,args.recent,research_terms)
         return external_search.search(account_id, store_id, research_topic, research_terms)
     if spec['type'] == ToolType.WRITE:
         raise HTTPException(403,detail={'code':'AI_WRITE_DISABLED'})

@@ -1232,14 +1232,22 @@
 .eatlog-ai-hours-exception { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 
 .eatlog-ai-references { display: grid; gap: 8px; min-width: 0; background: white; color: #10283e; overflow-wrap: anywhere; }
-.eatlog-ai-references .eatlog-ai-card-title { font-size: 16px; }
+.eatlog-ai-read-card.eatlog-ai-references { padding: 0; }
+.eatlog-ai-references details { min-width: 0; }
+.eatlog-ai-references details:not([open]) > :not(summary) { display: none; }
+.eatlog-ai-references summary.eatlog-ai-card-title { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; font-size: 14px; min-height: 44px; padding: 0 12px; margin: 0; }
+.eatlog-ai-references summary::-webkit-details-marker { display: none; }
+.eatlog-ai-references summary svg:last-child { margin-left: auto; }
+.eatlog-ai-references details[open] summary svg:last-child { transform: rotate(180deg); }
+.eatlog-ai-references details article { margin: 0 8px 8px; }
+.eatlog-ai-references details article strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .eatlog-ai-references article { display: grid; gap: 5px; padding: 12px; background: #f0f3f7; border-radius: 9px; }
 .eatlog-ai-references article strong { font-size: 14px; }
 .eatlog-ai-references small { color: #64748b; font-size: 12px; }
 .eatlog-ai-references article p { margin: 0; font-size: 13px; line-height: 1.5; }
 .eatlog-ai-references article a { display: flex; gap: 5px; align-items: center; justify-content: center; position: relative; min-height: 38px; padding: 0 28px; margin-top: 3px; background: white; border: 1px solid #cbd5df; border-radius: 8px; color: inherit; text-decoration: none; font-size: 13px; }
 .eatlog-ai-references article a span { position: absolute; right: 12px; }
-.eatlog-ai-references > button { justify-self: center; background: transparent; border: 0; color: inherit; cursor: pointer; padding: 6px 10px; }
+.eatlog-ai-references details > button { justify-self: center; background: transparent; border: 0; color: inherit; cursor: pointer; padding: 6px 10px; }
 
 .eatlog-chat-resize { display:none; }
 @media (min-width:600px) {
@@ -1262,3 +1270,33 @@
   .eatlog-chat-resize[data-edge="s"], .eatlog-chat-resize[data-edge="n"] { height:12px; }
   .eatlog-chat-resize[data-edge="e"], .eatlog-chat-resize[data-edge="w"] { width:12px; }
 }
+
+.eatlog-ai-schedule { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.eatlog-ai-schedule [role="radio"][aria-checked="true"] { background: #102841; color: white; }
+.eatlog-ai-schedule [role="radio"]:focus-visible { outline: 2px solid #3469ac; outline-offset: -3px; }
+.eatlog-ai-schedule .MuiButton-contained { background-color: #102841; color: white; }
+.eatlog-ai-schedule .MuiButton-contained:disabled { background-color: #e8edf2; color: #516172; }
+
+.eatlog-ai-more-result > summary { cursor:pointer; color:#102841; font-weight:600; padding:10px 0; }
+
+.eatlog-ai-decision-buttons button:last-child:nth-child(odd) { grid-column: 1/-1; }
+.eatlog-ai-decision-buttons button, .eatlog-ai-schedule > button { min-height: 48px; border-radius: 10px; }
+.eatlog-ai-preview-field > span { font-size: 14px; }
+.eatlog-ai-preview-field > div > strong { font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.eatlog-ai-results { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+.eatlog-ai-results summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+.eatlog-ai-campaign input { min-width: 0; }
+
+.eatlog-ai-decision-buttons button.MuiButton-contained:not(:disabled),
+.eatlog-ai-campaign button.MuiButton-contained:not(:disabled) { background-color: #112940; color: white; }
+.eatlog-ai-preview-field > div > strong { font-weight: 600; }
+
+.eatlog-ai-options { min-width: 0; overflow-wrap: anywhere; }
+.eatlog-ai-options details { display: block; }
+.eatlog-ai-options summary { color: #112940; line-height: 1.55; cursor: pointer; }
+.eatlog-ai-options details > div { margin-block: 6px; }
+.eatlog-ai-sensitivity { max-width: 100%; min-width: 0; overflow-x: auto; border-radius: 8px; }
+.eatlog-ai-sensitivity table { width: 100%; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.eatlog-ai-sensitivity th, .eatlog-ai-sensitivity td { padding: 8px; text-align: right; border-bottom: 1px solid #dae4ec; }
+.eatlog-ai-sensitivity th { background-color: #112940; color: #fff; }
+.eatlog-ai-sensitivity .floor { background-color: #e9f2fa; font-weight: 700; }

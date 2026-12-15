@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
 from .agent import respond
+from . import workflow
 from . import audit, report_commands
 from . import staff_customer_forms as forms
 from . import presentation, progress, write_preview, read_views, tools
@@ -42,7 +43,7 @@ class NewMessage(BaseModel):
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     answer_mode: Literal["auto", "realistic", "balanced", "data", "analysis", "strategy", "creative"] = "auto"
     screen_context: ScreenContext | None = None
-    form: forms.ReviewForm | forms.PhoneForm | None = None
+    form: forms.ReviewForm | forms.PhoneForm | workflow.CampaignInput | None = None
     report_choice_message_id: UUID | None = None
 
 
@@ -95,7 +96,11 @@ def check_merchant_history_permissions(conn, account_id: UUID, store_id: UUID, s
     if any("external_public_search" in (row["tools_used"] or []) for row in rows):
         needed.add("reports.read")
     for permission in sorted(needed):
-        authorize(conn, account_id, store_id, permission)
+        if permission == "staff.owner":
+            from ..store_staff import owner
+            owner(conn, store_id, account_id)
+        else:
+            authorize(conn, account_id, store_id, permission)
 
 
 def load_session(conn, session_id: UUID, account_id: UUID, *, lock=False, require_store=True):
@@ -209,6 +214,9 @@ def visible_history(conn, session_id, account, *, permissions=None, analysis_onl
                 if row.get("read_views"):
                     row["read_views"] = [view for view in row["read_views"]
                                          if view.get("kind") != "get_own_store_operations"]
+    if session['mode']=='merchant' and any(v.get("kind")=="campaign_input" for row in messages for v in row.get("read_views") or []):
+        from .customer_decisions import authorize_action
+        authorize_action(scope, account["id"], session["store_id"], "create_campaign")
     if session['mode'] == 'merchant' and any(row.get('confirmations') for row in messages):
         from .customer_decisions import authorize_action
         try:
@@ -389,16 +397,23 @@ def send_message(session_id: UUID, data: NewMessage,
                 WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 1""",(session_id,)).fetchone()
             if file_command not in ("pdf","docx","json") or not choice or choice["id"] != data.report_choice_message_id or choice["kind"] != "choose" or not choice["fresh"]:
                 raise HTTPException(409,detail={"code":"AI_REPORT_CHOICE_EXPIRED"})
-        if not file_command:
-            supersede_pending(conn, session_id)
         history_rows = list(reversed(conn.execute(
             """SELECT m.role,m.content,m.created_at, t.response_json->'report_card' AS report_card,
+                      CASE WHEN m.role='assistant' AND t.response_json#>>'{confirmations,0,action}'='create_reservation'
+                           THEN t.response_json#>>'{confirmations,0,state}' END AS booking_state,
+                      CASE WHEN m.role='assistant' AND coalesce(t.response_json#>>'{confirmations,0,state}','pending')='pending'
+                           THEN t.response_json->'_slots' END AS slot_state,
                       CASE WHEN m.role='assistant' THEN t.response_json->'read_views' END AS read_views,
                       CASE WHEN m.role='assistant' THEN t.response_json->'store_cards' END AS store_cards
                FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
                WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 10""", (session_id,),
         ).fetchall()))
+        # Capture the editable proposal before superseding it under the same session lock.
+        if not file_command:
+            supersede_pending(conn, session_id)
         history = [{"role": row["role"], "content": row["content"], **({"created_at":row["created_at"].isoformat()} if session["mode"]=="merchant" else {}),
+                    **({"booking_state":row["booking_state"]} if row.get("booking_state") else {}),
+                    **({"_slots":row["slot_state"]} if row.get("slot_state") else {}),
                     **({"report_context": {"kind": row["report_card"]["kind"],
                         "formats": row["report_card"].get("formats") or ([row["report_card"]["format"]] if row["report_card"].get("format") else [])}}
                        if row["role"] == "assistant" and row.get("report_card") else {}),
@@ -428,7 +443,13 @@ def send_message(session_id: UUID, data: NewMessage,
                 def runner(*args, **kwargs):
                     return {"answer":"저장된 파일을 확인해 주세요." if file_command == "list" else "저장할 파일 형식을 선택해 주세요.",
                             "tools_used":[], "reservation_execution_available":False}
-            if data.form:
+            if isinstance(data.form,workflow.CampaignInput):
+                if session["mode"]!="merchant" or not any(v["kind"]=="campaign_input" and bool(v["coupon"])==(data.form.coupon is not None)
+                        for v in (history[-1].get("read_views",[]) if history else [])):
+                    raise HTTPException(409,detail={"code":"AI_FORM_SELECTION_EXPIRED"})
+                def runner(*args,**kwargs):
+                    return workflow.preview(data.form,account["id"],session["store_id"])
+            elif data.form:
                 offered = [view for turn in history if turn["role"]=="assistant" for view in turn.get("read_views", [])]
                 if isinstance(data.form, forms.ReviewForm):
                     allowed = any(str(data.form.visit_id)==visit.get("visit_id") for view in offered
@@ -443,7 +464,11 @@ def send_message(session_id: UUID, data: NewMessage,
                         request = forms.private_request(conn,data.form,account["id"],session["store_id"])
                         preview, _ = forms.snapshot(conn,request,account["id"],session_id,session["store_id"])
                     write_preview.remember_request(request)
-                    return {"answer":"입력 내용을 확인해 주세요.", "tools_used":[], "read_views":[],
+                    from .slots import Turn
+                    form_slots = Turn([])
+                    form_slots.bind(data.form.action, data.form.model_dump(mode="json"), data.form.model_json_schema())
+                    form_slots.current.update(action=data.form.action, valid=True, approval="pending", values={})
+                    return {"_slots":form_slots.current,"answer":"입력 내용을 확인해 주세요.", "tools_used":[], "read_views":[],
                             "confirmations":[preview], "reservation_execution_available":False}
             result = audit.run(runner, data.message, [], session["mode"], account["id"],
                                session["store_id"], data.screen_context, data.answer_mode,

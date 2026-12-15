@@ -1,3 +1,5 @@
+**2026-12-15 M16 매장 채팅 비교 순서.** 기존 매장 상담 화면과 승인 흐름을 유지한다. 답변에 이어 대안과 검증된 시장 표본을 먼저 보여 주고 내부 상세 조회를 뒤에 둔다. 고객 화면, 결제·업무 실행, 기존 ERD에는 변화가 없다. 표본은 기존 대화 응답에만 포함하며 별도 매장이나 고객으로 등록하지 않는다.
+
 **2026-12-14 C07 호출 유예시간 대조:** 고객 매장 상세의 웨이팅 안내와 고객 웨이팅 내역·AI 고객 안내는 1번 와이어프레임의 같은 매장 호출 흐름을 공유한다. 10분 고정 표시는 매장별 운영 정책과 맞지 않아 `waitlist_call_grace_minutes`로 수정한다. 화면 배치는 유지한다. [V90](verification-scenarios.md).
 
 **2026-12-11 C05/M04-M06-M08 setup and early arrival:** Keep current CRM policy, reservation list, and POS floor-plan layout. Add a store setting for setup minutes, show reservation time on POS and setup start on the reservation list, and label early occupied arrival as waiting. A free table admits the reserved guest early; an occupied table waits until setup starts and the seat is actually vacated. [Contract](../architecture/reservation-setup-window-2026-12-11.md), V82.
@@ -170,3 +172,7 @@ Latest supplied customer/merchant status screens: dedicated customer chat with c
 
 **2026-12-14 C11·CX01·M10 관심 매장 홍보 대조:** 고객 마이페이지의 `관심사 · 홍보 수신`은 현재 준비 중이며 관심 매장 버튼도 구현되지 않았다. CRM 이벤트 카드의 `앱 공개`는 이미 있으나 알림을 만들지 않는다. 고객의 관심 등록과 매장별 홍보 동의를 별도 입력으로 두고, 공개 알림을 누르면 해당 이벤트를 열람하도록 화면을 연결한다. 멤버십 전용 쿠폰과 이벤트 홍보를 구분한다. 현재는 계약 확정·화면 및 API **미구현**이다. [계약](../architecture/customer-store-interest-promotion-contract-2026-12-14.md).
 2026-12-14 C11·CX01 프론트 선행 대조: 새 화면을 만들지 않고 기존 매장 상세 이름 줄(하트), 마이페이지 `관심사 · 홍보 수신`(기존 관심 음식 칩 위에 관심 매장 목록), 기존 이벤트·쿠폰 화면(알림에서 이동 시 해당 이벤트 강조)에 붙인다. 관심 등록 창에서 홍보 동의를 별도 스위치로 받으며 기본 꺼짐이다. 저장·조회·알림 생성 API가 없어 저장은 막고 준비 중으로 표시한다. 관심 음식·방문 시간 칩(C11 원래 범위)은 기존대로 저장 불가 상태로 둔다. [V91](verification-scenarios.md).
+
+C05·C06·M16 | 기존 대화·승인 흐름 안에서 미입력 조건만 표시하고 확정값은 수정으로 다시 연다. 매장 대안 비교는 대화 내부 카드로 제공하며 대안 선택은 업무 승인과 분리한다. 일반 예약·CRM 화면과 업무 엔터티는 유지한다. [02-4 보완 및 02-5 검증](../architecture/ai-decision-025.md)
+
+M16 | 기존 대안 비교 카드에서 현행 유지는 추천, 제한 시험은 조건부 시험으로 구분한다. 보류 시 선택 표시가 없으며 업무 승인이나 화면 이동은 발생하지 않는다. 기존 대화 기록과 보고서 흐름을 유지한다. [02-6D 검증](../architecture/ai-evidence-review-026d.md)

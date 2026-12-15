@@ -25,6 +25,25 @@ def response_format(names):
                            "type": "array", "items": {"type": "string", "enum": sorted(names)}}}}}}
 
 
+def decision_format(names, indices, *, review_price=False):
+    result=response_format(names)
+    fmt=result["format"]
+    fmt["name"]="decision_presentation"
+    schema=fmt["schema"]
+    if not names:
+        schema["properties"]["display_tools"]={"type":"array","items":{"type":"string"},"maxItems":0}
+    schema["required"].extend(["option","judgment"])
+    schema["properties"].update(option={"type":"integer","enum":indices},judgment={"type":"string"})
+    if review_price:
+        schema["properties"] = {
+            "price_assessment": {"type":"string","minLength":1,"maxLength":240,
+                "description":"Korean conditional assessment of CURRENT value per serving and customer alternatives. "
+                    "No figures, names, market claims or proposed action."},
+            **{k:schema["properties"][k] for k in ("option","judgment","answer","display_tools")}}
+        schema["required"]=list(schema["properties"])
+    return result
+
+
 def unpack(text):
     # Older response adapters can return a plain answer without a card selection.
     if not text.lstrip().startswith("{"):
@@ -35,22 +54,72 @@ def unpack(text):
     return value["answer"].strip(), set(value["display_tools"])
 
 
+def price_appraisal(value, boundary, registered_price=None):
+    """Only a qualitative judgment may bypass external claim filtering."""
+    import re
+    from .research_evidence import local_claim
+    if not isinstance(value,str) or not value.strip() or len(value)>240:
+        return ""
+    from .business_decision import quoted_amount, number
+    def checked_price(match):
+        amount=quoted_amount(match[0],match[0])
+        return "등록 단가" if registered_price is not None and amount==number(registered_price) else match[0]
+    kept=[]
+    for line in re.split(r"(?<=[.!?])\s+|\n+",value.strip()):
+        if not line or boundary.minimize_text(line)!=line:
+            continue
+        claim=re.sub(r"(?<![\d.,+-])[\d,]+(?:\.\d+)?\s*(?:만|천)?\s*원",checked_price,line)
+        claim=re.sub(r"(?<![\d.,])1\s*(?=인분|그릇|잔|접시|인용)", "", claim)
+        if registered_price is not None:
+            claim=claim.replace("등록가","현재 가격").replace("등록 가격","현재 가격")
+        if (re.search(r"\d|[%％]|https?://|www\.|인물_|〔출처|평균|최저가|최고가|조사에 따르면|다른 매장보다",claim)
+                or not local_claim(claim,()).admissible):
+            continue
+        kept.append(line)
+    return " ".join(kept)
+
+
+def clean_decision(value):
+    if isinstance(value,dict):
+        return {k:clean_decision(v) for k,v in value.items()}
+    if isinstance(value,list):
+        return [clean_decision(v) for v in value]
+    return decision_prose(value) if isinstance(value,str) else value
+
+
+def decision_prose(text):
+    """Drop a redundant masked modifier in advice only. Never restore a person's name."""
+    import re
+    alias = r"인물_[a-f0-9]{12}"
+    text = re.sub(alias+r"\s*(?=고객|직원|회원|예약자)", "", text)
+    text = re.sub(r"(?<=[가-힣])\s+"+alias+r"(?=\s*(?:$|[.,;!?]))", "", text)
+    return re.sub(alias, "익명", text)
+
+
 def visible(response):
     """Use identical selection on send, idempotent retry and history restore."""
     result = dict(response)
+    result.pop("_slots", None)
     result.pop("_customer_decision", None)
     names = result.pop("_display_tools", None)
+    for view in result.get("read_views") or []:
+        if view.get("kind") == "external_references" and view.get("scope")=="cited":
+            for index, source in enumerate(view["data"],1):
+                if "answer" in result:
+                    result["answer"] = result["answer"].replace(source["url"],f"[{index}]")
     if result.get("read_views"):
         result["read_views"] = [
             {k: value for k, value in view.items() if k != "waitlist_call_grace_minutes"}
             if view["kind"] == "public_booking_policy" else view
-            for view in result["read_views"] if view["kind"] != "public_waitlist_policy"]
+            for view in result["read_views"] if not (view["kind"]=="external_references" and view.get("repeated_evidence"))
+            and (view["kind"] != "public_waitlist_policy"
+            or view.get("detail_code") in ("WALK_IN", "ALREADY_WAITING", "AVAILABLE", "BREAK", "CLOSED", "TEMP_CLOSED", "NO_SCHEDULE_TODAY"))]
     if names is None:
         return result
     selected = set(names)
     show_search = bool(selected & SEARCH_TOOLS)
     result["read_views"] = [v for v in result.get("read_views") or []
-                            if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)
+                            if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form","campaign_input","missing_conditions","decision_options"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)
                             or v.get("candidates")]
     if not show_search:
         result["store_cards"] = []

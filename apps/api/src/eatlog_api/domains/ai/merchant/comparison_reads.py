@@ -9,16 +9,16 @@ from ...store_visit_writes import authorize
 KST = ZoneInfo("Asia/Seoul")
 
 
-def store_visit_comparison(account_id, store_id, period_days: int):
+def store_visit_comparison(account_id, store_id, period_days: int, zone=KST):
     if period_days not in (7, 15, 30):
         raise ValueError("Unsupported comparison period")
     # Compare complete calendar days, excluding the unfinished current day.
-    current_end_day = datetime.now(KST).date()
+    current_end_day = datetime.now(zone).date()
     current_start_day = current_end_day - timedelta(days=period_days)
     previous_start_day = current_start_day - timedelta(days=period_days)
 
     def boundary(day):
-        return datetime.combine(day, time.min, KST).astimezone(timezone.utc)
+        return datetime.combine(day, time.min, zone).astimezone(timezone.utc)
 
     previous_start, current_start, current_end = map(boundary, (previous_start_day, current_start_day, current_end_day))
     with auth.connection() as conn, conn.transaction():
@@ -41,14 +41,14 @@ def store_visit_comparison(account_id, store_id, period_days: int):
                      "visit_count": int(row["previous_visits"]), "guest_count": previous},
         "guest_difference": current - previous,
         "guest_change_percent": round((current - previous) * 100 / previous, 1) if previous else None,
-        "timezone": "Asia/Seoul", "basis": "confirmed_visit_arrivals",
+        "timezone": zone.key, "basis": "confirmed_visit_arrivals",
     }
 
 
-def store_today_operations(account_id, store_id):
-    today = datetime.now(KST).date()
-    start = datetime.combine(today, time.min, KST).astimezone(timezone.utc)
-    end = datetime.combine(today + timedelta(days=1), time.min, KST).astimezone(timezone.utc)
+def store_today_operations(account_id, store_id, zone=KST):
+    today = datetime.now(zone).date()
+    start = datetime.combine(today, time.min, zone).astimezone(timezone.utc)
+    end = datetime.combine(today + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account_id, store_id, "reservations.manage")
         authorize(conn, account_id, store_id, "visits.read")
@@ -69,7 +69,7 @@ def store_today_operations(account_id, store_id):
                FROM visits WHERE store_id=%s AND status<>'cancelled' AND arrived_at >= %s AND arrived_at < %s""",
             (store_id, start, end),
         ).fetchone()
-    return {"status": "ok", "date": today.isoformat(), "timezone": "Asia/Seoul",
+    return {"status": "ok", "date": today.isoformat(), "timezone": zone.key,
             "reservation_count": int(reservations["total"]),
             "not_admitted_reservations": int(reservations["not_admitted"]),
             "waiting_teams": int(waitlist["waiting"]), "called_teams": int(waitlist["called"]),

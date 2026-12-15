@@ -212,6 +212,29 @@ class BookingStorageTests(unittest.TestCase):
         )
         self.assertIsNone(eligible_waitlist_day(self.conn, request, at))
 
+    def test_readonly_waitlist_hours_distinguish_break_closure_and_missing_schedule(self):
+        from eatlog_api.domains.booking.waitlist_eligibility import _outside_hours, _next_opening
+        from eatlog_api.domains.booking.booking_schedule import waitlist_schedule_decision
+        at = self.start  # Friday 18:00 local
+        request = WaitlistRequest(store_id=self.store, party_size=2)
+        self.assertEqual(_outside_hours(self.conn, self.store, at), "SETUP_UNAVAILABLE")
+        for weekday, kind, start, end in [(5, "open", "10:00", "20:00"),
+                                          (4, "open", "17:00", "22:00"),
+                                          (4, "break", "17:30", "19:00")]:
+            self.conn.execute(
+                """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                   VALUES (%s,%s,%s,%s,%s,%s,false)""", (uuid4(), self.store, weekday, kind, start, end))
+            if weekday == 5:
+                self.assertEqual(_outside_hours(self.conn, self.store, at), "NO_SCHEDULE_TODAY")
+        self.assertEqual(waitlist_schedule_decision(self.conn, request, at), (None, "BREAK"))
+        self.assertEqual(_next_opening(self.conn, self.store, at), at + timedelta(hours=1))
+        after = at + timedelta(hours=5)
+        self.assertEqual(_outside_hours(self.conn, self.store, after), "CLOSED")
+        self.conn.execute("INSERT INTO operating_exceptions(id,store_id,service_date,is_closed) VALUES (%s,%s,%s,true)",
+                          (uuid4(), self.store, at.date()))
+        self.assertEqual(_outside_hours(self.conn, self.store, at), "TEMP_CLOSED")
+        self.assertEqual(_next_opening(self.conn, self.store, at), at + timedelta(hours=16))
+
     def test_waitlist_button_preview_matches_policy_capacity_and_occupied_seat(self):
         table = self.add_table("Preview", 2, 4)
         self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))
@@ -241,6 +264,32 @@ class BookingStorageTests(unittest.TestCase):
 
         self.conn.execute("UPDATE operating_policies SET waitlist_enabled=true WHERE id=%s", (self.policy,))
         self.assertTrue(client.get(detail_url).json()["waitlist_enabled"])
+        def preview(size):
+            response = client.get(url, params={"party_size": size})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["detail_code"]
+
+        self.assertEqual(preview(2), "WALK_IN")
+        self.assertEqual(preview(5), "PARTY_UNSUPPORTED")
+        booking = self.add_reservation()
+        self.conn.execute(
+            """UPDATE reservations SET scheduled_start=now()+interval '75 minutes',
+                       scheduled_end=now()+interval '135 minutes',reservation_setup_minutes=30,status='confirmed'
+               WHERE id=%s""", (booking,))
+        self.conn.execute(
+            """INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
+               SELECT %s,store_id,%s,%s,id,scheduled_start,scheduled_end,'reserved'
+               FROM reservations WHERE id=%s""", (uuid4(), table, self.plan, booking))
+        self.assertEqual(preview(2), "SEAT_RESTRICTED")
+        self.assertIn("예약 준비",client.get(url,params={"party_size":2}).json()["guidance"])
+        self.conn.execute("UPDATE seat_allocations SET is_blocking=false WHERE reservation_id=%s", (booking,))
+        self.assertEqual(preview(2), "WALK_IN")
+        self.conn.execute(
+            """INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)
+               VALUES (%s,%s,%s,now()+interval '10 minutes',now()+interval '1 hour','upcoming block')""",
+            (uuid4(), self.store, table),
+        )
+        self.assertEqual(preview(2), "SEAT_RESTRICTED")
         self.assertEqual(client.get(url, params={"party_size": 2}).json()["reason"], "NOT_ELIGIBLE")
         self.assertEqual(client.get(url, params={"party_size": 5}).json()["reason"], "NOT_ELIGIBLE")
 
@@ -254,6 +303,7 @@ class BookingStorageTests(unittest.TestCase):
         self.assertEqual(available.headers["cache-control"], "no-store")
         self.assertEqual(available.json()["reason"], "AVAILABLE")
         self.assertTrue(available.json()["can_join"])
+        self.assertEqual(available.json()["detail_code"], "AVAILABLE")
         self.assertEqual(client.get(url, params={"party_size": 5}).json()["reason"], "NOT_ELIGIBLE")
 
         self.conn.execute(

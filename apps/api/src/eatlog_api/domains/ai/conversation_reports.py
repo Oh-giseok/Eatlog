@@ -16,7 +16,7 @@ from typing import Literal
 
 from . import report_analysis, report_content, report_fields
 from .external_search import public_source
-from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN
+from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN, ModelBoundary
 
 KST = timezone(timedelta(hours=9))
 # Capture the revision at import time so one worker uses one consistent generation.
@@ -35,6 +35,8 @@ FIELDS = {
     "visitor_count": ("방문 인원", "명"), "unsettled_count": ("미결제 주문", "건"),
     "identified_customers": ("식별된 고객", "명"), "returning_customers": ("재방문 고객", "명"),
     "no_show_percent": ("미방문율", "%"), "cancellation_percent": ("취소율", "%"),
+    "median_wait_minutes": ("등록부터 입장 중앙값", "분"), "max_wait_minutes": ("등록부터 입장 최장", "분"),
+    "over_day_count": ("등록부터 입장 24시간 초과", "건"),
     "average_wait_minutes": ("평균 대기시간", "분"), "average_call_to_admit_minutes": ("호출 후 입장", "분"),
     "reservation_count": ("예약", "건"), "waiting_teams": ("대기", "팀"),
     "called_teams": ("호출", "팀"), "visit_count": ("방문", "건"),
@@ -166,6 +168,14 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                                                "published_date": src.get("published_date")}
                         if not (legacy_v2 or legacy_v3) and view.get("retrieved_at"):
                             sources[key]["retrieved_at"]=view["retrieved_at"]
+            if kind=="decision_options" and not (legacy_v2 or legacy_v3 or private or msg.get("confirmations")):
+                # Keep proposal text distinct from measured data and all sensitive detail views.
+                for pos,option in enumerate(view.get("options",[]),1):
+                    text=" · ".join(clean(str(option[key])) for key in ("action","cost_or_risk","measure","stop_condition") if option.get(key))
+                    if text and not any(label in text for label in labels if label):
+                        selected = view.get("selected_index")==pos and not option.get("blocked")
+                        label = "추천안" if selected else "검토안"
+                        entry["text"]+=f"\n{label} {pos} (가설) {text}"
             source = GROUPS.get(kind) or (report_fields.SOURCES.get(kind) if not (legacy_v2 or legacy_v3) else None)
             if not source:
                 continue
@@ -177,9 +187,10 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
             elif kind == "store_booking_comparison":
                 rows = [{**view[key], "period": view[key+"_period"]} for key in ("previous", "current")]
             elif kind == "store_recorded_payments":
-                rows = [{"period":view["period"], "paid_totals_by_currency":view["current"]},
-                        {"start":view["previous_start"], "end_exclusive":view["previous_end"],
-                         "paid_totals_by_currency":view["previous"]}]
+                rows = [{"period":view["period"], "paid_totals_by_currency":view["current"]}]
+                if not view.get("comparison_label"):
+                    rows.append({"start":view["previous_start"], "end_exclusive":view["previous_end"],
+                                 "paid_totals_by_currency":view["previous"]})
             else:
                 rows = [view]
             comparison = len(rows) == 2 and kind in {"store_visit_comparison", "store_booking_comparison", "store_recorded_payments"}
@@ -189,7 +200,7 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                 raw_period = row.get("period") or row
                 period = {k: str(raw_period[k]) for k in ("date", "start", "end", "end_exclusive",
                           "period_start", "period_end", "start_date", "end_date") if raw_period.get(k)}
-                def metric(label, value, unit, field, period=period):
+                def metric(label, value, unit, field, period=period, *, classification="actual", basis=None):
                     if isinstance(value, bool) or value is None:
                         return
                     try:
@@ -200,11 +211,48 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                         return
                     metrics.append({"name": label, "value": value, "unit": unit, "period": period,
                                     "recorded_at": str(msg["created_at"]), "source": source,
-                                    "basis": clean(view.get("basis")) or ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report" else source),
+                                    "basis": basis or clean(view.get("basis")) or ("취소 주문·항목 제외, 환불 미반영" if kind == "store_pos_report" else source),
                                     "period_bounds":period_bounds(period), "field":field, "timezone":raw_period.get("timezone") or (view.get("period") or {}).get("timezone") or view.get("timezone"),
                                     "period_role": ("comparison" if index == (0 if kind != "store_recorded_payments" else 1)
-                                                    else "primary") if comparison else "primary", "classification": "actual", "message": len(excerpts)})
+                                                    else "primary") if comparison else "primary", "classification": classification, "message": len(excerpts)})
                 if not (legacy_v2 or legacy_v3):
+                    if kind in ("store_daily_report","store_menu_settings","store_pos_menu") and index == 0:
+                        for label, value, unit, category in view.get("weekday_promotion_metrics", []):
+                            metric(label, value, unit, "weekday_promotion:" + label,
+                                   classification=category,
+                                   basis="사용자 혜택 조건의 시뮬레이션. 수요 예측 아님" if category == "scenario"
+                                   else "조회 기간 내 평일 방문 집계" if kind == "store_daily_report" else "조회 시점 활성 메뉴 등록 가격")
+                    if kind == "store_pos_report" and index == 0 and view.get("price_scenario"):
+                        scenario = view["price_scenario"]
+                        for trial_id, trial in enumerate(view.get("trial_scenarios",[])):
+                            if trial.get("required_units") is not None and trial.get("effective_price") is not None:
+                                metric(clean(view.get("scenario_menu")) + " 시험가 " + clean(str(trial["effective_price"])) + "원 유지 수량",
+                                       trial["required_units"], "개", f"trial:{trial_id}:required_units", classification="scenario",
+                                       basis="같은 기간 등록가 기준 매출 유지 조건. 실제 수요 예측 아님")
+                        for key, label, unit in (("effective_price","가정 실효 가격","원"),("required_units","매출 유지 필요 판매량","개"),
+                                                 ("baseline_revenue","등록가 기준 가정 매출","원")):
+                            if scenario.get(key) is not None:
+                                metric(clean(view.get("scenario_menu")) + " " + label, scenario[key], unit,
+                                       "price_scenario:" + key, classification="scenario",
+                                       basis="조회 기간 POS 수량·등록가 기준 가정. 환불 미반영, 과거 실결제액 또는 수요 예측 아님")
+                        scope=view.get("scenario_scope",{})
+                        basis="등록가 기준 가정 · 취소 제외, 환불 미반영 · 수요 예측 아님"
+                        if scope.get("buckets"):
+                            basis+=(" · 월요일 1 기준 요일 " if scope["dimension"]=="weekday" else " · 현지 시간 ")+", ".join(map(str,scope["buckets"]))
+                        if scenario.get("cost_assumption"):
+                            basis+=" · "+scenario["cost_assumption"]
+                        price=format(Decimal(str(scenario["effective_price"])),",f") if scenario.get("effective_price") is not None else "미정"
+                        if "." in price:
+                            price=price.rstrip("0").rstrip(".")
+                        prefix=clean(view.get("scenario_menu"))+" 실효가 "+price+"원"
+                        for key,label,unit in (("baseline_units","기준 판매량","개"),("price_change_pct","실질 가격 변화율","%"),
+                                               ("contribution_required_units","공헌이익 유지 수량","개"),
+                                               ("new_unit_contribution","단위 공헌이익","원")):
+                            metric(prefix+" "+label,scenario.get(key),unit,"price_scenario:"+key,classification="scenario",basis=basis)
+                        for point in scenario.get("scenarios",[]):
+                            for key,label in (("revenue","가정 매출"),("contribution","가정 공헌이익"),("incremental_result","증분 손익")):
+                                metric(f"{prefix} · {int(Decimal(str(point['units']))):,}개 {label}",point.get(key),"원",
+                                       f"simulation:{point['units']}:{key}",classification="scenario",basis=basis)
                     context = " ".join(e["text"] for e in excerpts[-2:])
                     for item in report_fields.supplemental(kind,row,context,clean,period,FIELDS):
                         metric(*item)
@@ -301,7 +349,8 @@ def compose(material):
                      " 같은 제안을 analysis_sections에서 반복하지 않는다. 외부 사례의 적용 범위를 구체적으로 밝힌다.")
     instructions += (" 문장에는 기간 길이, 금액, 수량, 목록 번호 등 아라비아 숫자를 넣지 않는다. "
                      "분석은 핵심 주제 위주로 간결하게 작성하고, 각 근거 번호는 conversation의 sequence에서 고른다.")
-    model_input = {**material, "conversation": [
+    model_input = {"metrics": material.get("metrics", []), "sources": material.get("sources", []),
+                   "conversation": [
         {**message, "sequence": index} for index, message in enumerate(material["conversation"], 1)
     ]}
     import logging
@@ -312,7 +361,7 @@ def compose(material):
     response = httpx.post("https://api.openai.com/v1/responses", timeout=httpx.Timeout(120, connect=5),
                           headers={"Authorization": f"Bearer {key}"},
                           json={"model": model, "store": False, "instructions": instructions,
-                                "reasoning": {"effort": "none"}, "input": json.dumps(model_input, ensure_ascii=False),
+                                "reasoning": {"effort": "none"}, "input": json.dumps(ModelBoundary().minimize(model_input), ensure_ascii=False),
                                 "text": {"format": {"type": "json_schema", "name": "merchant_report",
                                                     "schema": schema, "strict": True}}})
     response.raise_for_status()

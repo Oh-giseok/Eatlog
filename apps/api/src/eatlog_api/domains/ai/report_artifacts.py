@@ -36,7 +36,11 @@ def snapshot_scope(conn, session_id):
 
 def check_scope(conn, account_id, store_id, permissions, actions):
     for permission in permissions:
-        authorize(conn, account_id, store_id, permission)
+        if permission == "staff.owner":
+            from ..store_staff import owner
+            owner(conn, store_id, account_id)
+        else:
+            authorize(conn, account_id, store_id, permission)
     for action in actions:
         authorize_action(conn, account_id, store_id, action)
 

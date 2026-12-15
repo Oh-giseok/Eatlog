@@ -85,6 +85,9 @@ class StoreOperationsRegistrationTests(unittest.TestCase):
             self.assertEqual(self.request().status_code, 403)
             self.staff = {"role_code": "unknown", "permissions": {"reservations.manage": True, "visits.read": True}}
             self.assertEqual(self.request().status_code, 403)
+            for role in ("manager", "kitchen", "finance"):
+                self.staff = {"role_code": role, "permissions": {"reservations.manage": True}}
+                self.assertEqual(self.request("reservations").status_code, 200)
             self.staff = {"role_code": "hall", "permissions": {"reservations.manage": True}}
             self.assertEqual(self.request("reservations").status_code, 200)
             self.staff = {"role_code": "hall", "permissions": {"visits.read": True}}

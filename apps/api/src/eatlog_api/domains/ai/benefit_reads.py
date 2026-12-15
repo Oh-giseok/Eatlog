@@ -38,6 +38,16 @@ def merchant_campaigns(account, store, offset):
     return result
 
 
+def coupon_history(account, store, offset=0):
+    source=store_memberships.list_store_coupons(store,{"id":account})
+    # The parent endpoint is bounded. Never return recipient identity or payment references.
+    keys=("name","campaign_title","issued_at","expires_at","used_at","discount_amount","minimum_payment_amount","display_status")
+    return {"status":"ok" if source["coupons"][offset:offset+20] else "no_results",
+            "issued_count":source["issued_total"], "redeemed_count":source["used_total"],
+            "more_results":len(source["coupons"])>offset+20,"source_may_be_truncated":source["has_more"],
+            "entries":[{k:r[k] for k in keys} for r in source["coupons"][offset:offset+20]]}
+
+
 def coupon_totals(account, store):
     source = store_memberships.list_store_coupons(store, {"id": account})
     return {"status": "ok", "issued_count": source["issued_total"], "redeemed_count": source["used_total"],

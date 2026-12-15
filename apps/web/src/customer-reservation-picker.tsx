@@ -29,6 +29,9 @@ const SLOT_GROUPS = [
 ] as const;
 
 type Props = {
+  embedded?: boolean;
+  confirmedFields?: readonly string[];
+  readOnly?: boolean;
   storeName: string | null;
   timeZone: string;
   serviceDate: string;
@@ -49,6 +52,8 @@ type Props = {
 
 export function ReservationSchedulePicker(props: Props) {
   const { storeName, timeZone, serviceDate, onServiceDateChange, party, onPartyChange, slots, slotsLoading, slotsError, start, onStartChange, busy, onNext, onFindStore, changeFrom } = props;
+  const embedded = props.embedded;
+  const visible = (field:string) => !embedded || !props.confirmedFields?.includes(field);
   const currentDate = changeFrom ? new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(changeFrom.scheduled_start)) : '';
   const isCurrent = (slotStart: string) => Boolean(changeFrom) && new Date(slotStart).getTime() === new Date(changeFrom!.scheduled_start).getTime();
   const today = todayInZone(timeZone);
@@ -56,16 +61,19 @@ export function ReservationSchedulePicker(props: Props) {
   const outsideChips = serviceDate && !dates.includes(serviceDate);
   const [calendarOpen, setCalendarOpen] = React.useState(false);
   const selectedRef = React.useRef<HTMLButtonElement | null>(null);
-  React.useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' }); }, [serviceDate]);
+  React.useEffect(() => { if (embedded) {
+    const el = selectedRef.current;
+    if (el?.parentElement) el.parentElement.scrollLeft = el.offsetLeft - el.parentElement.offsetLeft - el.parentElement.clientWidth / 2 + el.clientWidth / 2;
+  } else selectedRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' }); }, [serviceDate, embedded]);
 
   const groups = SLOT_GROUPS.map(group => ({ ...group, slots: slots.filter(slot => group.test(hourIn(slot.scheduled_start, timeZone))) })).filter(group => group.slots.length > 0);
   const allFull = slots.length > 0 && slots.every(slot => slot.available_table_count === 0);
   const selectedSlot = slots.find(slot => slot.scheduled_start === start);
-  const setPartySafe = (value: number) => onPartyChange(Math.min(PARTY_MAX, Math.max(PARTY_MIN, value)));
+  const setPartySafe = (value: number) => onPartyChange(Math.min(embedded ? 50 : PARTY_MAX, Math.max(PARTY_MIN, value)));
 
-  return <Box sx={{ pb: 10 }}>
-    <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changeFrom ? '예약 변경' : '예약 일정 선택'}</Typography>
-    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: changeFrom ? 1.5 : 2.5 }}>{storeName || '매장 선택 필요'}</Typography>
+  return <Box sx={{ pb: embedded ? 0 : 10, minWidth: 0 }}>
+    {!embedded && <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changeFrom ? '예약 변경' : '예약 일정 선택'}</Typography>}
+    {(!embedded || !props.confirmedFields?.length) && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: changeFrom ? 1.5 : 2.5 }}>{storeName || '매장 선택 필요'}</Typography>}
     {changeFrom && <Box sx={{ mb: 2.5, px: 1.5, py: 1.25, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>현재 예약</Typography>
       <Typography variant="body2" fontWeight={700}>{Number(currentDate.slice(5, 7))}.{Number(currentDate.slice(8))}({weekdayOf(currentDate)}) · {timeLabel(changeFrom.scheduled_start, timeZone)} · {changeFrom.party_size}명</Typography>
@@ -74,13 +82,13 @@ export function ReservationSchedulePicker(props: Props) {
 
     {!storeName && <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={onFindStore}>매장 찾기</Button>}>예약할 매장을 먼저 선택해 주세요.</Alert>}
 
-    {/* 날짜 */}
+    {visible('service_date') && <>
     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
       <Typography variant="subtitle2" fontWeight={800}>날짜</Typography>
       <Button size="small" onClick={() => setCalendarOpen(open => !open)} sx={{ color: customerColors.secondaryText, fontWeight: 700, minWidth: 0 }}>{calendarOpen ? '닫기' : '다른 날짜'}</Button>
     </Stack>
-    {calendarOpen && <TextField fullWidth size="small" type="date" value={serviceDate} inputProps={{ min: today, 'aria-label': '방문 날짜 직접 선택' }} onChange={event => { if (event.target.value) { onServiceDateChange(event.target.value); setCalendarOpen(false); } }} sx={{ mb: 1.25 }} />}
-    <Box role="radiogroup" aria-label="방문 날짜" sx={{ display: 'flex', gap: 0.75, overflowX: 'auto', mx: -2, px: 2, pb: 0.5, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+    {calendarOpen && <TextField fullWidth size="small" type="date" value={serviceDate} inputProps={{ min: today, 'aria-label': '방문 날짜 직접 선택' }} onChange={event => { if (event.target.value && (!embedded || event.target.value >= today)) { onServiceDateChange(event.target.value); setCalendarOpen(false); } }} sx={{ mb: 1.25 }} />}
+    <Box role="radiogroup" aria-label="방문 날짜" sx={{ display: 'flex', gap: 0.75, overflowX: 'auto', mx: embedded ? 0 : -2, px: embedded ? 0 : 2, pb: 0.5, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
       {dates.map((date, index) => {
         const selected = date === serviceDate;
         const weekday = weekdayOf(date);
@@ -94,18 +102,20 @@ export function ReservationSchedulePicker(props: Props) {
     </Box>
     {outsideChips && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>선택한 날짜: {Number(serviceDate.slice(5, 7))}월 {Number(serviceDate.slice(8))}일 ({weekdayOf(serviceDate)})</Typography>}
 
-    {/* 인원 */}
-    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 3, py: 1.25, px: 1.5, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
+    </>}
+    {visible('party_size') && <>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: visible('service_date') ? 3 : 0, py: 1.25, px: 1.5, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
       <Typography variant="subtitle2" fontWeight={800}>인원</Typography>
       <Stack direction="row" alignItems="center" spacing={1.5}>
         <IconButton aria-label="인원 줄이기" size="small" disabled={party <= PARTY_MIN} onClick={() => setPartySafe(party - 1)} sx={{ border: `1px solid ${customerColors.border}`, bgcolor: '#fff', width: 32, height: 32, fontSize: 18, fontWeight: 700 }}>−</IconButton>
         <Typography aria-live="polite" fontWeight={800} sx={{ minWidth: 36, textAlign: 'center' }}>{party}명</Typography>
-        <IconButton aria-label="인원 늘리기" size="small" disabled={party >= PARTY_MAX} onClick={() => setPartySafe(party + 1)} sx={{ border: `1px solid ${customerColors.border}`, bgcolor: '#fff', width: 32, height: 32, fontSize: 18, fontWeight: 700 }}>+</IconButton>
+        <IconButton aria-label="인원 늘리기" size="small" disabled={party >= (embedded ? 50 : PARTY_MAX)} onClick={() => setPartySafe(party + 1)} sx={{ border: `1px solid ${customerColors.border}`, bgcolor: '#fff', width: 32, height: 32, fontSize: 18, fontWeight: 700 }}>+</IconButton>
       </Stack>
     </Stack>
 
-    {/* 시간 */}
-    <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 3, mb: 1 }}>시간</Typography>
+    </>}
+    {visible('requested_time') && <>
+    <Typography variant="subtitle2" fontWeight={800} sx={{ mt: visible('party_size') || visible('service_date') ? 3 : 0, mb: 1 }}>시간</Typography>
     {slotsLoading && <Box role="status" sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 0.75 }}>
       {Array.from({ length: 8 }, (_, i) => <Box key={i} sx={{ height: 40, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }} />)}
     </Box>}
@@ -114,7 +124,7 @@ export function ReservationSchedulePicker(props: Props) {
     {!slotsLoading && !slotsError && allFull && <Alert severity="info" sx={{ mb: 1.5 }}>이 날짜는 모든 시간이 마감됐어요. 날짜나 인원을 바꿔 보세요.</Alert>}
     {!slotsLoading && !slotsError && groups.map(group => <Box key={group.key} sx={{ mb: 2 }}>
       <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>{group.label}</Typography>
-      <Box role="radiogroup" aria-label={`${group.label} 예약 시간`} sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 0.75 }}>
+      <Box role="radiogroup" aria-label={`${group.label} 예약 시간`} sx={{ display: 'grid', gridTemplateColumns: embedded ? 'repeat(auto-fit,minmax(max(76px, 23%),1fr))' : 'repeat(4, minmax(0, 1fr))', gap: 0.75 }}>
         {group.slots.map(slot => {
           const selected = slot.scheduled_start === start;
           const full = slot.available_table_count === 0;
@@ -128,13 +138,14 @@ export function ReservationSchedulePicker(props: Props) {
       </Box>
     </Box>)}
 
+    </>}
     {/* 하단 고정 버튼: 하단 메뉴 위에 붙는다. */}
-    <Box sx={{ position: 'fixed', left: 0, right: 0, bottom: 'calc(64px + env(safe-area-inset-bottom))', zIndex: 5, pointerEvents: 'none' }}>
-      <Box sx={{ maxWidth: 480, mx: 'auto', px: 2, pb: 1.5, pt: 1, bgcolor: '#fff', borderTop: `1px solid ${customerColors.border}`, pointerEvents: 'auto' }}>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75, minHeight: 18 }}>
-          {selectedSlot ? `${Number(serviceDate.slice(5, 7))}.${Number(serviceDate.slice(8))}(${weekdayOf(serviceDate)}) · ${timeLabel(selectedSlot.scheduled_start, timeZone)} · ${party}명 · 남은 테이블 ${selectedSlot.available_table_count}개` : '시간을 선택해 주세요.'}
-        </Typography>
-        <Button fullWidth variant="contained" disabled={busy || !storeName || !selectedSlot} onClick={onNext} sx={{ minHeight: 48, borderRadius: '10px', fontWeight: 800 }}>{busy ? '좌석 확인 중…' : changeFrom ? '변경할 좌석 선택' : '좌석 선택하기'}</Button>
+    <Box sx={embedded ? { mt: 1 } : { position: 'fixed', left: 0, right: 0, bottom: 'calc(64px + env(safe-area-inset-bottom))', zIndex: 5, pointerEvents: 'none' }}>
+      <Box sx={{ maxWidth: embedded ? 'none' : 480, mx: 'auto', px: embedded ? 0 : 2, pb: embedded ? 0 : 1.5, pt: embedded ? 0 : 1, bgcolor: '#fff', borderTop: embedded ? 'none' : `1px solid ${customerColors.border}`, pointerEvents: 'auto' }}>
+        {!embedded && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75, minHeight: 18 }}>
+          {selectedSlot ? `${Number(serviceDate.slice(5, 7))}.${Number(serviceDate.slice(8))}(${weekdayOf(serviceDate)}) · ${timeLabel(selectedSlot.scheduled_start, timeZone)} · ${party}명${embedded ? '' : ` · 남은 테이블 ${selectedSlot.available_table_count}개`}` : '시간을 선택해 주세요.'}
+        </Typography>}
+        <Button fullWidth variant="contained" disabled={busy || props.readOnly || !storeName || !selectedSlot || selectedSlot.available_table_count <= 0} onClick={onNext} sx={{ minHeight: 48, borderRadius: '10px', fontWeight: 800 }}>{busy ? '좌석 확인 중…' : changeFrom ? '변경할 좌석 선택' : '좌석 선택하기'}</Button>
       </Box>
     </Box>
   </Box>;

@@ -1,6 +1,7 @@
 """EatLog API entry point."""
 
 import os
+from typing import get_args
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -33,7 +34,7 @@ from .domains.store_waitlist_calls import router as store_waitlist_calls_router
 from .domains.store_visit_writes import router as store_visit_writes_router
 from .domains.store_operations import create_store_operations_router
 from .domains.store_onboarding import router as store_onboarding_router
-from .domains.store_staff import router as store_staff_router
+from .domains.store_staff import Role as StaffRole, router as store_staff_router
 from .domains.store_settings import router as store_settings_router
 from .domains.store_hours import pos_router as store_pos_hours_router, router as store_hours_router
 from .domains.store_layout import router as store_layout_router
@@ -86,7 +87,7 @@ app.include_router(create_store_operations_router(
     lambda role, permissions, action: (
         action in {"reservations.read", "waitlist.read", "visits.read"}
         and (role == "owner" or (
-            isinstance(permissions, dict)
+            role in get_args(StaffRole) and isinstance(permissions, dict)
             and permissions.get({"reservations.read": "reservations.manage",
                                  "waitlist.read": "reservations.manage",
                                  "visits.read": "visits.read"}[action]) is True

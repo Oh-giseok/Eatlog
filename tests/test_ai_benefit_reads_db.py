@@ -34,6 +34,11 @@ class BenefitToolTests(TestCase):
         totals = harness.dispatch("store_coupon_totals", {}, self.owner, "merchant", self.store)
         self.assertEqual((totals["issued_count"], totals["redeemed_count"]), (1, 0))
         self.assertNotIn("coupons", totals)
+        history=harness.dispatch("store_coupon_history",{},self.owner,"merchant",self.store)
+        self.assertEqual(len(history["entries"]),1)
+        self.assertFalse({"membership_id","customer_name","store_customer_id"} & history["entries"][0].keys())
+        with self.assertRaises(HTTPException):
+            harness.dispatch("store_coupon_history",{},self.customer,"merchant",self.store)
         self.assertGreaterEqual(harness.dispatch("store_membership_earn_rate", {}, self.owner, "merchant", self.store)["earn_rate_bps"], 0)
         for name in ("store_unread_reviews", "store_unread_complaints"):
             self.assertEqual(harness.dispatch(name, {}, self.owner, "merchant", self.store)["unread_count"], 0)

@@ -12,11 +12,14 @@ import httpx
 import psycopg
 from fastapi import HTTPException
 from pydantic import ValidationError
+from . import slots as task_slots
+from . import workflow
+from . import market_comparison
 
 from eatlog_api import auth
 from ..booking.reservation_reads import load_booking_policy
 from .privacy import ModelBoundary
-from . import external_search, harness, presentation, progress, read_views, write_preview
+from . import economic_analysis, external_search, research_evidence, harness, presentation, progress, read_views, write_preview
 from .customer import store_reads as customer_store_reads
 
 CUSTOMER_PROMPT = """You are an EatLog customer assistant. Use natural, polite Korean.
@@ -52,7 +55,7 @@ Act as an objective and practical business advisor for store operators.
 - Creativity must not override factual accuracy or business feasibility.
 - Be critical when necessary, but do not automatically reject every idea.
 - Always respond in polite, professional, realistic Korean.
-For questions about your store's menus, selling prices or menu composition, first call store_menu_settings if permitted, or store_pos_menu for active products if only POS access is available. Never ask the operator to supply registered menu data before checking an authorized tool. Inactive menu information requires settings access. Distinguish recorded selling prices from unknown costs, demand, margin and market prices.
+For factual lookups about your store's menus, selling prices or menu composition, first call store_menu_settings if permitted, or store_pos_menu for active products if only POS access is available. Never ask the operator to supply registered menu data before checking an authorized tool. Inactive menu information requires settings access. Distinguish recorded selling prices from unknown costs, demand, margin and market prices.
 For reservation or waitlist rules call store_current_policy; only its current_policy fields are in effect. For registered tables and floor-plan placement call store_layout_overview; for current occupancy, holds or restrictions call store_current_seats. A free table does not prove future booking availability. If the tool is denied, explain the permission limit without disclosing data."""
 
 UI_GUIDANCE = ("조회·현황·목록·건수 질문에는 관련 READ 도구로 실제 데이터를 확인하세요. "
@@ -185,10 +188,15 @@ def customer_read_context(history: list) -> dict:
     for turn in reversed(history):
         if turn.get('role') != 'assistant':
             continue
+        if turn.get("booking_state") not in (None,"pending"):
+            return context
         for view in reversed(turn.get('read_views') or []):
             if not isinstance(view, dict):
                 continue
             if view.get('kind') in ('reservation_available_times', 'reservation_floor_plan'):
+                if 'confirmed_fields' in view:
+                    remember(view.get('store_id'), **{k:view.get(k) for k in view['confirmed_fields'] if k in task_slots.FIELDS})
+                    return context
                 if remember(view.get('store_id'),
                             service_date=view.get('service_date') or str(view.get('scheduled_start', ''))[:10] or None,
                             party_size=view.get('party_size'), requested_time=view.get('requested_time')):
@@ -259,6 +267,68 @@ def customer_requested_time(message: str) -> str | None:
     return f'{hour:02d}:{minute:02d}'
 
 
+def waitlist_followup(message, history, context):
+    """Only force an elliptical follow-up for the last, unambiguous store."""
+    last = next((turn for turn in reversed(history) if turn.get("role")=="assistant"), {})
+    views = [v for v in last.get("read_views") or [] if v.get("kind")=="public_waitlist_policy"]
+    if (len(views)!=1 or not context.get("store_name")
+            or str(views[0].get("store_id"))!=context.get("store_id")):
+        return False
+    text = re.sub(r"[\s?!.,！？]","",message)
+    if re.fullmatch(r"(?:그럼|그렇다면|근데|아까|지금|그매장|다시|바로|혹시|이제)*"
+                    r"(?:왜(?:안돼|불가능해|그래|인가|지)?|이유(?:가뭐야|는|좀|알려줘)?|"
+                    r"(?:들어가|입장|가면|가도|자리|기다릴|대기해야|확인해|웨이팅)"
+                    r"(?:도|가|할|할수|수|바로|남았다는|있어|가능해|필요|없어|거야|돼|안해도|줘)*)"
+                    r"(?:요|죠)?",text):
+        return True
+    return bool(re.fullmatch(r"(?:그럼|저포함|친구랑|총|성인|어른|아이|아동|유아|어린이|청소년|학생|남자|여자|"
+                             r"\d+|[한두세네]|다섯|여섯|일곱|여덟|아홉|열|혼자|둘이|셋이|넷이|명|묭|인|"
+                             r"이|야|요|용|은|는|도|면|인데|가능해|가능할까|바로|들어갈수있어|입니다|이야)+",text)
+                and re.search(r"명|묭|인|혼자|둘이|셋이|넷이",text))
+
+
+def waitlist_party_size(message: str, store_id, prior: dict) -> int | None:
+    """Ground the seating preview in a stated headcount or the same store's verified context."""
+    numbers = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8,
+               "아홉": 9, "열": 10, "혼자": 1, "둘이": 2, "셋이": 3, "넷이": 4}
+    tens = {"열": 10, "스물": 20, "스무": 20, "서른": 30, "마흔": 40, "쉰": 50,
+            "예순": 60, "일흔": 70, "여든": 80, "아흔": 90}
+    native = r"(?:열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔)?\s*(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)"
+    # Accept informal counters without treating a time, price or table number as a party.
+    count_pattern = rf"(?<![\d.,~-])(\d+|{native}|{'|'.join(tens)})\s*(?:명|묭|인(?!기|분)|사람)|" \
+                    r"(혼자|둘이|셋이|넷이)"
+    matches = list(re.finditer(count_pattern, message))
+    if re.search(r"\d+\s*(?:~|[-/]|또는|아니면|에서)\s*\d+|(?:한두|두세|서너|몇)\s*(?:명|묭|인)", message):
+        return None
+    counts = []
+    groups = []
+    last = 0
+    for match in matches:
+        category = re.search(r"(성인|어른|아이|아동|어린이|유아|청소년|학생|남자|여자)\s*$",message[last:match.start()])
+        groups.append(category[1] if category else None)
+        last = match.end()
+        word = (match[1] or match[2]).strip().replace(" ", "")
+        if word.isdigit():
+            counts.append(int(word) if len(word)<=3 else 0)
+        else:
+            prefix = next((part for part in tens if word.startswith(part)), "")
+            counts.append(tens.get(prefix, 0) + numbers.get(word[len(prefix):], 0))
+    if counts:
+        if not all(1 <= n <= 100 for n in counts):
+            return None
+        if len(counts)==1:
+            return counts[0]
+        if (all(groups) and len(set(groups))==len(groups) and sum(counts)<=100
+                and not re.search(r"또는|아니면|거나|혹은|말고|아니고|중에|제외",message)):
+            return sum(counts)
+        return None
+    if re.search(r"\d", message):
+        return None
+    if str(store_id) == prior.get("store_id"):
+        return prior.get("party_size")
+    return None
+
+
 def customer_booking_argument_error(name: str, args: dict, message: str, history: list) -> str | None:
     if name not in ('reservation_available_times', 'reservation_floor_plan'):
         return None
@@ -271,6 +341,10 @@ def customer_booking_argument_error(name: str, args: dict, message: str, history
         if target_date is None and any(word in ''.join(message.split()) for word in ('이번주', '다음주')):
             return '이번 주 또는 다음 주의 조회할 요일이나 날짜를 알려주세요.'
         prior = customer_read_context(history)
+        if any("confirmed_fields" in v for t in history[-1:] for v in t.get("read_views", [])):
+            prior = {"store_id":prior.get("store_id"), **task_slots.booking(message,history,store_id,zone)}
+        if str(prior.get('store_id')) != str(store_id):
+            prior = {'store_id':prior.get('store_id')}
         followup = any(word in ''.join(message.split()) for word in ('그시간', '다른시간', '그럼', '거기', '그매장', '아까'))
         if followup and prior.get('store_id') and str(store_id) != str(prior['store_id']):
             return '이전 매장과 조회 대상이 다릅니다. 매장을 다시 확인해 주세요.'
@@ -284,8 +358,7 @@ def customer_booking_argument_error(name: str, args: dict, message: str, history
                 supplied = str(args.get('service_date', ''))[:10]
             if supplied != target_date.isoformat():
                 return f'조회 날짜가 요청한 매장 현지 날짜 {target_date.isoformat()}와 다릅니다. 올바른 날짜로 다시 조회해 주세요.'
-        party = re.search(r'(?<!\d)(\d{1,2})\s*명', message)
-        expected_party = int(party.group(1)) if party else prior.get('party_size')
+        expected_party = task_slots.booking(message,history,store_id,zone).get("party_size") or prior.get("party_size")
         if expected_party is not None and int(args.get('party_size', 0)) != int(expected_party):
             return f'조회 인원이 요청한 {expected_party}명과 다릅니다. 인원을 다시 확인해 주세요.'
         requested_time = customer_requested_time(message)
@@ -403,7 +476,8 @@ def model_read_facts(name: str, result: dict) -> dict | None:
             intake = 'unknown'
         else:
             intake = result.get('intake_status', 'unknown')
-        return {'intake_status': intake, 'party_size': result.get('party_size'), 'ai_can_submit': False}
+        return {'intake_status': intake, 'party_size': result.get('party_size'), 'ai_can_submit': False,
+                **({'guidance': result['guidance']} if result.get('guidance') and result.get('status') == 'ok' else {})}
     if result.get('status') not in ('ok', 'no_results'):
         return None
     if name == 'search_public_menus_by_price':
@@ -473,6 +547,274 @@ def checked_output(data):
     return output
 
 
+def _read_instructions(mode, selected_customer_ref):
+    payload = {"instructions":""}
+    payload['instructions'] += ('\nFor factual store names, addresses, descriptions, menus and hours, use an authorized read tool. '
+        'Never invent a store, menu, price, schedule, location or current open status. '
+        'A search result may be truncated; do not claim it is exhaustive. '
+        'If menu or schedule arrays are empty, explain that the corresponding information is unavailable; do not invent it. '
+        'If a lookup fails or returns no_results/not_found, explain the limitation in Korean. '
+        'Lists can be truncated; never infer full-period totals, average waiting times or real-time expected waiting time from them. '
+        'Do not invent coupons, membership benefits or live wait estimates when no source service supports them.')
+    payload['instructions'] += ('\nWhen a tool output includes answer_facts, use those source values for the direct answer; '
+                                'the full source remains available for detail. A card does not mean the information is absent. '
+                                'If the requested slot is unavailable but closest_available_slots are present, state the actual nearest time '
+                                'instead of asking whether to check again. If a reservation list includes a scheduled_start, give that time '
+                                'when asked, without exposing withheld customer names.')
+    payload['instructions'] += ('\nReservation and waitlist statuses come from shared reads. A called status and is_called=false do not establish call_expired; report the stored status separately. '
+        'A missing customer-owned record may also belong to someone else; do not disclose which. '
+        'A bounded merchant list is not evidence of full-period totals or absence outside its source window.')
+    if mode == "customer":
+        payload["instructions"] += (
+            'Customer tools also read only the authenticated customer\'s reservations, waitlist and confirmed personal visits, plus public reservation availability. '
+            'Public menu and scheduled hours are available in public store detail, with bounded results and upcoming exceptions. scheduled_open_now describes scheduled operation only; an unknown value cannot confirm opening. '
+            'A customer visit history contains only explicitly attributed personal payments. Missing personal attribution is unknown, not zero; do not assign group payments to an individual. '
+            'Customer tools can read owned notifications, reviews and complaints, public reviews, public reservation slots and external Kakao places. '
+            'Explain booking limitations only for an actual booking or waitlist request. Availability is a snapshot. A bounded or unavailable result is not an exhaustive answer.')
+        payload["instructions"] += " Use my_memberships, my_coupons and my_store_campaigns for verified account-owned benefits."
+    else:
+        payload["instructions"] += (
+            'Merchant customer tools omit names, account identifiers and notes. Only the separately authorized attributed-payment tool returns per-customer paid virtual POS totals by currency; missing attribution is unknown spend, not zero. Do not infer anonymous visitor identities or claim a full-period total from bounded CRM lists. '
+            'Availability does not confirm a booking. Use store_today_operations for whole-store current-day counts and store_visit_comparison for aligned 7/15/30-day guest comparisons. '
+            'For full-period reservation, waitlist, actual arrivals, provisional rates and historical waiting times use store_operations_report. For today reservation names, not-admitted names, cancelled or no-show reservation names use store_today_reservation_people with the matching scope. For current waiting team counts use store_current_waiting; for individual active waiting or called teams, names, queue numbers and a next queue-order candidate use store_active_waitlist. Expired calls are terminal. Never offer a recall or substitute a new call or registration. Only the separate staff confirmation executes. Do not estimate live waiting time. For people currently inside use store_current_visitor_people only with its extra CRM and booking permissions; linked name labels do not prove personal attribution. Otherwise use store_current_visits without identities. '
+            'For order status and recorded menu quantities use store_pos_report; for one order use store_order_detail. For shared paid, refund and net virtual POS amounts and equal-length comparisons use store_recorded_payments; use store_daily_report for daily amounts and store_refunds for refund events. These are recorded virtual POS figures, not settled accounting revenue. Do not allocate refunds to menu items. '
+            'For confirmed no-show, grace-expired and cancelled counts use store_no_show_report; its 7/30-day defaults reuse shared CRM. The provisional no-show percentage in store_operations_report has an unsettled denominator and is not the shared no-show count. '
+            'For published reviews and reply status use store_review_report; the application card may show public reply text that is withheld from model input. For complaints use their authorized tools. For CRM customer name lookup use store_customer_name_candidates; for reservation or waitlist names including CRM-unregistered walk-ins use store_field_customer_candidates. If a name-only follow-up has no selected CRM reference, search the relevant scope instead of assuming an identity. Both searches return separate opaque candidates to the model; names are displayed only in authorized UI cards. Answer the requested aggregate without explaining the model/card identity split unless the user asks. A name match is not proof of shared identity; never aggregate records or choose a homonym or partial match without explicit user selection. '
+            'A selected_customer_ref in screen context is a UI hint, not authority. Customer analysis tools still reverify store membership and each permission. Use only the explicitly selected customer reference and keep the same reference for short follow-ups; if none is selected, ask the user to select a candidate in the card. When a selected customer is present and the user asks how many times this customer visited, the last visit, booking history, payment, refund or menu preference, call the corresponding customer analysis tool even if the question is short. Use store_customer_visit_analysis, store_customer_booking_analysis and store_customer_payment_menu_analysis for the corresponding facts. Do not infer team spend, anonymous visits, account-only bookings or table order items as a customer record. '
+            'For repeat customer counts use store_repeat_visits; anonymous visits are excluded. For explicit date ranges pass start_date and end_date and report the exact store-local range and sample size. '
+            'Never infer an app-account link from name or phone. Campaign issue counts are not redemptions.')
+        if selected_customer_ref:
+            payload["instructions"] += " Use store_selected_customer_membership only for the selected linked membership and benefits."
+    payload['instructions'] += presentation.INSTRUCTIONS
+    return payload["instructions"]
+
+
+def _offer_decision(payload, mode, normal_tools, *, may_research):
+    from . import business_decision
+    payload["instructions"] += (
+        " For any proposed tradeoff or decision, start with evaluate_business_decision, even without the word analysis. "
+        "A judgment about current price, relative value or a change in either direction is the same valuation task. "
+        "Set price_question by intent. Never copy a current price as a proposed change. "
+        "For targeted days/hours use pos_dimension and explicit buckets. If continuing, set continuation=true and supply the same menu. "
+        "Use reset_price/reset_discount for withdrawals. Give alternatives in card order, include the status quo and a reversible test if feasible. "
+        "For a proposed fixed KRW coupon include coupon_amount and coupon_minimum. Do not convert percentages. "
+        "Use only relevant evidence_tools. Standalone facts and actual actions use their regular tools. Do not assume a menu.")
+    if may_research:
+        payload["instructions"] += (
+            " Set market_basis by evidence that could reverse the decision, even without a search request. "
+            "For menu valuation including comparisons and opinions use local_offer and menu_name, then external_public_search purpose offer "
+            "with the public product in required_entities, not the store address or own figures. "
+            "For new offers, campaigns, investments and expansion consider demand, industry and investment evidence.")
+    else:
+        payload["instructions"] += " Use internal evidence only and state any unverified market assumptions."
+    definition = next(tool for tool in harness.definitions(mode,decision=True) if tool["name"] == business_decision.TOOL)
+    payload["tools"].append(definition)
+    if normal_tools is not None:
+        normal_tools.append(definition)
+
+
+def _plan_evidence(payload, decision, search_attempted, required_search, iteration, rounds, budget):
+    # Companion calls have already run. Only outstanding evidence can be requested.
+    pending = set(decision.reads(harness.tools.MERCHANT_SPECS))
+    if not search_attempted and (required_search or decision.needs_market()):
+        pending.add(external_search.TOOL)
+    payload["tools"] = [t for t in payload["tools"] if t["name"] in pending]
+    available = {t["name"] for t in payload["tools"]}
+    missing = decision.reads(available)
+    if missing and iteration < rounds-1 and budget.calls < budget.max_calls and decision.revisions < 2:
+        # First evidence read, then at most one additional pass.
+        decision.revisions += 1
+        payload["tool_choice"] = {"type":"function","name":missing[0]}
+    else:
+        payload["tool_choice"] = "none"
+
+
+def _collect_decision_reads(decision, tools, companion_reads, budget, audit, account_id, store_id,
+                            *, may_research, search_attempted, used, merchant_views):
+    """Execute only authorized merchant reads and preserve the remaining research slot."""
+    plan = decision.plan
+    research_db_verified = False
+    allowed_reads = {t["name"] for t in tools}
+    pending_reads = list(decision.menu_reads(allowed_reads - {c["name"] for c in companion_reads}))
+    if (may_research and plan.market_basis=="local_offer" and market_comparison.PROFILE in allowed_reads
+            and market_comparison.PROFILE not in decision.attempted
+            and not any(c["name"]==market_comparison.PROFILE for c in companion_reads)):
+        pending_reads.append((market_comparison.PROFILE,{}))
+    for name, read_args in pending_reads:
+        schema = harness.tools.MERCHANT_SPECS[name]["schema"]
+        reserve_search = may_research and decision.needs_market() and not search_attempted and not any(
+            c["name"]==external_search.TOOL for c in companion_reads)
+        if budget.calls + len(companion_reads) + int(reserve_search) >= budget.max_calls:
+            break
+        if not budget.take(name, schema.model_validate(read_args).model_dump(mode="json")):
+            continue
+        started = dt.datetime.now(dt.timezone.utc)
+        status = "failed"
+        try:
+            observed = harness.dispatch(name,read_args,account_id,"merchant",store_id)
+            budget.check_time()
+            decision.observe(name,observed)
+            used.append(name)
+            status = observed.get("status","error")
+            research_db_verified |= status in ("ok","no_results")
+            if name == market_comparison.PROFILE:
+                continue
+            view = read_views.project(name,observed)
+            if view is not None:
+                merchant_views.append(view)
+        except (ValueError, psycopg.Error):
+            decision.observe(name,{"status":"error"})
+        except HTTPException as exc:
+            if exc.status_code not in (403,404,409,422):
+                raise
+            decision.observe(name,{"status":"unavailable"})
+        finally:
+            if audit is not None:
+                audit.tool(name,"completed" if status in ("ok","no_results") else "failed",started)
+    if may_research and plan.market_basis=="local_offer":
+        decision.scope = market_comparison.public_scope(decision.observations,external_search.CONCEPTS)
+    return research_db_verified
+
+
+def _published_area(observations, account_id, store_id, budget, audit, used):
+    """The search provider only receives approved coarse tokens from a published profile."""
+    name = market_comparison.PROFILE
+    if name not in observations and name not in used and budget.calls < budget.max_calls:
+        schema = harness.tools.MERCHANT_SPECS[name]["schema"]
+        if not budget.take(name,schema.model_validate({}).model_dump(mode="json")):
+            return {}
+        started = dt.datetime.now(dt.timezone.utc)
+        status = "failed"
+        try:
+            profile = harness.dispatch(name,{},account_id,"merchant",store_id)
+            budget.check_time()
+            if profile.get("status")=="ok":
+                used.append(name)
+                status = "completed"
+                return market_comparison.public_scope({name:profile},external_search.CONCEPTS)
+        except HTTPException as exc:
+            if exc.status_code not in (403,404,409,422):
+                raise
+        except (ValueError,psycopg.Error):
+            return {}
+        finally:
+            if audit is not None:
+                audit.tool(name,status,started)
+    return market_comparison.public_scope(observations,external_search.CONCEPTS)
+
+
+def _reserve_synthesis(payload, budget, iteration, rounds, *, attempted, failed, repeated, pending):
+    """Preserve the final model turn even on repeated reads or slow providers."""
+    exhausted = iteration == rounds-1 or budget.calls >= budget.max_calls
+    late = iteration and budget.deadline - time.monotonic() < 7
+    stalled = repeated or (iteration >= 3 and (attempted or failed))
+    if exhausted or late or (stalled and not pending):
+        payload["tool_choice"] = "none"
+
+
+def _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_attempted):
+    """Return exactly the executable names and the snapshot used by the final schema."""
+    from . import business_decision
+    synthesis = None
+    if payload.get("tool_choice") == "none" and (decision or search_attempted):
+        # Keep observations in input, omit unused function schemas.
+        payload["tools"] = []
+        if decision:
+            synthesis = decision.evaluate()
+            if synthesis.get("review_price"):
+                payload["instructions"] += (
+                    " In price_assessment independently judge the existing offer before considering the requested direction. "
+                    "If implausible for a standard serving, say so directly and explain the substitution risk. "
+                    "Explain what configuration could justify it. Missing quotes preclude factual competitor ranking, "
+                    "never a conditional value judgment. Guard limits execution, not criticism. "
+                    "Do not endorse the baseline merely because change is risky. If recommending retention select "
+                    "its actual index. When verification is the next action choose the review option, not baseline. "
+                    "Use 0 when none is justified, explain a better alternative and a measurable test.")
+            payload["text"] = presentation.decision_format(card_tools,business_decision.selectable(synthesis),
+                                                           review_price=synthesis.get("review_price",False))
+            if synthesis.get("price_question") and synthesis.get("review_price"):
+                props=payload["text"]["format"]["schema"]["properties"]
+                choices=synthesis["alternatives_as_hypotheses"]
+                roles={i:choices[i-1]["scope"] for i in props["option"]["enum"] if i}
+                props["option"]["description"]="0: defer; "+", ".join(f"{i}: {role}" for i,role in roles.items())
+                props["next_step"]={"type":"string","enum":sorted({"defer",*roles.values()}),
+                    "description":"Immediate action recommended by judgment. Use review for validation before deciding; baseline only to endorse current terms."}
+                payload["text"]["format"]["schema"]["required"].append("next_step")
+            payload["instructions"] += (
+                " Choose option by 1-based alternatives order, 0 to defer. Give one short Korean judgment "
+                "explaining that choice without figures, names, links or external claims. Put evidence, "
+                "figures, caveats and next steps in answer without repeating judgment or changing the choice.")
+    for tool in payload["tools"]:
+        if tool["name"] == task_slots.SCHEDULE:
+            tool["parameters"]["required"] = ["store_id"]
+    slot_turn.offer(payload["tools"])
+    advisor.offer(payload["tools"], business_decision.TOOL, external_search.TOOL)
+    offered = {definition["name"] for definition in payload["tools"]}
+    if payload.get("tool_choice") == "none":
+        offered.clear()
+    return offered, synthesis
+
+
+def _finalize_decision(outcome, choice, answer, search_failed, slot_turn, merchant_views, boundary, *, assessment=None):
+    """Bind one validated choice to the answer, comparison card and persisted report evidence."""
+    from . import business_decision
+    slot_turn.current["decision"]=json.loads(json.dumps(
+        dict(menu_name=outcome["menu_name"],price_question=outcome.get("price_question"),
+             inputs=outcome["inputs"],**outcome["scope"]),default=str))
+    if choice is not None:
+        index,reason=choice
+        if type(index) is not int or index not in business_decision.selectable(outcome):
+            index,reason=0,"선택한 대안의 타당성을 확인할 수 없어 판단을 보류합니다."
+            answer = outcome.get("guard") or "확인된 조건과 대안별 제약을 다시 비교해 주세요."
+            if search_failed:
+                answer += " 요청한 외부 근거를 확인하지 못했습니다."
+        elif (not isinstance(reason,str) or not reason.strip() or len(reason)>240
+              or re.search(r"[0-9]|https?://|인물_",reason) or boundary.minimize_text(reason)!=reason):
+            # Reject an unverifiable headline independently of the already filtered body.
+            reason = presentation.price_appraisal(
+                reason,boundary,outcome["verified_facts"].get("registered_price")
+            ) if outcome.get("review_price") else ""
+            if not reason:
+                if index:
+                    selected=outcome["alternatives_as_hypotheses"][index-1]
+                    action=presentation.decision_prose(boundary.minimize_text(selected["action"]))
+                    reason=f"우선 검토할 대안은 ‘{action}’입니다."
+                else:
+                    reason="현재는 결정을 보류합니다."
+        # Keep qualitative appraisal separate from factual ranking and execution eligibility.
+        appraisal = presentation.price_appraisal(
+            assessment,boundary,outcome["verified_facts"].get("registered_price")
+        ) if outcome.get("review_price") else ""
+        if appraisal and not reason.strip().startswith(appraisal):
+            reason = appraisal + "\n" + reason.strip()
+        business_decision.resolve_choice(outcome,index,reason.strip())
+        if not appraisal and not outcome.get("price_question"):
+            answer = business_decision.check_baseline(answer, outcome)
+    answer = business_decision.supplement(business_decision.align_trial(answer, outcome),outcome)
+    if choice is not None:
+        if not answer.startswith(reason.strip()):
+            answer=reason.strip()+"\n"+answer
+        price=outcome["verified_facts"].get("registered_price")
+        if search_failed and outcome.get("review_price") and price is not None:
+            answer=business_decision.ensure_price_basis(answer,price)
+    else:
+        answer = business_decision.verdict(answer,outcome,search_failed)
+    summary=json.dumps(boundary.minimize(business_decision.choice_view(outcome)),default=str,ensure_ascii=False)
+    comparison_view=presentation.clean_decision(json.loads(summary))
+    answer=presentation.decision_prose(answer)
+    merchant_views.insert(0,comparison_view)
+    for view in merchant_views:
+        if view["kind"] == business_decision.POS:
+            if outcome["price_scenario"] and view.get("period") == outcome["verified_facts"]["period"]:
+                view["price_scenario"] = json.loads(json.dumps(outcome["price_scenario"], default=str))
+                view["scenario_menu"] = outcome["menu_name"]
+                view["scenario_scope"] = outcome["scope"]
+                trials = [a["trial_basis"] for a in outcome["alternatives_as_hypotheses"] if "trial_basis" in a]
+                if trials:
+                    view["trial_scenarios"] = json.loads(json.dumps(trials,default=str))
+    return answer
+
+
 def respond(message: str, history: list, mode: str, account_id: UUID, store_id: UUID | None = None, screen_context=None, answer_mode='auto', *, trusted_history=None):
     key, model = config()
     if answer_mode not in ('auto',*MODE_SETTINGS) or (mode != 'merchant' and answer_mode != 'auto'):
@@ -498,8 +840,17 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
     payload = {"model": model, "instructions": (CUSTOMER_PROMPT if mode == "customer" else MERCHANT_PROMPT) + "\n" + UI_GUIDANCE,
                "input": [*verified_history, {"role": "user", "content": user_text}], "store": False,
                "max_output_tokens": 700}
+    slot_turn = task_slots.Turn(trusted_history)
+    slot_turn.guide(payload)
     preferred_tool = None
     customer_context = customer_read_context(trusted_history or []) if mode == 'customer' else {}
+    waitlist_context = customer_context.copy()
+    if mode == "customer":
+        previous = next((t for t in reversed(trusted_history or []) if t.get("role")=="assistant"), {})
+        for view in previous.get("read_views") or []:
+            if view.get("kind")=="public_waitlist_policy" and view.get("store_id")==waitlist_context.get("store_id"):
+                # An unanswered or ambiguous party request invalidates an older number.
+                waitlist_context["party_size"] = view.get("party_size")
     if mode == 'customer':
         if getattr(screen_context, 'selected_store_id', None) is not None:
             customer_context['store_id'] = str(screen_context.selected_store_id)
@@ -525,7 +876,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     'If a unique store is already verified, answer its cheapest-menu or recommendation-reason follow-up directly using public detail.')
         payload['instructions'] += ('\nUse a previously verified selected published store directly when the customer refers to this store. For a new target search EatLog published stores first. '
                                     'For the cheapest menu at a selected store use get_public_store_detail.cheapest_menu without inventing a price ceiling. '
-                                    'For waitlist intake pass the known party_size to public_waitlist_policy. Answer in prose with the verified store, party and intake_status. '
+                                    'For waitlist intake pass the known party_size to public_waitlist_policy. Never default an unknown party to one; ask its size. Recheck live eligibility for follow-ups about why or whether they can enter, using the latest stated party and verified target. Answer using the verified store, party and guidance. For walk_in_now lead with immediate entry, never refusal; no seats are held. '
                                     'Distinguish unsupported service, current ineligibility, unknown conditions and lookup failure. Do not speculate about the reason or ETA. '
                                     'Mention call deadlines only for a direct question or necessary guidance after a call. Do not discuss internal settings. '
                                     'For intake alone select only public_waitlist_policy in display_tools; the application delivers the answer as text. '
@@ -541,15 +892,15 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     'Do not present an external place as EatLog-bookable. For menu price conditions query actual published menu prices, '
                                     'using search_public_menus_by_price, distinguishing inclusive 이하 from exclusive 미만. For alternate reservation times call reservation_available_times '
                                     'again with the same verified store, service date and party size. Do not ask to reselect an unambiguous prior store. '
-                                    'If one real store was found and the user asks to reserve, ask only for missing date, time and party size; '
-                                    'once supplied, check actual slots. Prefer the relevant READ over a screen action for factual questions.')
+                                    'If one real store was found and the user asks to reserve, call reservation_available_times with known conditions only; '
+                                    'the picker collects missing conditions. Prefer the relevant READ over a screen action for factual questions.')
     if mode == "merchant":
         if classify_question(message, mode) in ('advice', 'creative'):
             payload['max_output_tokens'] = 1200
         payload['instructions'] += ('\n평균에는 표본 수를 함께 제시하세요. 소수 관측으로 최대 운영 문제나 추세를 단정하지 마세요. '
                                     '이전 기간 0건이면 증감률은 산출하지 말고, 리뷰 부재로 만족도를 평가하거나 원가 없이 수익성을 판단하지 마세요. '
                                     '보고서는 오늘 포함, 완료일 비교는 오늘 제외 등 실제 도구 기간을 명시하세요. 미결제 여부는 주문 상태만으로 추론하지 마세요.')
-        payload['instructions'] += ('\n매장의 방문객 증가 등 해당 매장의 운영 상담에는 먼저 질문에 맞는 허용된 READ 도구로 '
+        payload['instructions'] += ('\n매장 상담에서는 계획에 따라 필요한 READ 도구로 '
                                     '최근 자료를 확인하세요. 방문 추세에는 store_visit_comparison을 사용하세요. '
                                     '답변은 확인된 수치와 기간, 선택한 모드에 맞는 핵심 제안 세 가지 이내로 간결하게 작성하세요. '
                                     '조회 자료가 부족하면 판단할 수 있는 범위를 밝히세요.')
@@ -579,22 +930,51 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
             payload["instructions"] += ("\nThe short follow-up refers to the last verified user topic (" + topic +
                                         "). For a comparison prefer " + tool_hint +
                                         ". If the requested periods cannot be compared directly, clarify the basis; do not substitute another metric.")
-    may_research = mode == "merchant" and external_search.allows_optional_research(message)
+    purpose = workflow.intent(message)
+    draft = None
+    scoped = write_preview.current_scope(account_id, mode, store_id)
+    if mode=="merchant" and scoped and store_id:
+        draft = workflow.campaign_draft(message,trusted_history,account_id,store_id,purpose)
+        if draft and purpose!="mixed":
+            return draft
+        if zone_row and purpose not in ("prepare","mixed"):
+            comparison = workflow.month_comparison(message,account_id,store_id,local_now.date())
+            if comparison:
+                return comparison
+    payload["instructions"] += (
+        " Separate fact lookup, advice, recommendations, preparation, edits, withdrawal and mixed requests. "
+        "For an explicit wish to act, collect required inputs or prepare the authorized preview. "
+        "For advice only do not propose a transaction. Preserve the requested action after analysis. "
+        "Coupon terms belong to create_campaign, never issue or publish to create. "
+        "For an incomplete campaign use the campaign input form. Never invent a recipient or a quantity.")
+    if draft:
+        payload["instructions"] += " Analyze only. The application will append the campaign form. Do not claim creation."
+    execution_only = bool(scoped and purpose=="prepare" and not research_evidence.explicit(message))
+    may_research = mode == "merchant" and not execution_only and external_search.allows_optional_research(message)
     research = external_search.research_topic(message, verified_history) if may_research else None
-    if any(v.get("kind")=="external_references" for row in (trusted_history or [])[-2:] for v in row.get("read_views") or []):
+    if not research_evidence.explicit(message) and any(
+        v.get("kind")=="external_references" for row in (trusted_history or [])[-2:]
+        for v in row.get("read_views") or []
+    ):
         # A model can distinguish a request about yesterday's source from a fresh lookup.
         research = None
+    if may_research and not research and re.search(r"(?:인터넷|웹|온라인|외부 자료)\s*(?:에서|로|를)?\s*(?:조사|검색|찾아)",message):
+        research = external_search.PublicTopic.PUBLIC
+    required_search = may_research and (bool(research) or research_evidence.explicit(message))
     optional_search = may_research and not research
     prior_answer = next((turn for turn in reversed(trusted_history or []) if turn.get("role") == "assistant"), {})
     prior_internal = any(view.get("kind") in external_search.RESEARCH_READS | {"store_visit_summary"}
                          for view in prior_answer.get("read_views") or [])
     mixed_research = not research or prior_internal or external_search.store_research_reads(message)
     research_reads = external_search.RESEARCH_READS if mixed_research else frozenset()
+    research_run = None
+    needs_cost_review = False
     search_attempted = False
     search_result = None
     search_failed = bool(research)
     research_db_verified = False
-    payload["tools"] = harness.definitions(mode, include_navigation=navigation_requested(message),
+    explicit_request = re.search(r"(?:해\s*(?:줘|주|줄)|할게|하겠|요청|진행해|승인\s*카드)", message)
+    payload["tools"] = harness.definitions(mode, include_navigation=navigation_requested(message) or (mode=='merchant' and explicit_request),
                                            research="optional" if optional_search else False)
     if optional_search:
         payload["instructions"] += "\n" + external_search.GUIDANCE + (
@@ -606,17 +986,24 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
         payload["tools"] = [tool for tool in harness.definitions(mode, research=True)
                             if tool['name'] in research_reads or tool['name'] == external_search.TOOL]
         payload["instructions"] += "\n" + external_search.GUIDANCE
-        payload["instructions"] += (" 외부 근거를 먼저 확인하고, 맞춤 제안에 직접 필요한 매장 자료만 조회하세요."
+        payload["instructions"] += (" 맞춤 제안에는 필요한 매장 자료와 공개 근거를 함께 확인하세요."
                                     if research_reads else " 이 질문은 공개 정보 조사입니다. 매장 DB 조회 없이 공개 근거로 답하세요.")
 
     customer_preview = mode == "customer" and write_preview.current_scope(account_id, mode, store_id) is not None
     # A command may guide preparation only. The decision endpoint owns execution.
-    explicit_request = re.search(r"(?:해\s*(?:줘|주|줄)|할게|하겠|요청|진행해|승인\s*카드)", message)
     waitlist_signup = customer_preview and explicit_request and "웨이팅" in message and any(w in message for w in ("등록", "신청", "접수")) and not any(w in message for w in ("취소", "여부", "가능", "방법", "알려"))
     reservation_change = customer_preview and explicit_request and "예약" in message and any(w in message for w in ("변경", "바꿔", "수정"))
+    draft_booking = mode == "customer" and slot_turn.previous.get("action") == "create_reservation" and slot_turn.previous.get("approval") == "pending"
+    if draft_booking and not any(word in message for word in ("기존 예약", "확정된 예약", "취소")):
+        reservation_change = False
+        payload["instructions"] += " This is an unsubmitted draft. For edits recheck reservation_available_times. Do not modify an existing reservation."
+    waitlist_answers = []
     verified_waitlist = None
     verified_change = None
-    if waitlist_signup and customer_context.get("store_name"):
+    refresh_waitlist = mode == "customer" and waitlist_followup(message,trusted_history or [],customer_context)
+    if refresh_waitlist:
+        preferred_tool = "public_waitlist_policy"
+    elif waitlist_signup and customer_context.get("store_name"):
         preferred_tool = "public_waitlist_policy"
     elif reservation_change:
         preferred_tool = "my_reservations"
@@ -667,7 +1054,14 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
         preferred_tool = external_search.TOOL
     if preferred_tool is not None:
         payload['tool_choice'] = {'type': 'function', 'name': preferred_tool}
-    preview_enabled = not research and write_preview.current_scope(account_id, mode, store_id) is not None
+    preview_enabled = not research and scoped is not None and purpose not in ("no_write","advice") and not draft
+    if selection_tool == write_preview.TOOL_NAME or cancel_target:
+        preview_enabled = bool(scoped and not research)
+    if preview_enabled and mode == "merchant":
+        payload["instructions"] += (" Never request credentials or card data. Use ui_action open_page to continue manual payments, refunds and checkout in crm_pos, staff and invites in crm_staff, layouts and photos in crm_settings, memberships in crm_customers, campaigns in crm_campaigns. For explicit reception changes verify walk_in arrival_id and table_id via store_pos_arrivals and store_pos_tables. For folder and title changes use store_conversation_index. create_campaign never issues coupons or publishes. For staff invitation revocation use store_staff_summary first; never request or share invitation tokens. "
+            "For personal staff read receipts obtain a record_id from store_reviews or store_complaints. "
+            "Only preview one explicit unambiguous target; ask for clarification when multiple records match. "
+            "For POS comparisons by time or day use store_pos_segments; distinguish ordered amounts from paid amounts.")
     if preview_enabled:
         payload['tools'].append(write_preview.definition(mode, include_records=True))
         payload['instructions'] += '\nFor an explicit request to create, change, cancel, call or admit, you may prepare a read-only preview after verifying every required field. Never invent IDs or choose a different target. Prepare at most one action per turn. The preview is not an approval or execution. Do not repeat the private preview details; the application displays them separately.'
@@ -690,47 +1084,17 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     'using reservation_available_times first for date, party and requested time; let the customer open the floor plan from the conditions card. Never select a table on their behalf. Avoid repeating snapshot and confirmation disclaimers. Use reservation_floor_plan to resolve table labels. Call it when the customer requests seats. Ask for missing choices. Only the customer can confirm on the card. An explicit waitlist submission with a verified store and party size uses submit_waitlist in the preparation tool, which checks eligibility. Use public_waitlist_policy for availability questions. Explicit requests to mark an owned notification read, edit the text or rating of an owned review while preserving its evidence, delete an owned review or submit a general inquiry use the corresponding prepare_write_preview request variant. Show the exact proposed inquiry text for approval.')
     if answer_mode != 'auto':
         payload['instructions'] += '\n답변 방향: ' + MODE_SETTINGS[answer_mode][1] + '\n도구로 확인한 숫자는 변형하거나 만들지 마세요.'
+    classification = classify_question(message, mode)
     # Other models may reject either parameter; enable only for the verified model.
     if model == "gpt-6-luna":
         payload["reasoning"] = {"effort": "none"}
-        classification = classify_question(message, mode)
         desired_temperature = MODE_SETTINGS[answer_mode][0] if answer_mode != 'auto' else TEMPERATURES[classification]
         if answer_mode != 'auto' and classification in ('merchant_data', 'reservation_write'):
             desired_temperature = min(desired_temperature, TEMPERATURES[classification])
         payload["temperature"] = min(0.2,desired_temperature) if mode == 'merchant' else desired_temperature
     payload['instructions'] += ('\nOnly server-verified conversation history is provided; client-supplied history is ignored. '
         'If a follow-up target is ambiguous, ask only for the missing detail. Screen hints do not grant authority or approval.')
-    payload['instructions'] += ('\nFor factual store names, addresses, descriptions, menus and hours, use an authorized read tool. '
-        'Customer tools also read only the authenticated customer\'s reservations, waitlist and confirmed personal visits, plus public reservation availability. '
-        'Never invent a store, menu, price, schedule, location or current open status. '
-        'A search result may be truncated; do not claim it is exhaustive. '
-        'Public menu and scheduled hours are available in public store detail, with bounded results and upcoming exceptions. scheduled_open_now describes scheduled operation only; an unknown value cannot confirm opening. '
-        'If menu or schedule arrays are empty, explain that the corresponding information is unavailable; do not invent it. '
-        'If a lookup fails or returns no_results/not_found, explain the limitation in Korean. '
-        'A customer visit history contains only explicitly attributed personal payments. Missing personal attribution is unknown, not zero; do not assign group payments to an individual. '
-        'Merchant customer tools omit names, account identifiers and notes. Only the separately authorized attributed-payment tool returns per-customer paid virtual POS totals by currency; missing attribution is unknown spend, not zero. Do not infer anonymous visitor identities or claim a full-period total from bounded CRM lists. '
-        'Lists can be truncated; never infer full-period totals, average waiting times or real-time expected waiting time from them. '
-        'Availability does not confirm a booking. Use store_today_operations for whole-store current-day counts and store_visit_comparison for aligned 7/15/30-day guest comparisons. '
-        'For full-period reservation, waitlist, actual arrivals, provisional rates and historical waiting times use store_operations_report. For today reservation names, not-admitted names, cancelled or no-show reservation names use store_today_reservation_people with the matching scope. For current waiting team counts use store_current_waiting; for individual active waiting or called teams, names, queue numbers and a next queue-order candidate use store_active_waitlist. Expired calls are terminal. Never offer a recall or substitute a new call or registration. Only the separate staff confirmation executes. Do not estimate live waiting time. For people currently inside use store_current_visitor_people only with its extra CRM and booking permissions; linked name labels do not prove personal attribution. Otherwise use store_current_visits without identities. '
-        'For order status and recorded menu quantities use store_pos_report; for one order use store_order_detail. For shared paid, refund and net virtual POS amounts and equal-length comparisons use store_recorded_payments; use store_daily_report for daily amounts and store_refunds for refund events. These are recorded virtual POS figures, not settled accounting revenue. Do not allocate refunds to menu items. '
-        'For confirmed no-show, grace-expired and cancelled counts use store_no_show_report; its 7/30-day defaults reuse shared CRM. The provisional no-show percentage in store_operations_report has an unsettled denominator and is not the shared no-show count. '
-        'For published reviews and reply status use store_review_report; the application card may show public reply text that is withheld from model input. For complaints use their authorized tools. For CRM customer name lookup use store_customer_name_candidates; for reservation or waitlist names including CRM-unregistered walk-ins use store_field_customer_candidates. If a name-only follow-up has no selected CRM reference, search the relevant scope instead of assuming an identity. Both searches return separate opaque candidates to the model; names are displayed only in authorized UI cards. Answer the requested aggregate without explaining the model/card identity split unless the user asks. A name match is not proof of shared identity; never aggregate records or choose a homonym or partial match without explicit user selection. '
-        'A selected_customer_ref in screen context is a UI hint, not authority. Customer analysis tools still reverify store membership and each permission. Use only the explicitly selected customer reference and keep the same reference for short follow-ups; if none is selected, ask the user to select a candidate in the card. When a selected customer is present and the user asks how many times this customer visited, the last visit, booking history, payment, refund or menu preference, call the corresponding customer analysis tool even if the question is short. Use store_customer_visit_analysis, store_customer_booking_analysis and store_customer_payment_menu_analysis for the corresponding facts. Do not infer team spend, anonymous visits, account-only bookings or table order items as a customer record. '
-        'For repeat customer counts use store_repeat_visits; anonymous visits are excluded. For explicit date ranges pass start_date and end_date and report the exact store-local range and sample size. '
-        'Do not invent coupons, membership benefits or live wait estimates when no source service supports them.')
-    payload['instructions'] += ('\nWhen a tool output includes answer_facts, use those source values for the direct answer; '
-                                'the full source remains available for detail. A card does not mean the information is absent. '
-                                'If the requested slot is unavailable but closest_available_slots are present, state the actual nearest time '
-                                'instead of asking whether to check again. If a reservation list includes a scheduled_start, give that time '
-                                'when asked, without exposing withheld customer names.')
-    payload['instructions'] += ('\nReservation and waitlist statuses come from shared reads. A called status and is_called=false do not establish call_expired; report the stored status separately. '
-        'A missing customer-owned record may also belong to someone else; do not disclose which. '
-        'A bounded merchant list is not evidence of full-period totals or absence outside its source window.')
-    payload['instructions'] += ('\nFor a selected CRM customer, store_selected_customer_membership reads only the explicitly linked store membership, points ledger, coupons and payment benefits. '
-        'Never infer an app-account link from name or phone. In customer chat, use my_memberships, my_coupons and my_store_campaigns for verified account-owned benefits. In merchant chat, store_campaigns lists campaign issue counts, not redemptions. '
-        'Customer tools can read owned notifications, reviews and complaints, public reviews, public reservation slots and external Kakao places. '
-        'Explain booking limitations only for an actual booking or waitlist request. Availability is a snapshot. A bounded or unavailable result is not an exhaustive answer.')
-    payload['instructions'] += presentation.INSTRUCTIONS
+    payload["instructions"] += _read_instructions(mode, selected_customer_ref)
     from . import report_commands
     normal_tools = None
     report_enabled = mode == "merchant" and trusted_history is not None and not research
@@ -741,11 +1105,12 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
     if report_enabled:
         payload["tools"].extend(tool for tool in harness.definitions(mode, report_format="context")
                                 if tool["name"] == report_commands.TOOL)
-        recent = [row["report_context"] for row in trusted_history if row.get("report_context")]
+        recent = [{k:receipt[k] for k in ("kind", "formats") if k in receipt}
+                  for row in trusted_history if isinstance(receipt := row.get("report_context"), dict)]
         payload["instructions"] += (" For a request to persist this analysis, including an elliptical follow-up, "
             "use save_conversation_report alone. Never claim an artifact was saved in ordinary text. "
             "Resolve which report and formats the user intends from the conversation. If the referent is unclear, ask. "
-            "Verified recent report receipts (formats at that turn, not a current inventory): " + json.dumps(recent))
+            "Verified recent report receipts (formats at that turn, not a current inventory): " + json.dumps(boundary.minimize(recent)))
         # A heuristic first READ can match the topic of an old report. Keep a
         # factual READ mandatory unless the model selects the report command.
         if recent and preferred_tool and preferred_tool != write_preview.TOOL_NAME:
@@ -772,17 +1137,50 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
     price_card_result = None
     place_query = None
     detail_results = {}
+    from . import business_decision, specialist
+    consultation = bool(mode == "merchant" and store_id and not execution_only
+                        and not selection_tool and preferred_tool != write_preview.TOOL_NAME)
+    advisor = specialist.Specialist(consultation, budget.deadline)
+    if advisor.enabled:
+        payload["instructions"] += specialist.GUIDANCE
+    decision = None
+    reserve_review = False
+    decision_reads = {}
+    repeated_read = False
+    planning = consultation and mixed_research
+    if mode=="merchant":
+        payload["instructions"] += (" 금액은 3자리 구분 원화, 수량은 유효 소수만 개 단위로 표시하세요. "
+            "대기 시간은 표본과 중앙값, 24시간 초과 건수를 함께 보고 실제 대기와 처리 지연을 구별할 수 없다고 설명하세요. "
+            "동일 비교는 공통 시작일과 종료일을 사용하고 완료일 기준 비교는 오늘 제외를 명시하세요.")
+    if planning:
+        _offer_decision(payload, mode, normal_tools, may_research=may_research)
+    promotion = None
+    if consultation:
+        proposal = economic_analysis.pilot(message, verified_history)
+        if proposal and not business_decision.has_monetary_proposal(message):
+            promotion = economic_analysis.PromotionAnalysis(proposal)
+    if promotion:
+        # This advisory turn can only observe. A later explicit action starts a new turn.
+        payload["tools"] = [t for t in (normal_tools or payload["tools"])
+                            if t["name"] in harness.tools.MERCHANT_SPECS or t["name"] in (external_search.TOOL,business_decision.TOOL)]
+        normal_tools = None
+        if not research and not draft and any(t["name"] == economic_analysis.DAILY for t in payload["tools"]):
+            preferred_tool = economic_analysis.DAILY
+            payload["tool_choice"] = {"type":"function","name":preferred_tool}
+        payload["instructions"] += (" 평일 프로모션 상담입니다. 필요한 자료만 조회하고, 매장 사실과 조건부 계산, "
+            "행동·경쟁 가설을 구분하세요. 단위·기간 및 비교 대안, 실행 보류 조건을 명시하세요.")
     temperatures = [payload['temperature']] if 'temperature' in payload else []
     try:
         with httpx.Client(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
             # Allow one public lookup between internal observations and synthesis.
             rounds = budget.max_calls + 1 if optional_search or research else 4
+            seen_ids = set()
             for iteration in range(rounds):
                 card_tools = {view['kind'] for view in merchant_views} | (presentation.SEARCH_TOOLS & set(used))
                 if len(card_tools) > 1 or (mode == 'customer' and card_tools & (
-                        presentation.SEARCH_TOOLS | {'get_public_store_detail', 'public_booking_policy'})):
+                        presentation.SEARCH_TOOLS | {'get_public_store_detail', 'public_booking_policy', 'public_waitlist_policy'})):
                     payload['text'] = presentation.response_format(card_tools)
-                if mode == 'merchant' and classify_question(message, mode) in ('advice', 'creative'):
+                if mode == 'merchant' and classification in ('advice', 'creative'):
                     # Keep broad consultations within the same tool budget and reserve
                     # the last response for interpreting the observations already read.
                     payload['parallel_tool_calls'] = False
@@ -790,12 +1188,35 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         payload['tool_choice'] = 'none'
                 if iteration and scheduled_report and used:
                     payload["tool_choice"] = "auto" if iteration < rounds - 1 else "none"
+                if promotion and iteration:
+                    needed = None
+                    if iteration < rounds-1 and budget.calls < budget.max_calls:
+                        needed = promotion.plan_followup({t["name"] for t in payload["tools"]})
+                    if needed:
+                        preferred_tool = needed
+                        payload["tool_choice"] = {"type":"function","name":needed}
+                    elif not research or search_attempted:
+                        payload["tool_choice"] = "none"
+                if decision:
+                    _plan_evidence(payload, decision, search_attempted, required_search, iteration, rounds, budget)
+                if decision and may_research:
+                    required_search |= decision.needs_market()
+                pending_public = (
+                    required_search and not search_attempted and not search_result and not confirmations
+                    and not selection_tool and (decision or promotion or repeated_read or preferred_tool is None
+                                               or preferred_tool in used or preferred_tool in failed_reads)
+                    and any(t["name"] == external_search.TOOL for t in payload["tools"])
+                )
+                if pending_public:
+                    payload["tool_choice"] = {"type":"function","name":external_search.TOOL}
+                    preferred_tool = external_search.TOOL
                 if confirmations:
                     payload["tools"] = [tool for tool in payload["tools"]
                                         if tool["name"] not in {external_search.TOOL, report_commands.TOOL}]
-                offered = {definition["name"] for definition in payload["tools"]}
-                if payload.get("tool_choice") == "none":
-                    offered.clear()
+                if mode == "merchant":
+                    _reserve_synthesis(payload, budget, iteration, rounds, attempted=search_attempted,
+                                       failed=failed_reads, repeated=repeated_read, pending=pending_public)
+                offered, synthesis = _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_attempted)
                 budget.check_time()
                 remaining = max(0.1, budget.deadline - time.monotonic())
                 from .audit import current as current_audit
@@ -803,27 +1224,87 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                 if audit is not None:
                     audit.model_attempt()
                 progress.emit("model_response", "started")
-                response = client.post("https://api.openai.com/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=payload, timeout=httpx.Timeout(min(30.0,remaining),connect=min(5.0,remaining)))
-                budget.check_time()
-                response.raise_for_status()
-                data = response.json()
-                if audit is not None:
-                    audit.model(data)
-                output = checked_output(data)
+                try:
+                    response = client.post("https://api.openai.com/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=boundary.responses(payload), timeout=httpx.Timeout(min(30.0,remaining),connect=min(5.0,remaining)))
+                    budget.check_time()
+                    response.raise_for_status()
+                    data = response.json()
+                    if audit is not None:
+                        audit.model(data)
+                    output = checked_output(data)
+                except (httpx.TimeoutException, ValueError, HTTPException) as exc:
+                    if isinstance(exc, HTTPException) and not (isinstance(exc.detail,dict) and exc.detail.get("code")=="AI_TIME_LIMIT"):
+                        raise
+                    if mode != "merchant" or not merchant_views or confirmations:
+                        raise
+                    failed_reads.add("synthesis")
+                    if audit:
+                        audit.tool("unknown","failed",dt.datetime.now(dt.timezone.utc))
+                    output = [{"type":"message","content":[{"type":"output_text",
+                               "text":"최종 분석을 완료하지 못했습니다. 확인된 조회 결과만 표시합니다."}]}]
                 progress.emit("model_response", "completed")
                 calls = [item for item in output if item.get("type") == "function_call"]
+                if any(c["call_id"] in seen_ids for c in calls):
+                    raise ValueError("Reused tool call id")
+                seen_ids.update(c["call_id"] for c in calls)
+                if calls and mode == "merchant" and payload.get("tool_choice") == "none":
+                    partial = "추가 조회 한도에 도달해 분석을 완료하지 못했습니다."
+                    if decision:
+                        scenario = decision.evaluate()["price_scenario"]
+                        if scenario and scenario["required_units"] is not None:
+                            partial += f" 동일 기간에 실효가 {scenario['effective_price']:,}원으로 기준 매출을 유지하려면 최소 {scenario['required_units']:,}개가 필요합니다. 실제 수요는 미확인입니다."
+                    if scheduled_report:
+                        partial += " 보고서는 저장하지 않았습니다."
+                    scheduled_report = None
+                    failed_reads.add("synthesis")
+                    calls = []
+                    output = [{"type":"message","content":[{"type":"output_text","text":partial}]}]
                 if not calls:
                     texts = [part.get("text", "") for item in output if item.get("type") == "message"
                              for part in item.get("content", []) if part.get("type") == "output_text"]
                     answer = "\n".join(texts).strip()
                     selected_cards = None
+                    choice = None
+                    assessment = None
                     if 'text' in payload:
-                        answer, selected_cards = presentation.unpack(answer)
+                        try:
+                            if decision and answer.lstrip().startswith("{"):
+                                value=json.loads(answer)
+                                if isinstance(value,dict) and "option" in value:
+                                    index=value["option"]
+                                    if synthesis and synthesis.get("price_question") and "next_step" in value:
+                                        index=business_decision.match_step(synthesis,index,value["next_step"])
+                                    choice=(index,value.get("judgment"))
+                                    assessment=value.get("price_assessment")
+                            answer, selected_cards = presentation.unpack(answer)
+                        except (KeyError,TypeError,ValueError):
+                            choice = None
+                            if mode!="merchant" or not merchant_views:
+                                raise
+                            failed_reads.add("synthesis")
+                            if audit:
+                                audit.tool("unknown","failed",dt.datetime.now(dt.timezone.utc))
+                            answer = "답변 형식을 확인하지 못해 검증된 조회 결과만 표시합니다."
+                    if waitlist_answers and not confirmations and (refresh_waitlist or not selected_cards
+                            or set(selected_cards) <= presentation.SEARCH_TOOLS | {"public_waitlist_policy","get_public_store_detail","public_booking_policy"}
+                            or set(used)=={"public_waitlist_policy"}):
+                        # Card selection is presentation only, never the source of eligibility.
+                        answer = "\n".join(dict.fromkeys(waitlist_answers))
+                        if selected_cards is not None:
+                            selected_cards.add("public_waitlist_policy")
+                    elif refresh_waitlist and not confirmations and "public_waitlist_policy" not in used:
+                        answer = "현재 좌석과 웨이팅 상태를 실시간으로 확인하지 못했어요. 다시 확인해 주세요."
+                    if mode=="customer" and not reservation_change and not confirmations:
+                        times = next((v for v in reversed(merchant_views) if v["kind"]=="reservation_available_times"
+                                      and v.get("party_size") and v.get("service_date")), None)
+                        if times and times.get("status") in ("ok","no_results") and all(
+                                v["kind"] in (task_slots.SCHEDULE, "get_public_store_detail") for v in merchant_views):
+                            answer = task_slots.prompt(times)
                     if not answer:
                         raise ValueError("Empty response")
                     # An explicit merchant mode can use its expressive temperature only when
                     # no tool data was retrieved. This never controls which tools may run.
-                    if mode == 'merchant' and not used and model == 'gpt-6-luna' and desired_temperature != payload['temperature']:
+                    if mode == 'merchant' and not decision and not used and not failed_reads and model == 'gpt-6-luna' and desired_temperature != payload['temperature']:
                         budget.check_time()
                         rewrite = dict(payload)
                         rewrite['input'] = list(payload['input']) + output + [{'role':'user','content':'이전 답변을 선택한 답변 방향에 맞춰 다듬어 주세요. 확인하지 않은 수치나 사실은 추가하지 마세요.'}]
@@ -833,7 +1314,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         if audit is not None:
                             audit.model_attempt()
                         progress.emit("model_response", "started")
-                        rewritten=client.post('https://api.openai.com/v1/responses',headers={'Authorization':f'Bearer {key}'},json=rewrite,timeout=httpx.Timeout(min(30.0,remaining),connect=min(5.0,remaining)))
+                        rewritten=client.post('https://api.openai.com/v1/responses',headers={'Authorization':f'Bearer {key}'},json=boundary.responses(rewrite),timeout=httpx.Timeout(min(30.0,remaining),connect=min(5.0,remaining)))
                         budget.check_time(); rewritten.raise_for_status()
                         revised_data = rewritten.json()
                         if audit is not None:
@@ -845,7 +1326,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         if not answer: raise ValueError('Empty response')
                         temperatures.append(rewrite['temperature'])
                     listing_requested = (customer_search_card_requested(message) or customer_explicit_external(message)
-                                         or (latest_search_result is not None and not detail_results and not merchant_views and not any(term in message for term in ('예약','웨이팅','영업','리뷰'))))
+                                         or (latest_search_result is not None and 'get_public_store_detail' not in used and not merchant_views and not any(term in message for term in ('예약','웨이팅','영업','리뷰'))))
                     needs_store_reference = (latest_search_result and not merchant_views and not customer_context.get('store_id')
                                              and len(latest_search_result.get('stores', [])) == 1)
                     if (latest_search_result is not None and 'search_public_menus_by_price' not in used
@@ -868,7 +1349,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                           ('store_field_customer_candidates', 'store_customer_name_candidates') or v.get('candidates') or (v.get('data') or {}).get('candidates')]
                     if mode == 'customer' and selected_cards is not None:
                         for kind in ('reservation_available_times', 'reservation_floor_plan'):
-                            if any(v['kind'] == kind for v in merchant_views) and (selection_tool == kind or (kind == 'reservation_available_times' and '예약' in message)):
+                            if any(v['kind'] == kind for v in merchant_views) and (selection_tool == kind or kind == task_slots.SCHEDULE):
                                 selected_cards.add(kind)
                     # Repeated reads with the same projected content share one card.
                     seen_views = set()
@@ -879,26 +1360,80 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             seen_views.add(signature)
                             unique_views.append(view)
                     merchant_views = unique_views
-                    if search_result and not search_failed:
-                        references = external_search.reference_view(search_result, answer)
+                    if mode == "merchant" and search_result and not search_failed:
+                        mixed = research_db_verified or bool(decision) or bool(set(used) & harness.tools.MERCHANT_SPECS.keys())
+                        answer, references = external_search.grounded_answer(search_result, answer, mixed=mixed, views=merchant_views)
+                        if research_run:
+                            research_run.record("answer", decision=bool(decision), sources=[
+                                external_search.research_loop.fingerprint(row["url"])
+                                for row in (references or {}).get("data", [])])
+                        if decision and decision.benchmark:
+                            links = [r["url"] for r in decision.benchmark["rows"]]
+                            if references and references.get("scope")=="cited":
+                                links.extend(r["url"] for r in references["data"])
+                            cited = external_search.reference_view(search_result," ".join(links))
+                            if cited and cited["scope"]=="cited" and set(links)=={r["url"] for r in cited["data"]}:
+                                references = cited
+                                for row in decision.benchmark["rows"]:
+                                    row["reference"] = next(i for i,s in enumerate(cited["data"],1) if s["url"]==row["url"])
+                                answer = answer.removesuffix("요청한 외부 근거를 확인하지 못했습니다.").rstrip()
+                            else:
+                                decision.benchmark = None
+                                synthesis = None
+                        if not references or search_result.get("missing_metrics") or search_result.get("missing_tasks"):
+                            if scheduled_report:
+                                scheduled_report = None
+                                answer += "\n요청한 외부 근거를 모두 검증하지 못해 보고서를 저장하지 못했습니다."
                         if references:
                             links = set(re.findall(r'https?://[^\s<>\[\]()"]+',answer))
                             allowed_urls = {s["url"] for s in references["data"]}
                             if any(url.rstrip(".,") not in allowed_urls for url in links):
                                 answer = "확인한 공개 자료입니다.\n" + "\n".join(
                                     f'{s["title"]} — {s["url"]}' for s in references["data"])
+                            if (not (decision and decision.benchmark) and references.get("scope") == "searched" and references.get("retrieved_at") and any(
+                                        old.get("kind")=="external_references" and old.get("retrieved_at")==references["retrieved_at"]
+                                        and old.get("data")==references["data"] for old in prior_answer.get("read_views",[]))):
+                                references["repeated_evidence"] = True
                             merchant_views.append(references)
-                    if search_failed:
-                        if not research_db_verified:
-                            answer = external_search.UNAVAILABLE + " 이번 답변에서 확인된 매장 자료도 없습니다."
-                        elif not answer.startswith(external_search.UNAVAILABLE):
-                            answer = external_search.UNAVAILABLE + "\n\n" + answer
+                    if required_search and not search_attempted and not search_result:
+                        search_failed = True
+                        search_result = {"cause":"budget" if iteration == rounds-1 or budget.calls >= budget.max_calls else "not_run"}
+                    if search_failed and (search_attempted or required_search):
+                        answer = external_search.unavailable_answer(search_result,answer,
+                            research_db_verified or bool((set(used)-{market_comparison.PROFILE}) & harness.tools.MERCHANT_SPECS.keys()),merchant_views)
+                    if needs_cost_review and (search_failed or (search_result or {}).get("missing_tasks")):
+                        if (decision or mixed_research or re.search("경제성|도입|비교", message)) and not re.search(r"회수\s*기간", answer):
+                            answer = answer.rstrip() + (
+                                "\n\n비용 비교는 현재 방식과 시험 도입을 같은 기간으로 맞춰 진행하세요. "
+                                "견적에서 초기 설치비와 월 이용·유지비를 구분하고 실제로 절약되는 작업 시간과 비용을 기록하세요. "
+                                "월 절감액에서 추가 운영비를 뺀 값이 양수일 때만 초기비를 그 값으로 나눠 회수 기간을 비교할 수 있습니다. "
+                                "기존 방식보다 순절감이 없으면 확대를 보류하세요.")
+                    if mode=="merchant" and failed_reads and not search_failed and "synthesis" not in failed_reads:
+                        answer += "\n\n일부 요청을 처리하지 못했습니다. 실패한 작업은 완료되지 않았습니다."
                     if scheduled_report and (not merchant_views or search_failed or failed_reads):
                         # Retain verified results (and the search failure notice) for follow-ups.
                         # No receipt or write request is returned for an incomplete analysis.
                         scheduled_report = None
                         answer += "\n\n요청한 분석 근거를 모두 확인하지 못해 보고서를 저장하지 못했습니다."
-                    return {**({"report_request":scheduled_report,"analysis_text":answer} if scheduled_report else {}),
+                    if decision:
+                        answer = _finalize_decision(synthesis or decision.evaluate(), choice, answer, search_failed,
+                                                    slot_turn, merchant_views, boundary, assessment=assessment)
+                    if promotion:
+                        assessment = promotion.evaluate()
+                        if not decision and any(o.get("decision") for o in assessment["choice_and_behavior"]):
+                            limits = list(dict.fromkeys(o["decision"] for o in assessment["choice_and_behavior"] if o.get("decision")))
+                            answer = assessment["validation"]+"\n"+" · ".join(limits)+"\n"+answer
+                        for view in merchant_views:
+                            if view["kind"] == economic_analysis.DAILY:
+                                view["weekday_promotion_metrics"] = promotion.report_metrics()
+                            elif view["kind"] in economic_analysis.MENU:
+                                view["weekday_promotion_metrics"] = promotion.menu_report_metrics(view)
+                    if draft:
+                        merchant_views.extend(draft["read_views"])
+                        answer += "\n\n" + draft["answer"]
+                    if not confirmations and not draft and (fields := task_slots.input_view(slot_turn.current)):
+                        merchant_views.append(fields)
+                    return {"_slots":slot_turn.current, **({"report_request":scheduled_report,"analysis_text":answer} if scheduled_report else {}),
                             "answer": answer, "tools_used": used, "reservation_execution_available": False, "history_used": bool(verified_history), "ui_actions":actions, "confirmations":confirmations, "store_cards":store_cards, "read_views":merchant_views,
                             **({'_display_tools': sorted(selected_cards)} if selected_cards is not None else {}),
                             **({'applied_answer_mode': answer_mode} if mode == 'merchant' and answer_mode in MODE_SETTINGS else {}),
@@ -913,6 +1448,66 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                 if preferred_tool is not None:
                     payload['tool_choice'] = 'none' if selection_tool else 'auto'
                     preferred_tool = None
+                if mode == "merchant":
+                    # A fabricated wrapper is never unpacked or dispatched. Pair every
+                    # rejected sibling with its own output before processing valid calls.
+                    accepted = []
+                    for item in calls:
+                        if item["name"] in offered:
+                            accepted.append(item)
+                            continue
+                        failed_reads.add("unknown")
+                        if audit:
+                            audit.tool("unknown","failed",dt.datetime.now(dt.timezone.utc))
+                        payload["input"].append({"type":"function_call_output","call_id":item["call_id"],
+                            "output":json.dumps({"status":"error","cause":"not_offered",
+                                "instruction":"Use individual offered tools only. No action occurred."})})
+                    calls = accepted
+                    if not calls:
+                        payload["tool_choice"] = "none"
+                        repeated_read = True
+                        continue
+                if planning and any(call.get("name") == business_decision.TOOL for call in calls):
+                    plan_started = dt.datetime.now(dt.timezone.utc)
+                    plan_calls = [call for call in calls if call.get("name") == business_decision.TOOL]
+                    companion_reads = [call for call in calls if call.get("name") != business_decision.TOOL]
+                    if (decision or business_decision.TOOL not in offered or len(plan_calls) != 1
+                            or any(c.get("name") not in harness.tools.MERCHANT_SPECS.keys() | {external_search.TOOL} for c in companion_reads)):
+                        raise HTTPException(422, detail={"code":"AI_DECISION_PLAN_INVALID"})
+                    call = plan_calls[0]
+                    try:
+                        params = json.loads(call["arguments"])
+                        review_task = params.pop(specialist.FIELD, None) if isinstance(params, dict) else None
+                        if isinstance(params,dict):
+                            slot_turn.bind(business_decision.TOOL,params,business_decision.DecisionPlan.model_json_schema())
+                        budget.take(business_decision.TOOL, params)
+                        plan = business_decision.DecisionPlan.model_validate(params)
+                        slot_turn.finish(business_decision.TOOL,{"status":"ok"})
+                        if audit is not None:
+                            audit.tool(business_decision.TOOL,"completed",plan_started)
+                    except (ValueError, TypeError) as exc:
+                        if audit is not None:
+                            audit.tool(business_decision.TOOL,"failed",plan_started)
+                        raise HTTPException(422, detail={"code":"AI_DECISION_PLAN_INVALID"}) from exc
+                    promotion = None
+                    decision = business_decision.Decision(plan, message, verified_history, trusted_history or [])
+                    payload["max_output_tokens"] = max(payload["max_output_tokens"],1200)
+                    payload["instructions"] += business_decision.guidance(plan,may_research)
+                    for tool, observation in decision_reads.items():
+                        decision.observe(tool, observation)
+                    payload["tools"] = [tool for tool in payload["tools"] if tool["name"] in
+                                        harness.tools.MERCHANT_SPECS or tool["name"] == external_search.TOOL]
+                    research_db_verified |= _collect_decision_reads(
+                        decision, payload["tools"], companion_reads, budget, audit, account_id, store_id,
+                        may_research=may_research, search_attempted=search_attempted, used=used, merchant_views=merchant_views)
+                    if review_task == "adaptive":
+                        reserve_review = may_research and not search_attempted and (required_search or decision.needs_market())
+                        review_task = None if reserve_review else "economics"
+                    payload["input"].append({"type":"function_call_output", "call_id":call["call_id"],
+                        "output":json.dumps(boundary.minimize(advisor.review(review_task, business_decision.reasoning_input(decision.evaluate()))),ensure_ascii=False,default=str)})
+                    calls = companion_reads
+                    if not calls:
+                        continue
                 if any(call.get("name")==harness.PLAN_REPORT for call in calls):
                     if iteration or len(calls)!=1 or harness.PLAN_REPORT not in offered:
                         raise HTTPException(409,detail={"code":"AI_REPORT_STEP_CONFLICT"})
@@ -947,6 +1542,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     from datetime import datetime, timezone
                     tool_started = datetime.now(timezone.utc)
                     tool_status = "failed"
+                    slot_turn.active = None
                     try:
                         allowed = harness.registry(mode, research=bool(research or optional_search),prior=prior_available)
                         if name == external_search.TOOL and (search_attempted or confirmations):
@@ -960,6 +1556,46 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     if name == write_preview.TOOL_NAME else dict(selection))
                         else:
                             args = boundary.restore_references(json.loads(call.get("arguments", "{}")))
+                        if not isinstance(args, dict):
+                            raise ValueError("Expected object arguments")
+                        research_task = args.pop(specialist.FIELD, None) if mode == "merchant" and name == external_search.TOOL else None
+                        booking_values = {}
+                        if name == task_slots.SCHEDULE and mode == "customer":
+                            sid = args.get("store_id") or customer_context.get("store_id")
+                            if sid:
+                                args.setdefault("store_id", sid)
+                            if sid and not selection_tool:
+                                candidates = (latest_search_result or {}).get("stores",[]) or customer_context.get("store_candidates",[])
+                                if len(candidates)>1 and str(sid)!=str(customer_context.get("store_id")):
+                                    matches = [c for c in candidates if c.get("name") and c["name"] in message]
+                                    if len(matches)!=1 or str(matches[0]["id"])!=str(sid):
+                                        raise ValueError("Resolve the store first")
+                            booking_values = task_slots.booking(message, trusted_history, sid, zone,
+                                selected={**selection, "requested_time":chosen.strftime("%H:%M")} if selection_tool == name else None)
+                            if (getattr(screen_context,"page",None)=="store_detail" and trusted_history
+                                    and any(str(c.get("id"))==str(sid) for c in trusted_history[-1].get("store_cards",[]))):
+                                original = next((t["content"] for t in reversed(trusted_history) if t["role"]=="user"),"")
+                                booking_values = {**task_slots.booking(original,[],sid,zone), **booking_values}
+                            for field, fallback in (("service_date",local_now.date().isoformat()),("party_size",1)):
+                                args.setdefault(field, booking_values.get(field, fallback))
+                        if name == write_preview.TOOL_NAME or (name in allowed and name not in (external_search.TOOL, "ui_action", harness.PRIOR_EVIDENCE)):
+                            definition = next(t for t in payload["tools"] if t["name"] == name)
+                            slot_turn.bind(name, args, definition["parameters"])
+                            if name == task_slots.SCHEDULE:
+                                for field in ("party_size","service_date"):
+                                    if field not in booking_values:
+                                        slot_turn.current["sources"][field] = "temporary"
+                                        slot_turn.current["values"].pop(field,None)
+                        if mode=="merchant" and decision and name in {"store_pos_report","store_pos_segments","store_operations_report"} and not any(
+                                args.get(field) for field in ("period_days","start_date","end_date")):
+                            args["period_days"]=decision.plan.period_days
+                        if mode == "merchant" and name == external_search.TOOL:
+                            args = harness.normalize_research_arguments(args, message)
+                        if mode == "customer" and name == "public_waitlist_policy":
+                            if refresh_waitlist:
+                                args["store_id"] = customer_context["store_id"]
+                                args["after_call"] = False
+                            args["party_size"] = waitlist_party_size(message, args.get("store_id"), waitlist_context)
                         if mode == 'merchant' and name == 'store_unsettled_orders' and zone_row:
                             prior = next((turn for turn in reversed(trusted_history or []) if turn.get('role') == 'assistant'), {})
                             period = next((v.get('period') for v in prior.get('read_views', []) if v.get('kind') == 'store_pos_report'), None)
@@ -970,13 +1606,29 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 args.update(start_date=period['start_date'], end_date=period['end_date'])
                         if mode == 'merchant' and booking_ref and '선택한' in message and name == {'reservation':'store_reservation', 'waitlist':'store_waitlist_entry'}.get(booking_kind):
                             args['record_id'] = str(booking_ref)
-                        if not budget.take(name,args):
+                        if mode == "merchant" and name in harness.tools.MERCHANT_SPECS:
+                            # Compare validated defaults so omitted periods and explicit defaults match.
+                            fingerprint_args = allowed[name]["schema"].model_validate(args).model_dump(mode="json")
+                        else:
+                            fingerprint_args = args
+                        if budget.calls >= budget.max_calls:
+                            failed_reads.add(name)
+                            result = {"status":"error","cause":"budget","message":"조회 한도에 도달했습니다."}
+                        elif not budget.take(name,fingerprint_args):
                             result = {"status":"error","message":"동일한 조회가 이미 수행되었습니다. 기존 결과를 사용하세요."}
                             tool_status = "duplicate"
+                            if name in harness.tools.MERCHANT_SPECS and mode == "merchant":
+                                repeated_read = True
                         else:
                             if name != external_search.TOOL:
                                 progress.emit("research_store_data" if research else name, "started")
                             if name == write_preview.TOOL_NAME:
+                                if mode=="merchant" and (args.get("request") or {}).get("action")=="create_campaign" and (
+                                        slot_turn.current.get("missing") or (args.get("request") or {}).get("coupon")):
+                                    form_result = workflow.campaign_draft(message,trusted_history,account_id,store_id,purpose,structured=True)
+                                    if form_result:
+                                        return form_result
+                                    raise ValueError("Campaign details require confirmation")
                                 if confirmations:
                                     raise ValueError('Only one preview per turn')
                                 if verified_waitlist:
@@ -1045,6 +1697,10 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                             view = next((v for v in previous.get('read_views', []) if v.get('kind') == name), {})
                                             if view.get('day') and not args.get('day'):
                                                 args.update(day=view['day'], date_basis=view['date_basis'])
+                                    if name == "reservation_floor_plan" and not selection_tool and not reservation_change:
+                                        known = task_slots.booking(message,trusted_history,args.get("store_id"),zone)
+                                        if not all(known.get(k) for k in task_slots.FIELDS):
+                                            raise ValueError("Check missing conditions using reservation_available_times")
                                     condition_error = (customer_store_target_error(name, args, message, customer_context, latest_search_result)
                                                        or (not selection_tool and customer_booking_argument_error(name, args, message, trusted_history or []))
                                                        or customer_price_argument_error(name, args, message))
@@ -1063,11 +1719,20 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                             result = {'status': 'unsupported_filter'}
                                     else:
                                         result = harness.dispatch(name, args, account_id, mode, store_id)
+                                        if name == 'get_public_store_detail':
+                                            # Cards need the public catalog even if the separate hours lookup fails.
+                                            detail_results[UUID(str(args['store_id']))] = result
                                         if name == 'reservation_available_times' and isinstance(result, dict):
-                                            result = attach_requested_slot(result, chosen.strftime('%H:%M') if selection_tool == name and getattr(screen_context, 'reservation_step', None) == 'conditions' else message, trusted_history or [])
+                                            if result.get("store_id"):
+                                                match = detail_results.get(UUID(str(result["store_id"])),{}).get("store",{})
+                                                match = match or next((s for s in (latest_search_result or {}).get("stores",[])
+                                                    if str(s.get("id"))==str(result["store_id"])),{})
+                                                if match.get("name"):
+                                                    result = {**result,"store_name":match["name"]}
+                                            result = attach_requested_slot(result, booking_values.get("requested_time") or message, [])
                                 elif name == harness.PRIOR_EVIDENCE:
                                     result = harness.dispatch(name,args,account_id,mode,store_id,prior_history=trusted_history)
-                                    if args.get("kind") == "sources" and result["entries"]:
+                                    if args.get("kind") == "sources" and result["entries"] and not required_search:
                                         # Only verified source metadata is reused; no network or new lookup timestamp.
                                         search_result = {"status":"ok","public_evidence":result["entries"],
                                                          "retrieved_at":result["entries"][0].get("retrieved_at")}
@@ -1083,11 +1748,46 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                         research = harness.PublicResearchRequest.model_validate(args).topic
                                     search_attempted = True
                                     search_failed = True
-                                    result = harness.dispatch(name, args, account_id, mode, store_id, research_topic=requested_topic,
-                                                              research_terms=external_search.public_terms(message))
+                                    session = write_preview.current_scope(account_id, mode, store_id)
+                                    with external_search.research_loop.scope(
+                                        session, budget.deadline, request_id=getattr(audit, "id", None),
+                                        strategy=bool(decision or promotion or classification in ("advice", "creative"))
+                                    ) as research_run:
+                                        if decision and decision.plan.market_basis=="local_offer":
+                                            decision.scope = market_comparison.public_scope(decision.observations,external_search.CONCEPTS)
+                                            if decision.scope.get("area"):
+                                                research_run.market_scope = decision.scope
+                                                research_run.product = decision.plan.menu_name
+                                        elif not decision and mixed_research:
+                                            research_run.resolve_area = lambda: _published_area(
+                                                decision_reads,account_id,store_id,budget,audit,used)
+                                        if research_task in ("strategy","adaptive") and advisor.enabled and not advisor.used:
+                                            research_run.refinement_advisor = advisor.strategy
+                                        research_run.record("plan", internal=bool(mixed_research), required=required_search)
+                                        research_message = message
+                                        if (decision and decision.plan.market_basis=="local_offer"
+                                                and args.get("purpose")=="offer"):
+                                            research_message = market_comparison.offer_context(
+                                                message,decision,trusted_history or [],external_search.CONCEPTS)
+                                        result = harness.dispatch(
+                                            name, args, account_id, mode, store_id, research_topic=requested_topic,
+                                            research_terms=external_search.public_terms(research_message), research_message=research_message)
+                                        result = advisor.rank(research_task or ("ranking" if reserve_review else None), result, research_run.validated_plan,
+                                                              dt.datetime.now(dt.timezone.utc).date())
+                                        if (decision and research_run.product and result.get("status")=="ok"
+                                                and research_run.validated_plan and research_run.validated_plan.purpose=="offer"):
+                                            decision.compare_offers([s for s in result.get("public_evidence",[])
+                                                                     if external_search.reference_view({"status":"ok","public_evidence":[s]})],
+                                                                    dt.datetime.now(dt.timezone.utc).date())
+                                        needs_cost_review = research_run.needs_cost_review
+                                        research_run.record("result", searches=research_run.calls,
+                                                            extracts=research_run.extracts, credits=research_run.credits,
+                                                            status=result.get("cause", result.get("status")),
+                                                            missing=result.get("missing_tasks", []))
                                     search_failed = result.get('status') != 'ok'
                                     search_result = result
-                                    payload['tools'] = [tool for tool in payload['tools'] if tool['name'] in research_reads]
+                                    payload['tools'] = [tool for tool in payload['tools'] if tool['name'] in research_reads or
+                                                        (planning and mixed_research and tool['name'] == business_decision.TOOL)]
                                     if len(research_reads) == 1:
                                         preferred_tool = next(iter(research_reads))
                                         payload['tool_choice'] = {'type': 'function', 'name': preferred_tool}
@@ -1098,6 +1798,20 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             if mode == 'customer' and name == 'reservation_available_times' and result.get('status') in ('ok', 'no_results'):
                                 payload['tool_choice'] = 'none'
                                 payload['instructions'] += ' Answer from these slots. The customer chooses seats in the next card step.'
+                            if mode == "customer" and name == "public_waitlist_policy":
+                                if result.get("status") == "error":
+                                    waitlist_answers.append("실시간 좌석과 웨이팅 상태 조회에 실패했어요. 매장과 인원을 확인해 주세요.")
+                                elif result.get("status") in ("not_found","unavailable"):
+                                    waitlist_answers.append("현재 매장의 웨이팅과 즉시 입장 가능 여부를 확인하기 어려워요.")
+                                elif result.get("guidance") and not args.get("after_call"):
+                                    prefix = str(result.get("store_name") or "선택한 매장")
+                                    waitlist_answers.append(f"{prefix} {result['party_size']}인 기준, {result['guidance']}")
+                                elif (result.get("status") == "ok" and result.get("store_name") and
+                                      result.get("party_size") is None and result.get("intake_status") == "unknown"
+                                      and not args.get("after_call")):
+                                    waitlist_answers.append(f"{result['store_name']}에 몇 분이 방문하시나요? 인원에 맞춰 웨이팅과 바로 입장 가능 여부를 확인해 드릴게요.")
+                                elif result.get("intake_status")=="unsupported":
+                                    waitlist_answers.append("현재 매장에서 웨이팅 접수를 운영하지 않고 있어요.")
                             if waitlist_signup and name == "public_waitlist_policy" and result.get("intake_status") == "available_now" and args.get("party_size"):
                                 verified_waitlist = {"store_id": args["store_id"], "party_size": args["party_size"]}
                                 preferred_tool = write_preview.TOOL_NAME
@@ -1142,6 +1856,8 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             if mode == 'merchant':
                                 view = read_views.project(name, result)
                                 if view is not None:
+                                    if name == "store_phone_booking_form":
+                                        view["booking_fields"] = task_slots.booking(message, [], store_id, view.get("timezone") or "Asia/Seoul")
                                     if name in ('store_field_customer_candidates', 'store_customer_name_candidates'):
                                         view['page_query'] = args['name']
                                     if name in ('store_menu_settings', 'store_pos_menu') and args.get('query'):
@@ -1163,6 +1879,10 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                         view['display_sections'] = customer_detail_sections(message)
                                         if result.get('cheapest_menu') and any(word in ''.join(message.split()) for word in ('최저', '가장저렴', '제일싼')):
                                             view.update(menu=result['cheapest_menu'], menu_more_results=False, display_sections=['menu'])
+                                    if name == task_slots.SCHEDULE:
+                                        task_slots.annotate(view, booking_values)
+                                        if selection_tool == name and getattr(screen_context,"reservation_step",None) == "conditions":
+                                            view["confirmed_fields"] = []
                                     if name == 'reservation_available_times' and any(word in ''.join(message.split()) for word in ('다른시간', '대체시간', '안되면')):
                                         view['display_variant'] = 'alternatives'
                                     merchant_views.append(view)
@@ -1174,13 +1894,17 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                         price_card_result = search_result
                                     if name != 'search_public_menus_by_price':
                                         place_query = args.get('query') or ' '.join(str(args[k]) for k in ('region', 'category') if args.get(k))
-                            if mode == 'customer' and name == 'get_public_store_detail':
-                                detail_results[UUID(str(args['store_id']))] = result
                             if name != external_search.TOOL:
                                 progress.emit("research_store_data" if research else name, tool_status)
                             if name == 'ui_action':
                                 actions.append(result['command'])
                     except (ValueError, ValidationError, TypeError, HTTPException, psycopg.Error) as exc:
+                        if name == external_search.TOOL and mode == "merchant":
+                            fields = sorted({str(e["loc"][0]) for e in exc.errors() if e["loc"]
+                                             and e["loc"][0] in harness.PublicResearchRequest.model_fields}
+                                            ) if isinstance(exc, ValidationError) else []
+                            external_search.research_loop.Run(str(getattr(audit, "id", None))).record(
+                                "dispatch_rejected", category=type(exc).__name__, fields=fields)
                         failed_reads.add(name)
                         progress.emit(name,"failed")
                         if isinstance(exc,HTTPException) and exc.status_code in (401,403):
@@ -1195,10 +1919,21 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 "AI_WAITLIST_ALREADY_ACTIVE": "이 매장에 이미 진행 중인 웨이팅이 있습니다.",
                                 "AI_WAITLIST_UNAVAILABLE": "현재 이 매장은 웨이팅 신청을 받지 않습니다.",
                             }.get(exc.detail.get("code"), message_for_user)
+                        if mode=="customer" and name=="public_waitlist_policy":
+                            waitlist_answers.append("실시간 좌석과 웨이팅 상태 조회에 실패했어요. 잠시 후 다시 확인해 주세요.")
                         result = {"status":"error","cause":cause,"message":message_for_user}
+                        slot_turn.finish(name, result, exc)
+                    else:
+                        slot_turn.finish(name, result)
                     if audit is not None:
                         audit.tool(name, tool_status, tool_started)
                     model_result = result
+                    if planning and tool_status != "duplicate" and name in harness.tools.MERCHANT_SPECS.keys() | {external_search.TOOL}:
+                        decision_reads[name] = result
+                        if decision:
+                            decision.observe(name,result)
+                    if promotion:
+                        promotion.observe(name, result)
                     if isinstance(result, dict):
                         if name == 'my_review_receipts':
                             model_result = {**result,"receipts":[{k:v for k,v in row.items() if k!="asset_id"} for row in result.get("receipts",[])]}
@@ -1219,12 +1954,22 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 "reservation_execution_available":False,"history_used":bool(verified_history),
                                 "ui_actions":[],"confirmations":[],"store_cards":[],"read_views":[],
                                 "mode_settings":{"requested":answer_mode,"temperatures":temperatures,"temperature_parameter_sent":bool(temperatures)}}
+                    if decision and call is calls[-1] and tool_status != "duplicate" and isinstance(model_result,dict):
+                        reasoning = business_decision.reasoning_input(decision.evaluate())
+                        if reserve_review and search_attempted:
+                            reasoning = advisor.review("economics", reasoning)
+                            reserve_review = False
+                        model_result = {**model_result,"economic_decision":reasoning}
+                    if promotion and call is calls[-1] and isinstance(model_result, dict):
+                        model_result = {**model_result, "promotion_analysis": json.loads(json.dumps(
+                            promotion.evaluate(), default=str, ensure_ascii=False))}
                     payload["input"].append({"type": "function_call_output", "call_id": call["call_id"],
-                                             "output": json.dumps(boundary.minimize(model_result), ensure_ascii=False)})
+                                             "output": json.dumps(boundary.minimize(model_result), ensure_ascii=False, default=str)})
                 if confirmations:
                     # sessions.issue adds executable instructions only after binding a real approval.
                     preview_answer = "요청하신 업무의 미리보기입니다. 아래 내용을 확인해 주세요."
-                    return {"answer": preview_answer,
+                    slot_turn.current.update(approval="pending",values={})
+                    return {"_slots":slot_turn.current,"answer": preview_answer,
                             "tools_used": used, "reservation_execution_available": False, "history_used": bool(verified_history),
                             "ui_actions": actions, "confirmations": confirmations, "store_cards": [], "read_views": [],
                             "mode_settings": {"requested": answer_mode, "temperatures": temperatures,

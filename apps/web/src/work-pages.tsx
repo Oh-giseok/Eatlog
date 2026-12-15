@@ -231,10 +231,12 @@ export function CrmWorkspace({ store, accountId, onExit, onLogin }: { store: Sto
       setInitialLayout(false); setSettingsStart('1A'); setActive(label);
     });
   };
-  const openAiPage = (page: 'dashboard' | 'crm_customers' | 'crm_reservations' | 'crm_waitlist' | 'crm_visits' | 'crm_sales' | 'crm_settings' | 'crm_complaints' | 'crm_reviews') => {
+  const openAiPage = (page: 'dashboard' | 'crm_customers' | 'crm_reservations' | 'crm_waitlist' | 'crm_visits' | 'crm_sales' | 'crm_settings' | 'crm_complaints' | 'crm_reviews' | 'crm_staff' | 'crm_campaigns' | 'crm_pos') => {
+    if (page === 'crm_pos') { setChatOpen(false); openPos(null); return; }
+    if (page === 'crm_staff' && store.role_code !== 'owner') return;
     const target = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약·좌석',
       crm_waitlist: '웨이팅', crm_visits: '고객 CRM', crm_sales: '분석 리포트',
-      crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰' }[page];
+      crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰', crm_staff: '직원 관리', crm_campaigns: '이벤트·쿠폰' }[page];
     if (!crmNav.includes(target)) return;
     setChatOpen(false);
     openMenu(target);

@@ -120,6 +120,7 @@ export type ReviewEvidence = {
 type ReviewDialogProps = {
   visit: { id: string; store_name: string; visited_at: string };
   initialRating?: number;
+  initialBody?: string;
   /** 있으면 수정 모드: PUT /customer/me/reviews/{id} 로 저장하고 onCreated로 수정된 리뷰를 돌려준다. */
   existing?: WrittenReview;
   onClose: () => void;
@@ -129,12 +130,12 @@ type ReviewDialogProps = {
   | { onPrepare: (data: ReviewEvidence) => void; onCreated?: never }
 );
 
-export function CustomerReviewWriteDialog({ visit, initialRating = 0, existing, onClose, onCreated, onPrepare, upload }: ReviewDialogProps) {
+export function CustomerReviewWriteDialog({ visit, initialRating = 0, initialBody, existing, onClose, onCreated, onPrepare, upload }: ReviewDialogProps) {
   const fullScreen = useMediaQuery('(max-width:600px)');
   const editing = Boolean(existing);
   const requestKey = React.useRef(crypto.randomUUID());
   const [rating, setRating] = React.useState(existing?.rating ?? initialRating);
-  const [body, setBody] = React.useState(existing?.body ?? '');
+  const [body, setBody] = React.useState(existing?.body ?? initialBody ?? '');
   const receipt = usePhotoUploads(visit.id, upload, existingPhotos(existing?.media, 'receipt'));
   const visitPhotos = usePhotoUploads(visit.id, upload, existingPhotos(existing?.media, 'visit_photo'));
   const [submitting, setSubmitting] = React.useState(false);

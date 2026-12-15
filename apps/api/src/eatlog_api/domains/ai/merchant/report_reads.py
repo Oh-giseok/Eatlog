@@ -67,6 +67,11 @@ def operations_report(account_id, store_id, days=7, start_day=None, end_day=None
             """SELECT count(*) FILTER (WHERE admitted_at IS NOT NULL AND admitted_at >= registered_at) AS admitted_sample,
                       avg(extract(epoch from admitted_at-registered_at)/60)
                         FILTER (WHERE admitted_at IS NOT NULL AND admitted_at >= registered_at) AS wait_minutes,
+                      percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch from admitted_at-registered_at)/60)
+                        FILTER (WHERE admitted_at >= registered_at) AS median_minutes,
+                      max(extract(epoch from admitted_at-registered_at)/60)
+                        FILTER (WHERE admitted_at >= registered_at) AS max_minutes,
+                      count(*) FILTER (WHERE admitted_at-registered_at>interval '24 hours') AS over_day_count,
                       count(*) FILTER (WHERE admitted_at IS NOT NULL AND last_call IS NOT NULL
                                             AND admitted_at >= last_call) AS call_sample,
                       avg(extract(epoch from admitted_at-last_call)/60)
@@ -91,6 +96,9 @@ def operations_report(account_id, store_id, days=7, start_day=None, end_day=None
                 "visit_count": int(visits["count"]), "guest_count": int(visits["guests"]),
                 "hourly_arrivals": [dict(row) for row in hourly],
                 "admitted_sample": int(timing["admitted_sample"]),
+                "median_wait_minutes": round(timing["median_minutes"],1) if timing.get("median_minutes") is not None else None,
+                "max_wait_minutes": round(timing["max_minutes"],1) if timing.get("max_minutes") is not None else None,
+                "over_day_count": timing.get("over_day_count"),
                 "average_wait_minutes": round(timing["wait_minutes"], 1) if timing["wait_minutes"] is not None else None,
                 "call_sample": int(timing["call_sample"]),
                 "average_call_to_admit_minutes": round(timing["call_minutes"], 1) if timing["call_minutes"] is not None else None,
@@ -127,7 +135,10 @@ def pos_report(account_id, store_id, days=7, start_day=None, end_day=None):
                AND ordered_at >= %s AND ordered_at < %s GROUP BY status ORDER BY status""",
             (store_id, p["start"], p["end"])).fetchall()
         popular = conn.execute(
-            """SELECT i.name_snapshot AS name,o.currency,sum(i.quantity) AS quantity
+            """SELECT i.name_snapshot AS name,o.currency,sum(i.quantity) AS quantity,
+                      count(DISTINCT o.id) AS orders, min(i.unit_price) AS min_price,
+                      max(i.unit_price) AS max_price, sum(i.line_amount) AS item_amount,
+                      sum(i.discount_amount) AS item_discount
                FROM sales_order_items i JOIN sales_orders o ON (o.id,o.store_id)=(i.order_id,i.store_id)
                WHERE o.store_id=%s AND o.ordered_at >= %s AND o.ordered_at < %s
                  AND o.status <> 'cancelled' AND i.status <> 'cancelled'
@@ -136,7 +147,9 @@ def pos_report(account_id, store_id, days=7, start_day=None, end_day=None):
         return {"status": "ok", "period": {k: p[k] for k in ("start_date", "end_date", "timezone")},
                 "orders_by_status": {row["status"]: int(row["count"]) for row in orders},
                 "popular_menu": [{"name": row["name"], "currency": row["currency"],
-                                  "quantity": str(row["quantity"])} for row in popular],
+                                  "quantity": str(row["quantity"]), "orders":row["orders"],
+                                  **{k:str(row[k]) for k in ("min_price","max_price","item_amount","item_discount")}}
+                                 for row in popular],
                 "basis": "recorded_pos_item_quantity_excluding_cancelled; no_refund_adjustment"}
 
 

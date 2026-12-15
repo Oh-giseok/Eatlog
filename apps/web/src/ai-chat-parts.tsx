@@ -1,6 +1,8 @@
 import { ReportFileMenu } from './ai-report-menu';
 import React from 'react';
-import { ReviewVisits, PhoneBookingForm, type FormProps } from './ai-entry-forms';
+import { ReservationSchedulePicker, todayInZone, type ReservationSlot } from './customer-reservation-picker';
+import { DecisionCard } from './ai-decision-card';
+import { CampaignForm, ReviewVisits, PhoneBookingForm, type FormProps } from './ai-entry-forms';
 import { phoneLookup, type PhoneLookup } from './ai-chat-client';
 import { createPortal } from 'react-dom';
 import { Box, Button, Dialog, DialogContent, DialogTitle, Stack, SvgIcon, Typography } from '@mui/material';
@@ -19,12 +21,27 @@ export function MessageTime({value}:{value?:string|null}) {
   return <time className="eatlog-ai-message-time" dateTime={value}>{messageClock.format(new Date(value))}</time>;
 }
 
+function waitDuration(value: unknown) {
+  const n = Number(value), minutes = Math.round(n);
+  if (value == null || !Number.isFinite(n)) return '계산 불가';
+  return n < 60 ? String(n)+'분' : (minutes !== n ? '약 ' : '') + Math.floor(minutes/60)+'시간 '+minutes%60+'분';
+}
+
+// Only format explicit unit-bearing values outside links and code. Keep the saved text unchanged.
+function messageUnits(content: string) {
+  return content.split(/(```[\s\S]*?```|`[^`]*`|https?:\/\/\S+)/g).map((part,i) => i%2 ? part : part
+    .replace(/(?<![\d.,])([0-9]+(?:\.[0-9]+)?)\s*KRW\b/g, (_,n)=>displayMoney(n,'KRW'))
+    .replace(/(\d+)\.(\d+)\s*개/g, (_,whole,digits)=>whole+(digits.replace(/0+$/,'') ? '.'+digits.replace(/0+$/,'') : '')+'개')
+    .replace(/(?<![\d.,])(?:약\s*)?(\d[\d,]*\.\d+)분(?!의)/g,(raw,n)=>Number(n.replaceAll(',',''))>=60 ? waitDuration(n.replaceAll(',','')) : raw)
+  ).join('');
+}
+
 export function ChatMessage({role,content,appliedMode,children,displayAt}:{
   role:'user'|'assistant'; content:string; displayAt?:string|null; appliedMode?:keyof typeof modeLabels|null; children?:React.ReactNode
 }) {
   return <div className={`eatlog-ai-row eatlog-ai-row-${role}`}>{role==='assistant' && <Avatar/>}
     <div className="eatlog-ai-response">{role==='assistant' && <AnswerAuthor mode={appliedMode}/>}
-      <div className="eatlog-ai-bubble"><Markdown content={content}/></div>{children}<MessageTime value={displayAt}/>
+      <div className="eatlog-ai-bubble"><Markdown content={role==='assistant' ? messageUnits(content) : content}/></div>{children}<MessageTime value={displayAt}/>
     </div></div>;
 }
 export function ChatProgress({progress}:{progress:import('./ai-chat-client').AiProgress[]}) {
@@ -167,7 +184,95 @@ export const customerCardTitles: Record<string, string> = {
   my_complaint_list: '내 문의', my_complaint_detail: '문의 상세', search_external_places: '매장 검색 결과',
 };
 
+const visitDate = (at:string, timeZone:string) => new Date(at).toLocaleDateString('ko-KR',{timeZone,dateStyle:'full'});
+const visitTime = (at:string, timeZone:string) => new Date(at).toLocaleTimeString('ko-KR',{timeZone,hour:'numeric',minute:'2-digit',hour12:true});
 type BookingRow = Record<string, unknown>;
+function ScheduleCard({report, rows, zone, initial, onSelection}: {
+  report: BookingRow; rows: BookingRow[]; zone: string; initial?: string;
+  onSelection?: (message: string, selection: AiScreenContext) => void;
+}) {
+  const store = String(report.store_id);
+  const today = todayInZone(zone);
+  const original = String(report.service_date ?? today);
+  const [day,setDay] = React.useState(original < today ? today : original);
+  const [party,setParty] = React.useState(Number(report.party_size));
+  const [slots,setSlots] = React.useState(rows as unknown as ReservationSlot[]);
+  const [picked,setStart] = React.useState('');
+  const [editing,setEditing] = React.useState(false);
+  const known = !editing && Array.isArray(report.confirmed_fields) ? report.confirmed_fields : [];
+  const matching = known.includes('requested_time') && slots.find(s=>s.available_table_count>0 &&
+    new Date(s.scheduled_start).toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})===report.requested_time);
+  const start = matching ? matching.scheduled_start : picked;
+  const [loading,setLoading] = React.useState(false);
+  const [error,setError] = React.useState('');
+  const [revision,refresh] = React.useReducer((n:number) => n+1, original < today ? 1 : 0);
+  const pending = React.useRef<AbortController | null>(null);
+  const canSend = React.useRef(onSelection);
+  canSend.current = onSelection;
+  function reset() {
+    pending.current?.abort();
+    setStart(''); setSlots([]); setLoading(true); setError(''); refresh();
+  }
+  async function load(verify: boolean, at=start) {
+    if (verify && (pending.current || !at || !canSend.current)) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setLoading(true); setError('');
+    try {
+      const res = await fetch(`/api/customer/stores/${encodeURIComponent(store)}/reservation-slots?service_date=${encodeURIComponent(day)}&party_size=${party}`,
+        {credentials:'include',signal:controller.signal,cache:'no-store'});
+      if (!res.ok) throw Error();
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (data.store_id !== store || data.service_date !== day || data.timezone !== zone || !Array.isArray(data.slots)) throw Error();
+      setSlots(data.slots);
+      if (verify) {
+        if (!data.slots.some((s: ReservationSlot) => s.available_table_count > 0 && Date.parse(s.scheduled_start) === Date.parse(at)) || Date.parse(at) <= Date.now()) {
+          setStart(''); setError('예약 가능 상태가 바뀌었어요. 다른 시간을 선택해 주세요.'); return;
+        }
+        canSend.current?.(`${day} ${party}명 ${new Date(at).toLocaleTimeString('ko-KR',{timeZone:zone,hour:'numeric',minute:'2-digit'})} 좌석을 선택할게요.`,
+          {page:'reservation',reservation_step:'choose_seat',selected_store_id:store,reservation_start:at,party_size:party});
+      }
+    } catch {
+      if (!controller.signal.aborted) { setStart(''); setError('일정을 확인하지 못했어요. 날짜와 인원을 확인해 주세요.'); }
+    } finally {
+      if (pending.current === controller) { pending.current=null; setLoading(false); }
+    }
+  }
+  React.useEffect(() => {
+    const timer = revision ? setTimeout(() => void load(false),180) : undefined;
+    return () => { clearTimeout(timer); pending.current?.abort(); pending.current=null; };
+  },[day,party,revision,store]);
+  return <section className="eatlog-ai-read-card eatlog-ai-schedule">
+    <strong>{initial && !revision ? '예약 조건 확인' : '예약 가능 시간 선택'}</strong>
+    {report.requested_available_table_count===0 && !revision && <small>요청하신 시간은 예약 불가</small>}
+    {known.length>0 && <>
+      <div className="eatlog-ai-preview-details">
+        {[
+          ['매장',report.store_name],
+          ['방문 날짜',known.includes('service_date') && original===day && visitDate(day+'T12:00:00Z','UTC')],
+          ['방문 인원',known.includes('party_size') && party+'명'],
+          ['방문 시간',matching && visitTime(matching.scheduled_start,zone)]
+        ].map(([label,value])=>value ? <div className="eatlog-ai-preview-field" key={String(label)}>
+          <span>{String(label)}</span><div><strong>{String(value)}</strong></div>
+        </div> : null)}
+      </div>
+      {onSelection && <Button fullWidth variant="outlined" disabled={loading} onClick={()=>{setStart('');setEditing(true)}}>정보 수정</Button>}
+    </>}
+    {known.includes('requested_time') && !matching && !loading && !error && <small>요청 시간에 가능한 좌석이 없어요. 다른 시간을 선택해 주세요.</small>}
+    <ReservationSchedulePicker embedded confirmedFields={known.filter(k=>k==='service_date'?original===day:k!=='requested_time'||matching||loading)} readOnly={!onSelection} storeName={String(report.store_name || '선택한 매장')} timeZone={zone}
+      serviceDate={day} onServiceDateChange={d=>{if(d!==day){reset();setDay(d);}}}
+      party={party} onPartyChange={n=>{if(n!==party){reset();setParty(n);}}}
+      slots={slots} slotsLoading={loading} slotsError={error.includes('다른 시간') ? '' : error} start={start} onStartChange={time=>{
+        setStart(time); setError('');
+        if(known.includes('service_date') && known.includes('party_size') && onSelection) void load(true,time);
+      }}
+      busy={loading} onNext={()=>void load(true)} onFindStore={()=>{}} />
+    {error && <><small role="status">{error}</small><Button onClick={reset}>다시 조회</Button></>}
+    {!onSelection && <small>최신 대화에서만 예약을 진행할 수 있어요.</small>}
+  </section>;
+}
+
 function BookingReadCard({ report, rows, zone, onSelection }: {
   report: BookingRow; rows: BookingRow[]; zone: string;
   onSelection?: (message: string, selection: AiScreenContext) => void;
@@ -178,7 +283,9 @@ function BookingReadCard({ report, rows, zone, onSelection }: {
   const slots = rows.filter(row => Number(row.available_table_count) > 0);
   const clock = (value: unknown) => new Date(String(value)).toLocaleTimeString('en-GB', {timeZone: zone, hour: '2-digit', minute: '2-digit'});
   const exact = report.display_variant !== 'alternatives' && slots.find(row => clock(row.scheduled_start) === requested);
-  const start = floor ? report.scheduled_start : exact ? exact.scheduled_start : undefined;
+  if (!floor && report.store_id && report.party_size && !['unavailable','not_found'].includes(String(report.status)))
+    return <ScheduleCard report={report} rows={rows} zone={zone} initial={exact ? String(exact.scheduled_start) : undefined} onSelection={onSelection} />;
+  const start = floor ? report.scheduled_start : undefined;
   const invoke = (step: AiScreenContext['reservation_step'], at: unknown, message: string, table?: BookingRow) => {
     if (typeof report.store_id !== 'string' || typeof at !== 'string' || typeof report.party_size !== 'number') return;
     onSelection?.(message, {page:'reservation', reservation_step:step, selected_store_id:report.store_id, reservation_start:at,
@@ -197,13 +304,10 @@ function BookingReadCard({ report, rows, zone, onSelection }: {
     <strong>{floor ? '예약 가능 좌석' : exact ? '예약 조건 확인' : '예약 가능 시간'}</strong>
     <div className={floor ? 'eatlog-ai-visit-summary' : undefined} style={floor ? undefined : {display:'contents'}}>
     {typeof report.store_name === 'string' && <Fact label="매장" value={report.store_name} />}
-    {start ? <><Fact label="방문 날짜" value={new Date(String(start)).toLocaleDateString('ko-KR', {timeZone:zone, month:'long',day:'numeric',weekday:'long'})} />
+    {start ? <><Fact label="방문 날짜" value={new Date(String(start)).toLocaleDateString('ko-KR', {timeZone:zone, dateStyle:'full'})} />
       <Fact label="방문 시간" value={new Date(String(start)).toLocaleTimeString('ko-KR', {timeZone:zone,hour:'numeric',minute:'2-digit'})} /></> : typeof report.service_date === 'string' && <Fact label="방문 날짜" value={calendarDate(report.service_date)} />}
     {typeof report.party_size === 'number' && <Fact label="방문 인원" value={`${report.party_size}명`} />}
     </div>
-    {exact && <><Fact label="예약 가능 테이블" value={`${exact.available_table_count}개`} /><div className="eatlog-ai-booking-actions">
-      <Button variant="outlined" onClick={() => invoke('edit_conditions',start,'예약할 매장, 날짜, 시간 또는 인원을 바꾸고 싶어요.')}>조건 변경</Button>
-      <Button variant="contained" onClick={() => invoke('choose_seat',start,'이 조건으로 좌석을 선택할게요.')}>좌석 선택하기</Button></div></>}
     {floor && published && <>
       <strong className="eatlog-ai-layout-title">매장 테이블 배치 <small>예약 가능 {available.length}개</small></strong>
       <ReservationFloorPlan plan={{canvas_width:Number(report.canvas_width), canvas_height:Number(report.canvas_height), tables:rows as unknown as Plan['tables']}}
@@ -216,18 +320,11 @@ function BookingReadCard({ report, rows, zone, onSelection }: {
         onClick={() => table && invoke('select_table', start, `${String(table.label)} 테이블로 예약 내용을 확인할게요.`, table)}>이 테이블로 예약하기</Button>
     </>}
     {floor && !published && report.status === 'ok' && <span>최신 좌석 배치를 다시 조회해 주세요.</span>}
-    {!floor && !exact && <>
-      {typeof requested === 'string' && report.requested_available_table_count === 0 && <Fact label={`요청하신 시간 ${requested}`} value="예약 불가" />}
-      {!!slots.length && <PagedItems items={slots} identity={row => String(row.scheduled_start)} renderItem={row =>
-        <div className="eatlog-ai-booking-row"><span>{clock(row.scheduled_start)} · 테이블 {String(row.available_table_count)}개</span>
-          <Button variant="outlined" onClick={() => invoke('conditions',row.scheduled_start,`${clock(row.scheduled_start)} 예약 조건을 확인할게요.`)}>시간 선택</Button></div>} />}
-      {!slots.length && ['ok','no_results'].includes(String(report.status)) && <span>예약 가능한 시간이 없습니다.</span>}
-    </>}
     {['unavailable','not_found'].includes(String(report.status)) && <span>{report.plan_state === 'not_published' ? '이 시간에 공개된 테이블 배치도가 없습니다.' : '현재 예약 정보를 확인할 수 없습니다.'}</span>}
   </section>;
 }
 
-export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, onSelection, onPrepareForm, upload, receiptPreview }: FormProps & { receiptPreview?:string; upload?:(visitId:string,file:File)=>Promise<string>;
+export function CustomerReadView({ formMessage, view, onStoreNavigate, onCustomerNavigate, onSelection, onPrepareForm, upload, receiptPreview }: FormProps & { formMessage?:string; receiptPreview?:string; upload?:(visitId:string,file:File)=>Promise<string>;
   onSelection?: (message: string, selection: AiScreenContext) => void;
   view: AiReadView;
   onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void;
@@ -235,6 +332,21 @@ export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, on
 }) {
   const report = view as unknown as Record<string, unknown>;
   const title = customerCardTitles[view.kind];
+  if (view.kind === 'public_waitlist_policy') {
+    const storeId = typeof report.store_id === 'string' ? report.store_id : undefined;
+    const walkIn = report.detail_code === 'WALK_IN';
+    const active = report.detail_code === 'ALREADY_WAITING';
+    const join = report.detail_code === 'AVAILABLE';
+    const hours = ['CLOSED','BREAK','TEMP_CLOSED','NO_SCHEDULE_TODAY'].includes(String(report.detail_code));
+    if (!walkIn && !active && !join && !hours) return null;
+    return <section className="eatlog-ai-read-card">
+      <strong>{String(report.store_name ?? '')} · {String(report.party_size)}인</strong>
+      <p>{walkIn ? '조회 당시 웨이팅 없이 입장 가능한 좌석이 있었어요.' : active ? '조회 당시 신청 중인 웨이팅이 있었어요.' : join ? '조회 당시 웨이팅 신청이 가능했어요.' : '조회 당시 영업시간 외 또는 휴식 시간이었어요.'}</p>
+      {typeof report.checked_at === 'string' && <small>조회 시각 {new Date(report.checked_at).toLocaleString('ko-KR')}</small>}
+      {!active && storeId && onStoreNavigate && <button type="button" className="eatlog-ai-read-link" onClick={() => onStoreNavigate(storeId, 'detail')}>{hours ? '영업시간 확인' : join ? '매장 상세에서 웨이팅 확인' : '매장 상세보기'}</button>}
+      {active && onCustomerNavigate && <button type="button" className="eatlog-ai-read-link" onClick={() => onCustomerNavigate('booking-list')}>내 웨이팅 확인</button>}
+    </section>;
+  }
   if(view.kind==='my_review_receipts') {
     const receipts=Array.isArray(report.receipts)?report.receipts:[];
     return <section className="eatlog-ai-read-card"><strong>내 리뷰 영수증</strong>
@@ -244,7 +356,7 @@ export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, on
         <a href={receiptPreview ?? '/api/review-images/'+encodeURIComponent(row.asset_id)+'/full'} target="_blank" rel="noopener noreferrer">첨부한 영수증 보기</a></div>)}
     </section>;
   }
-  if(view.kind==='my_reviewable_visits') return <ReviewVisits visits={Array.isArray(report.visits)?report.visits:[]} onPrepareForm={onPrepareForm} upload={upload}/>;
+  if(view.kind==='my_reviewable_visits') return <ReviewVisits original={formMessage} visits={Array.isArray(report.visits)?report.visits:[]} onPrepareForm={onPrepareForm} upload={upload}/>;
   if (view.kind === 'reservation_completed') {
     const date = new Date(String(report.scheduled_start));
     const zone = typeof report.timezone === 'string' ? report.timezone : 'Asia/Seoul';
@@ -277,7 +389,7 @@ export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, on
       { page: kind === 'reservation' ? 'reservations' : 'waitlist', selected_booking_ref: id, selected_booking_kind: kind })}>취소 내용 확인</Button>;
   };
   const renderRow = (row: Record<string, unknown>) => {
-    if (view.kind === 'my_notifications') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '알림')} · {row.source_type === 'reservation' ? '예약' : row.source_type === 'waitlist' ? '웨이팅' : '앱'} 알림</strong><span>{row.read_at ? '읽음' : '읽지 않음'} · {displayCompactDate(row.created_at)}</span></div>;
+    if (view.kind === 'my_notifications') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '알림')} · {row.event_type === 'reservation_start_called' ? '예약 시간 도착' : row.source_type === 'reservation' ? '예약' : row.source_type === 'waitlist' ? '웨이팅' : '앱'} 알림</strong><span>{row.read_at ? '읽음' : '읽지 않음'} · {displayCompactDate(row.created_at)}</span></div>;
     if (view.kind === 'my_reviews' || view.kind === 'public_store_reviews') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>평점 {String(row.rating ?? '—')} · {displayCompactDate(row.created_at)}</strong>{Boolean(row.body) && <span>{String(row.body)}</span>}{Boolean(obj(row.store_reply).body) && <span>매장 답변: {String(obj(row.store_reply).body)}</span>}</div>;
     if (view.kind === 'my_complaint_list') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.subject ?? '문의')} · {displayStatus(row.status)}</strong><span>{displayCompactDate(row.created_at)}</span></div>;
     if (view.kind === 'search_external_places') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.name ?? row.place_name ?? '매장')}</strong><span>{String(row.address ?? row.road_address ?? row.road_address_name ?? row.address_name ?? '')}</span></div>;
@@ -332,7 +444,7 @@ export function CustomerReadView({ view, onStoreNavigate, onCustomerNavigate, on
   </section>;
 }
 
-function ExternalReferences({data, scope}: Pick<AiReadView, 'data' | 'scope'>) {
+function ExternalReferences({data}: Pick<AiReadView, 'data' | 'scope'>) {
   const [expanded, setExpanded] = React.useState(false);
   const seen = new Set<string>();
   const sources = (Array.isArray(data) ? data : []).flatMap(row => {
@@ -347,25 +459,76 @@ function ExternalReferences({data, scope}: Pick<AiReadView, 'data' | 'scope'>) {
   }).slice(0, 5);
   if (!sources.length) return null;
   return <section className="eatlog-ai-read-card eatlog-ai-references" aria-label="참고한 외부 자료">
-    <strong className="eatlog-ai-card-title"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></svg> 참고한 외부 자료 {sources.length}개</strong>
-    <small>{scope === 'cited' ? '답변에 원문 링크가 표시된 자료입니다.' : '이 질문으로 검색된 자료입니다.'}</small>
-    {(expanded ? sources : sources.slice(0, 3)).map(({url, title, excerpt, date}) => <article key={url.href}>
+    <details>
+      <summary className="eatlog-ai-card-title">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
+        참고한 외부 자료 {sources.length}개
+        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+      </summary>
+    {(expanded ? sources : sources.slice(0, 3)).map(({url, title, date}) => <article key={url.href}>
       <small>{url.hostname}</small><strong>{title}</strong>
       {date && <small>발행일 <time dateTime={date}>{date}</time></small>}
-      <p>{excerpt}</p><a href={url.href} target="_blank" rel="noopener noreferrer" aria-label={title + ' 원문 보기 (새 탭)'}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3.5 1.5h6l3 3v10h-9zM9 2v3h3M5.5 8h5M5.5 11h5"/></svg>원문 보기 <span aria-hidden="true">↗</span></a>
+      <a href={url.href} target="_blank" rel="noopener noreferrer" aria-label={title + ' 원문 보기 (새 탭)'}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3.5 1.5h6l3 3v10h-9zM9 2v3h3M5.5 8h5M5.5 11h5"/></svg>원문 보기 <span aria-hidden="true">↗</span></a>
     </article>)}
     {sources.length > 3 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? '접기 ⌃' : '자료 ' + (sources.length - 3) + '개 더 보기 ⌄'}</button>}
+    </details>
   </section>;
 }
 
-export function MerchantReadView({ view, onSelectCustomer, onSelectBooking, loadPage, sessionId, lookup, onPrepareForm }: FormProps & {sessionId?:string;lookup?:PhoneLookup; view: AiReadView; onSelectCustomer?: (ref: string) => void; onSelectBooking?: (kind: 'reservation' | 'waitlist', ref: string) => void; loadPage?: (kind: string, offset: number, options?: MerchantPageOptions) => Promise<AiReadView> }) {
+export function MerchantResults({views,render}:{views:AiReadView[];render:(v:AiReadView,i:number,views:AiReadView[])=>React.ReactNode}) {
+  const unique=[...new Map(views.map(v=>[JSON.stringify(v),v])).values()];
+  const main:React.ReactNode[]=[], more:React.ReactNode[]=[], payments:React.ReactNode[]=[];
+  const decisions:React.ReactNode[]=[];
+  unique.forEach((v,i)=>{
+    const label=String((v as Record<string,unknown>).comparison_label??'');
+    const content=<React.Fragment key={i}>{render(v,i,unique)}</React.Fragment>;
+    if(v.kind==='decision_options') decisions.push(content);
+    else if(label && v.kind==='store_recorded_payments') payments.push(content);
+    else if(label) more.push(<details key={i}><summary>{label} · {v.kind==='store_pos_segments'?'시간대별 주문':'방문·예약·웨이팅'}</summary>{content}</details>);
+    else if(i<2 || v.kind.includes('candidate') || ['external_references','store_phone_booking_form','campaign_input','decision_options','store_pos_segments'].includes(v.kind)) main.push(content);
+    else more.push(content);
+  });
+  return <div className="eatlog-ai-results">
+    {decisions}
+    {payments.length>0 && <><strong>기간별 결제·환불 비교</strong>{payments}<small>순결제액은 결제일 결제액에서 환불일 환불액을 뺀 금액입니다.</small></>}
+    {main}
+    {more.length>0 && <details className="eatlog-ai-more-result"><summary>{payments.length?'시간대별 주문 및 방문 비교':'추가 조회 결과'} · {more.length}건</summary>{more}</details>}
+  </div>;
+}
+
+export function MerchantReadView({ answer, formMessage, view, onSelectCustomer, onSelectBooking, loadPage, sessionId, lookup, onPrepareForm }: FormProps & {answer?:string;formMessage?:string;sessionId?:string;lookup?:PhoneLookup; view: AiReadView; onSelectCustomer?: (ref: string) => void; onSelectBooking?: (kind: 'reservation' | 'waitlist', ref: string) => void; loadPage?: (kind: string, offset: number, options?: MerchantPageOptions) => Promise<AiReadView> }) {
   const report = view as unknown as Record<string, unknown>;
   const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const listRows = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') as Record<string, unknown>[] : [];
+  if (view.kind === 'store_coupon_history') {
+    const states: Record<string,string> = {used:'사용',available:'사용 가능',expired:'만료',member_inactive:'회원 비활성',upcoming:'사용 예정'};
+    return <section className="eatlog-ai-read-card"><strong>쿠폰 발급·사용 내역</strong>
+      <small>회수 제외 {String(report.issued_count)}건 · 사용 {String(report.redeemed_count)}건</small>
+      {listRows(report.entries).map((r,i)=><div key={i} className="eatlog-ai-read-entry">
+        <strong>{String(r.name)} · {states[String(r.display_status)] ?? '상태 확인 필요'}</strong>
+        <span>{displayMoney(r.discount_amount,'KRW')} 할인 · 최소 {displayMoney(r.minimum_payment_amount,'KRW')}</span>
+        <small>발급 {displayCompactDate(r.issued_at)} · 만료 {displayCompactDate(r.expires_at)}{r.used_at ? ' · 사용 '+displayCompactDate(r.used_at) : ''}</small>
+      </div>)}
+      {(view.more_results || view.source_may_be_truncated) && <small>최근 100건 이내 일부 내역입니다.</small>}</section>;
+  }
+  if (view.kind === 'store_pos_tables' || view.kind === 'store_pos_arrivals' || view.kind === 'store_conversation_index') {
+    const labels: Record<string,string> = {empty:'비어 있음',occupied:'사용 중',held:'배정 중',reserved:'예약',paid:'결제 완료',waiting:'대기',called:'호출',arrived:'입장',expired:'만료',cancelled:'취소'};
+    const lines = view.kind === 'store_pos_tables' ? listRows(report.tables).map(t =>
+      `${t.label} · ${t.min_capacity}~${t.max_capacity}명 · ${labels[String(t.pos_state)] ?? '상태 확인 필요'}`)
+      : view.kind === 'store_pos_arrivals' ? listRows(report.arrivals).map(t =>
+      `${t.business_date} · ${t.receipt_number ?? '번호 없음'} · ${t.party_size}명 · ${labels[String(t.status)] ?? '상태 확인 필요'}`)
+      : [...listRows(report.folders).map(f => '폴더 · ' + f.name), ...listRows(report.records).map(r => '대화 · ' + r.title)];
+    return <section className="eatlog-ai-read-card"><strong>{view.kind === 'store_pos_tables' ? 'POS 테이블' : view.kind === 'store_pos_arrivals' ? 'POS 접수 현황' : '대화 및 폴더'}</strong>
+      {lines.length ? lines.map((line,i)=><div className="eatlog-ai-read-entry" key={i}>{line}</div>) : <span>조회 결과가 없습니다.</span>}
+      {view.more_results && <small>추가 내역이 있습니다.</small>}</section>;
+  }
+  if(view.kind==='decision_options') return <DecisionCard report={report} answer={answer}/>;
+  if(view.kind==='campaign_input') return <CampaignForm store={String(report.store_name)} coupon={report.coupon===true}
+    fields={object(report.fields)} onPrepareForm={onPrepareForm}/>;
   if(view.kind==='store_phone_booking_form') {
     const storeId=String(report.store_id);
-    return <PhoneBookingForm storeId={storeId} name={String(report.store_name)} onPrepareForm={onPrepareForm}
+    return <PhoneBookingForm original={formMessage} fields={object(report.booking_fields)} storeId={storeId} name={String(report.store_name)} onPrepareForm={onPrepareForm}
       lookup={lookup ?? (sessionId ? phoneLookup(sessionId,storeId) : undefined)}/>;
   }
   if (view.kind === 'external_references') return <ExternalReferences data={view.data} scope={view.scope}/>;
@@ -388,13 +551,15 @@ export function MerchantReadView({ view, onSelectCustomer, onSelectBooking, load
       total: typeof count === 'number' ? count : typeof data.total_active === 'number' ? data.total_active : typeof data.visit_count === 'number' ? data.visit_count : undefined };
   } : undefined;
   const period = object(report.period);
-  const periodLabel = period.start_date && period.end_date ? `${calendarDate(period.start_date)} ~ ${calendarDate(period.end_date)}${period.timezone && String(period.timezone).toLowerCase() !== 'asia/seoul' ? ` · ${displayZone(period.timezone)}` : ''}` : '';
+  const zoneToday = period.timezone ? todayInZone(String(period.timezone)) : '';
+  const periodLabel = period.start_date && period.end_date ? `${calendarDate(period.start_date)} ~ ${calendarDate(period.end_date)}${zoneToday && String(period.start_date)<=zoneToday && zoneToday<=String(period.end_date) ? ' · 오늘 포함' : zoneToday && String(period.end_date)<zoneToday ? ' · 오늘 제외' : ''}${period.timezone && String(period.timezone).toLowerCase() !== 'asia/seoul' ? ` · ${displayZone(period.timezone)}` : ''}` : '';
   const formatAmount = (value: unknown) => {
     const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? ''));
     if (!parts) return '확인 불가';
     const fraction = parts[3]?.replace(/0+$/, '');
     return parts[1] + parts[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? '.' + fraction : '');
   };
+  const duration = waitDuration;
   const moneyField = (value: unknown, field: string) => listRows(value).map(item => {
     const amount = formatAmount(item[field] ?? (field === 'paid_amount' ? item.amount : undefined));
     return item.currency === 'KRW' ? amount + '원' : [amount, item.currency].filter(Boolean).join(' ');
@@ -470,9 +635,19 @@ export function MerchantReadView({ view, onSelectCustomer, onSelectBooking, load
             <span>{row.is_closed ? '임시 휴무' : [displayClock(row.starts_at), displayClock(row.ends_at)].join('–')}</span></div>}/></>}
     </section>;
   }
+  if (report.comparison_label && view.kind==='store_recorded_payments') return <section className="eatlog-ai-read-card">
+    <strong>{String(report.comparison_label)}</strong><small>{periodLabel}</small>
+    {listRows(report.current).length ? <div className="eatlog-ai-facts">
+      <Fact label="결제액" value={moneyField(report.current,'paid_amount')}/>
+      <Fact label="환불액" value={moneyField(report.current,'refund_amount')}/>
+      <Fact label="순결제액" value={moneyField(report.current,'net_amount')}/>
+    </div> : <small>결제 기록 없음</small>}
+  </section>;
   if (view.kind === 'store_operations_report') {
     const reservation = object(report.reservation_by_status), waiting = object(report.waitlist_by_status);
-    return <section className="eatlog-ai-read-card"><strong>예약·웨이팅·방문 기간 보고서</strong><small>{periodLabel}</small><div className="eatlog-ai-facts"><Fact label="예약 기록" value={`${report.reservation_total}건`} /><Fact label="웨이팅 기록" value={`${report.waitlist_total}건`} /><Fact label="실제 방문" value={`${report.visit_count}건 · ${report.guest_count}명`} /><Fact label="예약 취소율" value={report.cancellation_percent == null ? '계산 불가' : `${report.cancellation_percent}%`} /><Fact label="예약 노쇼율" value={report.no_show_percent == null ? '계산 불가' : `${report.no_show_percent}%`} /><Fact label="평균 등록→입장" value={report.average_wait_minutes == null ? '계산 불가' : `${report.average_wait_minutes}분 (${report.admitted_sample}건)`} /><Fact label="평균 마지막 호출→입장" value={report.average_call_to_admit_minutes == null ? '계산 불가' : `${report.average_call_to_admit_minutes}분 (${report.call_sample}건)`} /></div>
+    return <section className="eatlog-ai-read-card"><strong>예약·웨이팅·방문 기간 보고서</strong><small>{periodLabel}</small><div className="eatlog-ai-facts"><Fact label="예약 기록" value={`${report.reservation_total}건`} /><Fact label="웨이팅 기록" value={`${report.waitlist_total}건`} /><Fact label="실제 방문" value={`${report.visit_count}건 · ${report.guest_count}명`} /><Fact label="예약 취소율" value={report.cancellation_percent == null ? '계산 불가' : `${report.cancellation_percent}%`} /><Fact label="예약 노쇼율" value={report.no_show_percent == null ? '계산 불가' : `${report.no_show_percent}%`} /><Fact label="평균 등록→입장" value={report.average_wait_minutes == null ? '계산 불가' : `${duration(report.average_wait_minutes)} (${report.admitted_sample}건)`} /><Fact label="평균 마지막 호출→입장" value={report.average_call_to_admit_minutes == null ? '계산 불가' : `${duration(report.average_call_to_admit_minutes)} (${report.call_sample}건)`} /></div>
+      {report.median_wait_minutes != null && <small>등록→입장 중앙값 {duration(report.median_wait_minutes)} · 최장 {duration(report.max_wait_minutes)}</small>}
+      {Number(report.over_day_count)>0 && <small>24시간 초과 {String(report.over_day_count)}건 포함 · 실제 대기와 처리 지연은 구분할 수 없습니다.</small>}
       <small>예약 상태: {Object.entries(reservation).map(([key, value]) => `${displayStatus(key)} ${value}건`).join(' · ') || '기록 없음'} · 웨이팅 상태: {Object.entries(waiting).map(([key, value]) => `${displayStatus(key)} ${value}건`).join(' · ') || '기록 없음'}</small>
       <PagedItems items={listRows(report.hourly_arrivals)} identity={item => String(item.hour)} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry">{String(item.hour)}시 · 입장 {String(item.visit_count)}건 / {String(item.guest_count)}명</div>} /><small>취소·노쇼율은 현재 상태 기준 잠정 지표입니다. 시간대별 수치는 입장 기록이며 좌석 점유율이 아닙니다.</small></section>;
   }
@@ -495,6 +670,19 @@ export function MerchantReadView({ view, onSelectCustomer, onSelectBooking, load
     renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><StatusBadge value={item.status} /><span>{String(item.party_size)}명 · {displayCompactDate(item.event_at)}</span></div>} /></section>;
   if (view.kind === 'store_booking_name_candidates') return <section className="eatlog-ai-read-card"><strong>{report.kind === 'reservation' ? '예약' : '웨이팅'} 검색 결과</strong>{listRows(report.candidates).length ? <PagedItems items={listRows(report.candidates)} identity={item => String(item.record_id ?? item.entry_id ?? item.reservation_id)} moreResults={report.more_results === true} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><StatusBadge value={item.status} /><span>{String(item.party_size)}명 · {displayCompactDate(item.event_at)}</span></div>} /> : <p>일치하는 기록이 없어요.</p>}</section>;
   if (view.kind === 'store_unsettled_orders') return <section className="eatlog-ai-read-card"><strong>결제 미완료 POS 주문</strong><Fact label="주문" value={`${String(report.unsettled_count)}건`} /><small>{report.start_date ? `${report.start_date} ~ ${report.end_date} 주문 기준` : '현재 전체 주문 기준'} · 부분 결제 포함</small></section>;
+  if (view.kind === 'store_phone_groups' || view.kind === 'store_anonymous_visits') {
+    const phone = view.kind === 'store_phone_groups';
+    return <section className="eatlog-ai-read-card"><strong>{phone ? '전화예약 고객 그룹' : '익명 방문'}</strong>
+      <span>{phone ? `${report.group_count}그룹 · 예약 ${report.reservation_count}건 · 재방문 ${report.repeated_groups}그룹` : `방문 인원 ${report.party_total}명`}</span>
+      <span>방문 {String(report.visit_count)}건</span><small>{String(report.basis)}</small></section>;
+  }
+  if (view.kind === 'store_pos_segments') return <section className="eatlog-ai-read-card">
+    <strong>{report.dimension === 'hour' ? '시간대별' : '요일별'} POS 주문 · {String(report.menu_name ?? '전체 메뉴')}</strong>
+    <small>{periodLabel}</small>
+    {listRows(report.segments).map(row => <div className="eatlog-ai-read-entry" key={String(row.currency) + String(row.bucket)}>
+      <strong>{report.dimension === 'hour' ? String(row.bucket) + '시' : '월화수목금토일'[Number(row.bucket)-1] + '요일'}</strong>
+      <span>주문 {String(row.orders)}건 · 수량 {formatAmount(row.units)}개 · 항목 금액 <data value={String(row.item_amount)}>{formatAmount(row.item_amount)}</data>{row.currency === 'KRW' ? '원' : ' ' + String(row.currency)}</span>
+    </div>)}<small>{String(report.basis)}</small></section>;
   if (view.kind === 'store_pos_report') return <section className="eatlog-ai-read-card"><strong>POS 주문과 판매 수량</strong><small>{periodLabel}</small><small>주문 상태: {Object.entries(object(report.orders_by_status)).map(([key, value]) => `${displayStatus(key)} ${value}건`).join(' · ') || '기록 없음'}</small>{listRows(report.popular_menu).length === 0 && <p>해당 기간의 판매 수량 기록이 없어요.</p>}<PagedItems items={listRows(report.popular_menu)} identity={item => String(item.name)} renderItem={(item, i) => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry eatlog-ai-value-row"><strong>{i + 1}. {String(item.name)}</strong><span>{String(item.quantity).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')}개</span></div>} /><small>판매 수량 기준 · 취소 제외 · 환불 미반영</small></section>;
   if (view.kind === 'store_recorded_payments') return <section className="eatlog-ai-read-card"><strong>기록 결제·환불·순액 비교</strong><small>{periodLabel}</small>{[['현재 기간', report.current], ['직전 동일 기간', report.previous]].map(([label, rows]) => <div className="eatlog-ai-read-entry" key={String(label)}><strong>{String(label)}</strong><div className="eatlog-ai-facts"><Fact label="결제일 결제액" value={moneyField(rows, 'paid_amount')} /><Fact label="환불일 환불액" value={moneyField(rows, 'refund_amount')} /><Fact label="기간 순액" value={moneyField(rows, 'net_amount')} /></div></div>)}<small>기간 순액 = 결제일 결제액 − 환불일 환불액 · 회계상 확정 매출과 다를 수 있어요.</small></section>;
   if (view.kind === 'store_refunds') return <section className="eatlog-ai-read-card"><strong>환불 기록</strong><small>{periodLabel}</small>{listRows(report.totals).length ? listRows(report.totals).map((item, i) => <div className="eatlog-ai-read-entry" key={i}>{String(item.currency)} · {String(item.count)}건 · {formatAmount(item.amount)} · 전액 도달 {String(item.full_count)}건 / 부분 {String(item.partial_count)}건</div>) : <p>조회 기간의 환불 기록이 없어요.</p>}<PagedItems items={listRows(report.refunds)} identity={item => String(item.refund_ref)} total={Number(report.total ?? 0)} moreResults={report.more_results === true}
@@ -923,6 +1111,21 @@ export const previewActions: Record<string, { label: string; mode: AiMode; categ
   depart_visit: {label:'방문 완료',mode:'merchant',category:'방문 관리'},
   create_walk_in_waitlist: {label:'현장 웨이팅 등록',mode:'merchant',category:'웨이팅'},
   edit_waitlist_entry: {label:'웨이팅 정보 변경',mode:'merchant',category:'웨이팅'},
+  change_unpaid_line: {label:'미결제 주문 항목 변경',mode:'merchant',category:'주문'},
+  register_pos_arrival: {label:'현장 접수 등록',mode:'merchant',category:'매장 업무'},
+  call_pos_arrival: {label:'현장 접수 호출',mode:'merchant',category:'매장 업무'},
+  expire_pos_arrival: {label:'현장 호출 만료',mode:'merchant',category:'매장 업무'},
+  admit_pos_arrival: {label:'현장 접수 입장',mode:'merchant',category:'매장 업무'},
+  create_campaign: {label:'캠페인 생성',mode:'merchant',category:'매장 업무'},
+  create_folder: {label:'폴더 생성',mode:'merchant',category:'매장 업무'},
+  rename_folder: {label:'폴더 이름 변경',mode:'merchant',category:'매장 업무'},
+  delete_folder: {label:'폴더 삭제',mode:'merchant',category:'매장 업무'},
+  rename_record: {label:'대화 제목 변경',mode:'merchant',category:'매장 업무'},
+  put_category: {label:'대화 폴더 지정',mode:'merchant',category:'매장 업무'},
+  remove_category: {label:'대화 분류 해제',mode:'merchant',category:'매장 업무'},
+  revoke_staff_invitation: {label:'직원 초대 철회',mode:'merchant',category:'직원 관리'},
+  mark_review_read: {label:'리뷰 읽음 처리',mode:'merchant',category:'리뷰'},
+  mark_complaint_read: {label:'문의 읽음 처리',mode:'merchant',category:'문의'},
   expire_waitlist_call: {label:'호출 유예 만료',mode:'merchant',category:'웨이팅'},
   expire_reservation_grace: {label:'예약 유예 만료',mode:'merchant',category:'예약'},
   update_settings: {label:'매장 기본 정보 변경',mode:'merchant',category:'매장 설정'},
@@ -943,8 +1146,11 @@ export const previewActions: Record<string, { label: string; mode: AiMode; categ
   admit_reservation: { label: '예약 입장', mode: 'merchant', category: '방문 관리' },
 };
 const previewFields: Record<string, string> = {
+  folder_label:'폴더',folder_modified:'폴더 수정일',receipt_number:'접수 번호',table_ref:'테이블 번호 끝자리',called_until:'호출 유효 시각',
+  role_label:'직원 역할', created_at:'등록 시각', invitation_expires_at:'초대 만료', target_ref:'대상 번호 끝자리', state_label:'처리 상태',
   effective_from:'정책 적용 시작',change_value:'주문 금액',contact_label:'신청자',visibility_label:'공개 범위',target_name:'변경 대상', name:'이름', address:'주소', timezone:'시간대', description:'설명', current_price:'가격', currency:'통화', label:'테이블명', min_capacity:'최소 인원', max_capacity:'최대 인원', is_active:'사용 여부',
   reservation_enabled:'예약 사용', waitlist_enabled:'웨이팅 사용', slot_minutes:'예약 간격(분)', occupancy_minutes:'이용 시간(분)', no_show_grace_minutes:'예약 유예(분)', waitlist_call_grace_minutes:'호출 유예(분)', periods:'영업 구간', is_closed:'휴무 여부', starts_at:'시작 시각', ends_at:'종료 시각', note:'안내',
+  coupon_name:'쿠폰명',discount_amount:'할인 금액',minimum_payment_amount:'최소 결제액',
   evidence_label:'증빙 사진', reason: '사유', rating: '평점', subject: '제목', body: '내용', store_name: '매장', customer_name: '예약·신청자', party_size: '인원', scheduled_start: '예약 시각',
   scheduled_end: '종료 예정', service_date: '이용일', queue_number: '대기 번호', table_label: '테이블',
   status: '상태', registered_at: '신청 시각', called_at: '호출 시각', call_expires_at: '호출 만료 시각', call_grace_minutes: '호출 유예시간',
@@ -953,14 +1159,19 @@ const statusLabels = waitlistStatuses;
 function previewValue(key: string, value: unknown, timeZone?: string) {
   if (value == null) return key === 'table_label' ? '미배정' : '미정';
   if (typeof value === 'boolean') return value ? '예' : '아니요';
-  if (key === 'starts_at' || key === 'ends_at') return String(value).slice(0,5);
+  if (['scheduled_start','scheduled_end','starts_at','ends_at'].includes(key) && String(value).includes('T') && Number.isFinite(Date.parse(String(value)))) {
+    const zone = timeZone || 'Asia/Seoul';
+    return visitDate(String(value),zone)+' '+visitTime(String(value),zone).replace(' ','\u00a0');
+  }
+  if (['discount_amount','minimum_payment_amount'].includes(key)) return Number(value).toLocaleString('ko-KR')+'원';
+  if ((key === 'starts_at' || key === 'ends_at') && !String(value).includes('T')) return String(value).slice(0,5);
   if (key === 'status') return statusLabels[String(value)] ?? '확인 필요';
   if (key === 'party_size') return `${value}명`;
   if (key === 'call_grace_minutes') return `${value}분`;
   if (key === 'effective_from' || key.endsWith('_at') || key.startsWith('scheduled_')) return displayDate(value, timeZone);
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '확인 불가';
 }
-export function WritePreviewView({ preview: initial, mode, sessionId, storeId, onDecision, submitDecision = decideAiConfirmation }: { submitDecision?: typeof decideAiConfirmation; preview: AiWritePreview; mode: AiMode; sessionId?: string; storeId?: string | null; onDecision?: (card: AiWritePreview) => void }) {
+export function WritePreviewView({ preview: initial, blocked=false, mode, sessionId, storeId, onDecision, onEdit, onCampaigns, submitDecision = decideAiConfirmation }: { blocked?: boolean; onCampaigns?:()=>void; onEdit?: () => void; submitDecision?: typeof decideAiConfirmation; preview: AiWritePreview; mode: AiMode; sessionId?: string; storeId?: string | null; onDecision?: (card: AiWritePreview) => void }) {
   const [decision, setDecision] = React.useState<AiWritePreview | null>(null);
   const [working, setWorking] = React.useState(false);
   const [message, setMessage] = React.useState('');
@@ -975,7 +1186,7 @@ export function WritePreviewView({ preview: initial, mode, sessionId, storeId, o
   }, [preview.confirmation_id, preview.expires_at, preview.state]);
   const interactive = (mode === 'customer' || !!storeId) && !!sessionId && !!preview.confirmation_id;
   async function choose(value: 'cancel' | 'confirm') {
-    if (!sessionId || !preview.confirmation_id || working) return;
+    if (blocked || !sessionId || !preview.confirmation_id || working) return;
     setWorking(true); setMessage('');
     try {
       const result = await submitDecision(sessionId, preview.confirmation_id, value, storeId);
@@ -999,9 +1210,11 @@ export function WritePreviewView({ preview: initial, mode, sessionId, storeId, o
     })}</div>
     {interactive ? <div aria-live="polite">
       {preview.state === 'pending' && !expired && !message ? <div className="eatlog-ai-decision-buttons">
-        <Button variant="outlined" disabled={working} onClick={() => void choose('cancel')}>요청 철회</Button>
-        <Button variant="contained" disabled={working} onClick={() => void choose('confirm')}>{working ? '처리 중' : preview.action === 'create_reservation' ? '예약 확정' : preview.action === 'create_phone_reservation' ? '예약 등록' : preview.action === 'create_review' ? '리뷰 등록' : action.label + ' 확정'}</Button>
+        {onEdit && preview.action==='create_reservation' && <Button variant="outlined" disabled={working || blocked} onClick={onEdit}>정보 수정</Button>}
+        <Button variant="outlined" disabled={working || blocked} onClick={() => void choose('cancel')}>요청 철회</Button>
+        <Button variant="contained" disabled={working || blocked} onClick={() => void choose('confirm')}>{working ? '처리 중' : preview.action === 'create_reservation' ? '예약 확정' : preview.action === 'create_phone_reservation' ? '예약 등록' : preview.action === 'create_review' ? '리뷰 등록' : action.label + ' 확정'}</Button>
       </div> : <strong>{message || (preview.state === 'completed' ? action.label + ' 완료' : preview.state === 'cancelled' ? '요청을 철회했어요.' : preview.state === 'failed' ? '업무 처리 실패' : preview.state === 'changed' ? '조건이 달라졌어요. 다시 확인해 주세요.' : '승인 시간이 지났어요.')}</strong>}
+      {preview.state==='completed' && preview.action==='create_campaign' && onCampaigns && <Button onClick={onCampaigns}>캠페인 관리 열기</Button>}
       {preview.state === 'completed' && typeof preview.receipt?.position === 'number' && <p>대기 순서 {preview.receipt.position}번째</p>}
     </div> : <><p>확인 당시의 정보이며 좌석·상태는 달라질 수 있어요. 실제 처리는 기존 {mode === 'customer' ? '예약·웨이팅' : '매장 관리'} 화면에서 진행해 주세요.</p>
     <button type="button" disabled className="eatlog-ai-preview-disabled">AI 실행 준비 중</button></>}

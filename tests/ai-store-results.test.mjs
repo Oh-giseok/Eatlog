@@ -12,6 +12,17 @@ try {
   const card={name:'합성 매장',address:'합성 주소',id:'1',menu:[],image_url:null,source:'eatlog',booking_supported:true};
   const external={...card,id:'2',source:'kakao',name:'지도 결과',category:'한식',place_url:'http://place.map.kakao.com/2'};
   const render=(component,props)=>renderToStaticMarkup(React.createElement(component,props));
+  const {MerchantResults}=await vite.ssrLoadModule('/src/ai-chat-parts.tsx');
+  const comparison=render(MerchantResults,{views:[{kind:'store_pos_report'},{kind:'decision_options',
+    menu:'합성 상품',options:[{action:'가격 유지'}],market_sample:{area:'합성 지역',mean:4500,median:4500,low:4000,high:5000,
+      rows:[{month:'2030-01',unit:'1잔',price:4000,seller:'가람',reference:1},{month:'2030-01',unit:'1잔',price:5000,seller:'누리',reference:2}]}}],
+    render:view=>view.kind==='decision_options'?React.createElement(MerchantReadView,{view}):'POS 상세'});
+  assert.match(comparison,/대안 비교.*가격 유지.*공개 가격 비교.*가람.*4,000원.*중앙값 4,500원.*POS 상세/s);
+  assert.match(comparison,/가격 차이를 계산하지 않습니다/);
+  const baseline=render(MerchantReadView,{view:{kind:'decision_options',selected_index:1,
+    options:[{action:'기존 구성',scope:'baseline'}]}});
+  assert.match(baseline,/기존 구성 · 추천/);
+  assert.doesNotMatch(baseline,/조건부 시험/);
   const floor = render(CustomerReadView,{view:{kind:'reservation_floor_plan',status:'ok',timezone:'UTC',scheduled_start:'2030-12-11T00:15:00Z',party_size:2,tables:[]}});
   assert.match(floor,/12:15/);
   assert.doesNotMatch(floor,/09:15/);
@@ -52,6 +63,13 @@ try {
   for (const [mode, label] of Object.entries({data:'데이터',analysis:'분석',strategy:'전략',creative:'창의'}))
     assert.ok(render(AnswerAuthor,{mode}).includes(label+' 모드'));
   for (const mode of [undefined, null, 'auto', 'unknown']) assert.doesNotMatch(render(AnswerAuthor,{mode}), /모드/);
+  const segments=render(MerchantReadView,{view:{kind:'store_pos_segments',dimension:'weekday',
+    segments:[{currency:'KRW',bucket:1,units:'2',orders:1,item_amount:'31000'}]}});
+  assert.match(segments,/월요일/);
+  assert.match(segments,/31000/);
+  assert.match(render(MerchantReadView,{view:{kind:'store_phone_groups',group_count:2,reservation_count:3,visit_count:2,repeated_groups:1}}),/전화예약 고객 그룹/);
+  assert.match(render(CustomerReadView,{view:{kind:'my_notifications',status:'ok',notifications:[
+    {event_type:'reservation_start_called',source_type:'reservation',created_at:'2026-12-14T00:00:00Z'}]}}),/예약 시간 도착/);
   const compare=render(MerchantReadView,{view:{kind:'store_visit_comparison',period_days:7,
     previous:{start:'2024-12-25',end_exclusive:'2025-01-01',guest_count:0,visit_count:0},
     current:{start:'2025-01-01',end_exclusive:'2025-01-08',guest_count:4,visit_count:2},guest_difference:4}});
@@ -72,6 +90,15 @@ try {
   assert.match(noDescription,/국밥/);
   assert.doesNotMatch(noDescription,/<span>\s*<\/span>/);
   assert.equal(render(CustomerReadView,{view:{kind:'public_waitlist_policy',status:'ok',waitlist_enabled:true}}),'');
+  const walkIn = render(CustomerReadView, {view:{kind:'public_waitlist_policy',detail_code:'WALK_IN',store_name:'테스트',store_id:'fixture',party_size:2},onStoreNavigate:()=>{}});
+  assert.match(walkIn,/매장 상세보기/);
+  assert.doesNotMatch(walkIn,/웨이팅 신청/);
+
+  for (const [detail_code,label] of [['AVAILABLE','웨이팅 확인'],['ALREADY_WAITING','내 웨이팅 확인'],['BREAK','영업시간 확인']]) {
+    const html=render(CustomerReadView,{view:{kind:'public_waitlist_policy',detail_code,store_id:'fixture',party_size:2},onStoreNavigate:()=>{},onCustomerNavigate:()=>{}});
+    assert.ok(html.includes(label));
+    assert.ok(!html.includes('바로 입장'));
+  }
   const place=render(StoreCardView,{card:external});
   assert.match(place,/매장 사진 없음/);assert.match(place,/상세보기/);assert.match(place,/<button[^>]*disabled[^>]*>예약하기/);assert.doesNotMatch(place,/AI에게 예약/);
   assert.doesNotMatch(place,/href=/);

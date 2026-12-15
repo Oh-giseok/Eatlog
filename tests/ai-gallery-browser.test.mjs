@@ -23,7 +23,8 @@ function appFixture(path,method) {
    if(path==='/api/auth/me')return {account:{id:'customer',display_name:'검수 고객',preferred_mode:'customer',status:'active'},available_stores:[]};
    if(path.endsWith('/messages'))return {session:{id:'customer-session',mode:'customer',store_id:null},messages:[
      {id:'u',role:'user',sequence:1,content:'검색',display_at:'2030-12-10T00:05:00Z'},
-     {id:'a',role:'assistant',sequence:2,content:'검색 결과',display_at:'2030-12-10T06:42:00Z'},
+     {id:'a',role:'assistant',sequence:2,content:'현재 2인 기준 웨이팅 없이 바로 입장하실 수 있어요.',display_at:'2030-12-10T06:42:00Z',
+      read_views:[{kind:'public_waitlist_policy',detail_code:'WALK_IN',party_size:2,store_name:'검증 매장',store_id:'fixture-store'}]},
      {id:'legacy',role:'assistant',sequence:3,content:'이전 답변'}]};
    return [];
  }
@@ -67,6 +68,11 @@ const probe=async()=>{
  await change('상태','자료 5개');
  const references=()=>doc.querySelector('.eatlog-ai-references');
  const links=()=>[...references().querySelectorAll('a')];
+ const panel=references().querySelector('details');
+ check(panel&&!panel.open&&references().getBoundingClientRect().height>=40&&references().getBoundingClientRect().height<=48,'compact closed references '+references().getBoundingClientRect().height);
+ check(links().every(a=>!a.getClientRects().length),'links hidden before expand');
+ panel.querySelector('summary').click();await delay();
+ check(panel.open&&links().every(a=>a.getClientRects().length),'links visible after expand');
  check(links().length===3,'collapsed references');
  references().querySelector('button').click();await delay();
  check(links().length===5&&links().every(a=>a.target==='_blank'&&a.rel==='noopener noreferrer'&&a.href.startsWith('https://example.org/articles/')),'original links');
@@ -280,6 +286,8 @@ const customerProbe=async()=>{
  for(const width of [320,375,768,1440]){
    frame.style.width=width+'px';await pause();
    const times=[...doc.querySelectorAll('.eatlog-ai-message-time')];
+   const waiting=doc.querySelector('.eatlog-ai-read-card');
+   if(!waiting?.innerText.includes('2인')||!waiting.innerText.includes('매장 상세보기')||waiting.innerText.includes('웨이팅 신청')||!doc.body.innerText.includes('바로 입장하실'))throw Error('walk-in card '+width);
    if(times.length!==2 || times[0].textContent!=='오전 9:05' || times[1].textContent!=='오후 3:42')throw Error('customer time '+width+' '+doc.body.innerText.slice(-100));
  }
  const win=frame.contentWindow;

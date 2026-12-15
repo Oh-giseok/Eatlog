@@ -120,6 +120,100 @@ class DiscoveryToolTests(unittest.TestCase):
         self.assertNotIn(str(self.store),json.dumps(calls[1],ensure_ascii=False))
 
     def test_sequential_search_then_detail_uses_verified_public_reference(self):
+        calls, result = self._search_then_detail()
+        self.assertEqual(result['tools_used'],['search_public_stores','get_public_store_detail'])
+        self.assertNotIn(str(self.store),json.dumps(calls[2],ensure_ascii=False))
+
+    def test_hours_failure_reuses_public_detail_for_card_and_reports_tool_failure(self):
+        calls, result = self._search_then_detail(psycopg.OperationalError('fixture'))
+        self.assertEqual(result['tools_used'], ['search_public_stores'])
+        self.assertEqual(json.loads(calls[2]['input'][-1]['output'])['status'], 'error')
+        self.assertEqual(result['store_cards'][0]['id'], str(self.store))
+
+    def test_waitlist_read_uses_actual_party_and_verified_answer(self):
+        from eatlog_api.domains.ai.customer import extra_reads
+        from eatlog_api.domains.booking.waitlist_eligibility import WaitlistEligibility
+        for question, expected in [("왕큰순대국집 웨이팅", None), ("왕큰순대국집 두 명 웨이팅", 2)]:
+            calls = []
+            def model(request):
+                inputs = json.loads(request.content)["input"]
+                calls.append(inputs)
+                if len(calls) == 1:
+                    output = [{"type": "function_call", "name": "search_public_stores",
+                               "call_id": "search", "arguments": '{"query":"왕큰순대국"}'}]
+                elif len(calls) == 2:
+                    alias = json.loads(inputs[-1]["output"])["stores"][0]["id"]
+                    output = [{"type": "function_call", "name": "public_waitlist_policy", "call_id": "preview",
+                               "arguments": json.dumps({"store_id": alias, "party_size": 1})}]
+                else:
+                    reply = "몇 분이 방문하시나요?" if expected is None else "웨이팅이 불가능해요."
+                    output = [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(
+                        {"answer": reply, "display_tools": ["public_waitlist_policy"]})}]}]
+                return httpx.Response(200, json={"status": "completed", "output": output})
+
+            decision = WaitlistEligibility(store_id=self.store, party_size=2, can_join=False,
+                                          reason="NOT_ELIGIBLE", detail_code="WALK_IN",
+                                          guidance="웨이팅 없이 바로 입장하실 수 있어요.")
+            client = httpx.Client
+            with self.subTest(question=question), patch.dict(os.environ, {"OPENAI_API_KEY": "fixture",
+                    "EATLOG_OPENAI_MODEL": "test-model"}), patch.object(agent.httpx, "Client",
+                    side_effect=lambda **kw: client(transport=httpx.MockTransport(model))), patch.object(
+                    ai_stores.discovery, "search_stores", return_value=[StoreSearchResult(
+                        id=self.store, name="왕큰순대국", address="테스트")]), patch.object(
+                    extra_reads, "public_waitlist_policy", return_value={"status": "ok", "store_name": "왕큰순대국",
+                    "waitlist_enabled": True}), patch.object(extra_reads.waitlist_eligibility,
+                    "get_waitlist_eligibility", return_value=decision) as preview:
+                response = agent.respond(question, [], "customer", self.account)
+                if expected is None:
+                    preview.assert_not_called()
+                    self.assertIn("몇 분", response["answer"])
+                else:
+                    self.assertEqual(preview.call_args.args[1], expected)
+                    self.assertIn("바로 입장", response["answer"])
+                    self.assertNotIn("불가능", response["answer"])
+                self.assertFalse(response["confirmations"])
+
+    def test_waitlist_followups_refresh_the_same_store_and_do_not_reuse_a_failed_read(self):
+        from eatlog_api.domains.ai.customer import extra_reads
+        from eatlog_api.domains.booking.waitlist_eligibility import WaitlistEligibility
+        history = [{"role": "assistant", "content": "이전 조회에서는 좌석이 있었어요.",
+                    "read_views": [{"kind": "public_waitlist_policy", "store_id": str(self.store),
+                                    "party_size": 2, "detail_code": "WALK_IN"}]}]
+        for question, size, failed in [("왜 안 돼?", 2, False), ("바로 들어갈 수 있어?", 2, False),
+                                       ("네 명은 가능해?", 4, False), ("지금 가면 돼?", 2, True)]:
+            def model(request):
+                data = json.loads(request.content)
+                if not any(item.get("type") == "function_call_output" for item in data["input"]):
+                    context = data["instructions"].split("context (reference only; recheck all data): ")[1]
+                    ref = json.JSONDecoder().raw_decode(context)[0]["store_id"]
+                    output = [{"type": "function_call", "name": "public_waitlist_policy", "call_id": "recheck",
+                               "arguments": json.dumps({"store_id": ref, "party_size": 2})}]
+                else:
+                    facts = json.loads(data["input"][-1]["output"])["answer_facts"]
+                    self.assertEqual(facts["intake_status"], "lookup_failed" if failed else "available_now")
+                    answer = "조회에 실패했어요." if failed else "접수할 수 있어요."
+                    text = json.dumps({"answer": answer, "display_tools": ["public_waitlist_policy"]}) if "text" in data else answer
+                    output = [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+                return httpx.Response(200, json={"status": "completed", "output": output})
+
+            decision = WaitlistEligibility(store_id=self.store, party_size=size, can_join=True,
+                                          reason="AVAILABLE", detail_code="AVAILABLE", guidance="웨이팅 신청이 가능해요.")
+            client = httpx.Client
+            with self.subTest(question=question), patch.dict(os.environ, {"OPENAI_API_KEY": "fixture",
+                    "EATLOG_OPENAI_MODEL": "test-model"}), patch.object(agent.httpx, "Client",
+                    side_effect=lambda **kw: client(transport=httpx.MockTransport(model))), patch.object(
+                    auth, "connection") as connection, patch.object(extra_reads, "public_waitlist_policy",
+                    return_value={"status": "ok", "store_name": "테스트", "waitlist_enabled": True}), patch.object(
+                    extra_reads.waitlist_eligibility, "get_waitlist_eligibility", return_value=decision,
+                    side_effect=psycopg.OperationalError("fixture") if failed else None) as preview:
+                connection.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {
+                    "timezone": "Asia/Seoul", "name": "테스트", "status": "active", "is_published": True}
+                response = agent.respond(question, [], "customer", self.account, trusted_history=history)
+                self.assertEqual(preview.call_args.args[:2], (self.store, size))
+                self.assertIn("실패" if failed else "신청이 가능", response["answer"])
+                self.assertFalse(response["confirmations"])
+
+    def _search_then_detail(self, hours_error=None):
         calls=[]
         def model(request):
             payload=json.loads(request.content)
@@ -140,11 +234,16 @@ class DiscoveryToolTests(unittest.TestCase):
         with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'test-model'}), \
              patch.object(agent.httpx,'Client',side_effect=lambda **kw:real_client(transport=httpx.MockTransport(model))), \
              patch.object(ai_stores.discovery,'search_stores',return_value=[StoreSearchResult(id=self.store,name='가상매장',address='가상주소')]), \
+             patch.object(auth, 'connection') as connection, \
+             patch('eatlog_api.domains.booking.booking_schedule.operating_windows', return_value=[], side_effect=hours_error) as windows, \
+             patch.object(agent, 'load_booking_policy', return_value={}), \
              patch.object(ai_stores.discovery,'load_store_detail',return_value=row) as detail:
             result=agent.respond('가상 매장 자세히 알려줘',[],'customer',self.account)
         detail.assert_called_once_with(self.store)
-        self.assertEqual(result['tools_used'],['search_public_stores','get_public_store_detail'])
-        self.assertNotIn(str(self.store),json.dumps(calls[2],ensure_ascii=False))
+        windows.assert_called_once()
+        self.assertIs(windows.call_args.args[0], connection.return_value.__enter__.return_value)
+        self.assertEqual(UUID(str(windows.call_args.args[1])), self.store)
+        return calls, result
 
     def test_public_result_text_is_minimized_before_external_model(self):
         calls=[]

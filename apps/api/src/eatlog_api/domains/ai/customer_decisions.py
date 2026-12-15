@@ -63,7 +63,7 @@ def authorize_action(conn, account_id, store_id, action):
     if action == "update_note":
         authorize(conn,account_id,store_id,"crm.notes.read")
     if action in merchant_records.ACTIONS:
-        return authorize(conn,account_id,store_id,merchant_records.ACTIONS[action][0])
+        return merchant_records.check_access(conn,account_id,store_id,merchant_records.ACTIONS[action][0])
     if action in merchant_settings.BENEFIT_PERMISSIONS:
         return authorize(conn, account_id, store_id, merchant_settings.BENEFIT_PERMISSIONS[action])
     if action in merchant_settings.MESSAGES:
@@ -136,6 +136,7 @@ def append_completion(conn, session_id, card):
 def finish(conn, turn_id, data, state):
     card = data["confirmations"][0]
     card.update(state=state, execution_available=False)
+    data.pop("_slots", None)
     if card["action"] == "create_phone_reservation":
         data["_customer_decision"]["request"].pop("sealed_contact", None)
     outcomes = {"failed": "업무 요청이 처리되지 않았어요. 대상과 입력 내용을 확인해 주세요.",

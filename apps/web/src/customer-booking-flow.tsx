@@ -36,7 +36,7 @@ import { CustomerCallAlert } from './customer-home-upcoming';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
-export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
+export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; guidance?: string; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
 const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
   AVAILABLE: '웨이팅을 신청할 수 있어요.',
   WAITLIST_DISABLED: '이 매장은 현재 웨이팅을 운영하지 않아요.',
@@ -429,7 +429,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
         <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>{store?.name || '매장 선택 필요'}</Typography>
         <TextField fullWidth label="방문 인원" type="number" value={party} onChange={e => setParty(Number(e.target.value))} inputProps={{ min: 1, max: 100 }} />
-        {!Number.isInteger(party) || party < 1 || party > 100 ? <Alert severity="info" sx={{ mt: 1.5 }}>방문 인원은 1~100명으로 입력해 주세요.</Alert> : waitlistChecking ? <Typography variant="body2" sx={{ mt: 1.5 }}>웨이팅 가능 여부를 확인하고 있어요.</Typography> : waitlistCheckError ? <Alert severity="warning" sx={{ mt: 1.5 }} action={<Button color="inherit" size="small" onClick={() => setWaitlistRefresh(value => value + 1)}>다시 확인</Button>}>웨이팅 가능 여부를 확인하지 못했어요.</Alert> : currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? <Alert severity="info" sx={{ mt: 1.5 }}>{waitlistReasonText(currentWaitlistEligibility.reason)}</Alert> : null}
+        {!Number.isInteger(party) || party < 1 || party > 100 ? <Alert severity="info" sx={{ mt: 1.5 }}>방문 인원은 1~100명으로 입력해 주세요.</Alert> : waitlistChecking ? <Typography variant="body2" sx={{ mt: 1.5 }}>웨이팅 가능 여부를 확인하고 있어요.</Typography> : waitlistCheckError ? <Alert severity="warning" sx={{ mt: 1.5 }} action={<Button color="inherit" size="small" onClick={() => setWaitlistRefresh(value => value + 1)}>다시 확인</Button>}>웨이팅 가능 여부를 확인하지 못했어요.</Alert> : currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? <Alert severity="info" sx={{ mt: 1.5 }}>{(currentWaitlistEligibility.guidance ?? waitlistReasonText(currentWaitlistEligibility.reason))}</Alert> : null}
         <Button fullWidth variant="contained" disabled={busy || !waitingAllowed} onClick={() => void joinWaiting()} sx={{ mt: 1.5, minHeight: 48 }}>{busy ? '신청 중…' : '웨이팅 신청'}</Button>
       </Paper>
     </> : page === 'reservation-done' ? <>
@@ -486,7 +486,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <CustomerEmptyState title="매장 정보를 찾을 수 없어요" description="매장이 비공개로 바뀌었거나 주소가 잘못되었을 수 있어요." />
       <Button fullWidth variant="outlined" onClick={() => go('search')} sx={{ minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontWeight: 700 }}>매장 검색으로 가기</Button>
     </Stack> : page === 'detail' && store ? <>
-      <CustomerStoreDetail detail={detail?.id === store.id ? detail : null} loading={detailLoading} fallbackName={store.name} fallbackAddress={store.address} waitlistParty={party} onWaitlistPartyChange={setParty} waitlistAvailable={waitingAllowed} waitlistReason={currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? waitlistReasonText(currentWaitlistEligibility.reason) : null} waitlistChecking={waitlistChecking} waitlistCheckError={waitlistCheckError} onWaitlistRetry={() => setWaitlistRefresh(value => value + 1)} onReserve={() => go('reservation')} onWaiting={() => go('waiting')} onInterestSettings={() => go('preferences')} />
+      <CustomerStoreDetail detail={detail?.id === store.id ? detail : null} loading={detailLoading} fallbackName={store.name} fallbackAddress={store.address} waitlistParty={party} onWaitlistPartyChange={setParty} waitlistAvailable={waitingAllowed} waitlistReason={currentWaitlistEligibility && !currentWaitlistEligibility.can_join ? (currentWaitlistEligibility.guidance ?? waitlistReasonText(currentWaitlistEligibility.reason)) : null} waitlistChecking={waitlistChecking} waitlistCheckError={waitlistCheckError} onWaitlistRetry={() => setWaitlistRefresh(value => value + 1)} onReserve={() => go('reservation')} onWaiting={() => go('waiting')} onInterestSettings={() => go('preferences')} />
     </> : <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 0.75, mb: 2 }}>

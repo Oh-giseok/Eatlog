@@ -80,6 +80,12 @@ def customer_waitlist_terms(account_id: UUID, store_id: UUID, party_size: int | 
         intake = {"AVAILABLE": "available_now", "WAITLIST_DISABLED": "unsupported",
                   "ALREADY_WAITING": "unavailable_now", "NOT_ELIGIBLE": "unavailable_now",
                   "SETUP_UNAVAILABLE": "unknown"}[decision.reason]
+        if getattr(decision, "detail_code", None):
+            result.update(detail_code=decision.detail_code, guidance=decision.guidance)
+            if decision.checked_at:
+                result["checked_at"] = decision.checked_at.isoformat()
+            if decision.detail_code == "WALK_IN":
+                intake = "walk_in_now"
         result["status"] = "ok"
         if decision.reason == "ALREADY_WAITING":
             result["own_waitlist_already_active"] = True
@@ -103,9 +109,11 @@ def on_local_day(rows, day, timestamp):
             row[timestamp].astimezone(zones[str(row['store_id'])]).date() == day]
 
 
-def own_notifications(account_id: UUID, day=None, unread_only=False) -> dict:
+def own_notifications(account_id: UUID, day=None, unread_only=False, reservation_calls_only=False) -> dict:
     result = notifications.list_notifications({"id": account_id}, limit=50)
     rows = on_local_day(result['notifications'], day, 'created_at')
+    if reservation_calls_only:
+        rows = [row for row in rows if row["event_type"] == "reservation_start_called"]
     if unread_only:
         rows = [row for row in rows if row['read_at'] is None]
     items = [{key: row[key] for key in ("id", "store_id", "store_name", "source_type",

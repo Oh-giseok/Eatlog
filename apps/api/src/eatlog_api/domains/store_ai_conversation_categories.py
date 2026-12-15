@@ -75,7 +75,7 @@ def list_folders(store_id: UUID, account: Annotated[dict, Depends(auth.current_a
 @router.post("/folders", status_code=201)
 def create_folder(store_id: UUID, body: FolderBody,
                   account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         require_owner(conn, account["id"], store_id)
         row = conn.execute(
             """INSERT INTO crm_ai_categories(id,store_id,name,created_by_account_id)
@@ -92,7 +92,7 @@ def create_folder(store_id: UUID, body: FolderBody,
 def rename_folder(store_id: UUID, category_id: UUID, body: FolderBody,
                   account: Annotated[dict, Depends(auth.current_account)]):
     try:
-        with auth.connection() as conn, conn.transaction():
+        with auth.service_connection() as conn, conn.transaction():
             require_owner(conn, account["id"], store_id)
             row = conn.execute(
                 """UPDATE crm_ai_categories SET name=%s,updated_at=now()
@@ -110,7 +110,7 @@ def rename_folder(store_id: UUID, category_id: UUID, body: FolderBody,
 @router.delete("/folders/{category_id}", status_code=204)
 def delete_folder(store_id: UUID, category_id: UUID,
                   account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         require_owner(conn, account["id"], store_id)
         result = conn.execute(
             "DELETE FROM crm_ai_categories WHERE id=%s AND store_id=%s",
@@ -149,7 +149,7 @@ def list_records(store_id: UUID, account: Annotated[dict, Depends(auth.current_a
 @router.patch("/records/{session_id}/title")
 def rename_record(store_id: UUID, session_id: UUID, body: TitleBody,
                   account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reports.read")
         row = conn.execute(
             """UPDATE crm_ai_conversation_records SET title=%s
@@ -179,7 +179,7 @@ def list_categories(store_id: UUID, account: Annotated[dict, Depends(auth.curren
 @router.put("/{session_id}/category")
 def put_category(store_id: UUID, session_id: UUID, body: CategoryBody,
                  account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reports.read")
         require_record(conn, session_id, account["id"], store_id)
         require_folder(conn, body.category_id, store_id)
@@ -194,7 +194,7 @@ def put_category(store_id: UUID, session_id: UUID, body: CategoryBody,
 @router.delete("/{session_id}/category", status_code=204)
 def remove_category(store_id: UUID, session_id: UUID,
                     account: Annotated[dict, Depends(auth.current_account)]):
-    with auth.connection() as conn, conn.transaction():
+    with auth.service_connection() as conn, conn.transaction():
         authorize(conn, account["id"], store_id, "reports.read")
         require_record(conn, session_id, account["id"], store_id)
         conn.execute(

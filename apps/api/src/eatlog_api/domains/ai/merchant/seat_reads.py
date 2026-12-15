@@ -65,7 +65,7 @@ def store_current_seats(account_id, store_id, offset=0):
             elif allocation["waitlist_entry_id"] is not None:
                 signals.add("waitlist_hold" if allocation["waitlist_status"] == "called" else "unknown")
             elif allocation["reservation_id"] is not None:
-                signals.add("reservation_hold" if allocation["reservation_status"] in ("confirmed", "grace_expired") else "unknown")
+                signals.add("reservation_hold" if allocation["reservation_status"] in ("confirmed", "called", "grace_expired") else "unknown")
             else:
                 signals.add("unknown")
         state = next(iter(signals)) if len(signals) == 1 else "unknown" if signals else "free"

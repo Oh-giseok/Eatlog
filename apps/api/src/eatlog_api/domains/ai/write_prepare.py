@@ -123,7 +123,7 @@ def prepare_existing_reservation(conn, account_id, customer_name, proposal):
     if not row:
         reject("AI_RESERVATION_NOT_FOUND", 404)
     changing = proposal.action == "change_reservation"
-    allowed = {"confirmed"} if changing else {"confirmed", "grace_expired"}
+    allowed = {"confirmed"} if changing else {"confirmed", "called", "grace_expired"}
     if row["status"] not in allowed or row["admitted"] or row["cancelled_at"] is not None or row["no_show_assessed_at"] is not None:
         reject("AI_RESERVATION_STATE_CONFLICT")
     allocations = conn.execute(
