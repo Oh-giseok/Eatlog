@@ -389,3 +389,5 @@ M16 | 메뉴 가격 상담 → agent·business_decision → 매장 채팅·Decis
 M16 | 가격 인상·인하·비교·의견 → DecisionPlan → 매장 채팅·대안 카드·대화 보고서. 현재 상품의 조건부 가치 평가와 실행안 선택을 분리해 ai_turns의 기존 답변·카드에 반영한다. review는 실행 없는 검토안이다. test_ai_research_market·test_ai_decision_reassessment에서 외부 조회 실패, 제안가 초기화, 동일 가격 재계산 방지, 카드 마스킹을 검증한다.
 
 M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개 검증 → agent·presentation → 대안 카드. 연속된 ai_turns의 동일 대상과 이전 사용자 발화 및 현재 권한으로 조회한 판매 중 메뉴를 대조한다. test_ai_research_recovery·market·decision_reassessment에서 생략된 공개 명칭, 개인정보 분리, 등록가 포함 판단 보존, 검토안과 유지안 구분을 검사한다.
+
+**2026-12-15 고객 예약·알림함·메뉴:** C04 매장 상세 메뉴는 동일한 `menu_items`의 대표 메뉴를 상단과 원래 카테고리에서 표시한다. C05·C06 예약 확인 및 예약·웨이팅 취소는 기존 예약 API를 유지하고 공통 확인창을 사용한다. C11 알림함은 `notifications.dismissed_at`과 고객 본인 범위의 단건·전체 삭제 API를 사용하며 원본 이벤트를 유지한다. 검증은 `tests/test_customer_store_interests.py`와 `scripts/verify_demo_reservation_stores.py`를 사용한다.

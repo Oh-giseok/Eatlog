@@ -1,0 +1,2 @@
+ALTER TABLE reservations ADD COLUMN customer_history_dismissed_at timestamptz;
+ALTER TABLE waitlist_entries ADD COLUMN customer_history_dismissed_at timestamptz;

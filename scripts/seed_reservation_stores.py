@@ -16,6 +16,7 @@ from psycopg.rows import dict_row
 from PIL import Image, ImageOps
 
 from eatlog_api.domains.booking.reservation_slots import available_slots
+from eatlog_api.domains.floor_plan_elements import FloorElement
 from eatlog_api.domains.store_media import media_root
 from eatlog_api.domains.store_publication_readiness import evaluate_publication_readiness
 
@@ -195,7 +196,7 @@ def update_menu_board(conn, spec, root, folders):
                          (name, price, image, item_id, store_id))
 
 
-def apply_menu_display(conn, spec, owner, root, folders):
+def apply_menu_display(conn, spec, owner, root, folders, *, include_legacy_beverages=True):
     store_id = stable_id(spec["key"])
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
     for index, ((name, price), display) in enumerate(zip(spec["menus"], spec.get("menu_display", []), strict=True)):
@@ -212,6 +213,8 @@ def apply_menu_display(conn, spec, owner, root, folders):
             (display["kind"], display["group"], best, display["active"], menu_id(spec, index),
              store_id, name, price, display["active"]),
         )
+    if not include_legacy_beverages:
+        return
     for drink in spec.get("beverages", []):
         item = stable_id(f"{spec['key']}:beverage:{drink['name']}")
         if conn.execute("SELECT 1 FROM menu_items WHERE id=%s AND store_id=%s", (item, store_id)).fetchone():
@@ -223,6 +226,90 @@ def apply_menu_display(conn, spec, owner, root, folders):
         insert(conn, "menu_items", id=item, store_id=store_id, name=drink["name"], current_price=drink["price"],
                currency="KRW", image_asset_id=image, menu_kind=drink["kind"],
                menu_group="음료" if drink["kind"] == "drink" else "주류")
+
+
+def supplement_menu(conn, spec, owner, root, folders):
+    store_id = stable_id(spec["key"])
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    if "menu_supplement" not in spec:
+        return
+    images = ROOT / "scripts/demo_reservation_images"
+    drinks = {"소주": "soju", "맥주": "beer", "와인": "wine", "사케": "sake", "콜라": "cola", "사이다": "cider"}
+    for old in spec.get("beverages", []):
+        conn.execute(
+            """UPDATE menu_items SET is_active=false
+               WHERE store_id=%s AND id=%s AND name=%s AND current_price=%s
+               AND menu_kind=%s AND NOT is_representative AND NOT is_best""",
+            (store_id, stable_id(f"{spec['key']}:beverage:{old['name']}"), old["name"], old["price"], old["kind"]),
+        )
+    for item in spec["menu_supplement"]:
+        name, price, kind, group, photo = item
+        item_id = stable_id(f"{spec['key']}:supplement:{name}")
+        if conn.execute("SELECT 1 FROM menu_items WHERE store_id=%s AND (id=%s OR (name=%s AND is_active))",
+                        (store_id, item_id, name)).fetchone():
+            continue
+        if kind in {"drink", "alcohol"}:
+            source = images / "eatlog_drinks" / f"{drinks[name]}.png"
+        else:
+            if Path(photo).name != photo or Path(photo).suffix not in {".webp", ".png"}:
+                raise ValueError("Invalid supplemental menu photo")
+            source = images / photo
+        image_id = import_asset(conn, store_id, owner, root, folders, source)
+        insert(conn, "menu_items", id=item_id, store_id=store_id, name=name, current_price=price,
+               currency="KRW", image_asset_id=image_id, menu_kind=kind, menu_group=group)
+
+
+def curate_menu(conn, spec, owner, root, folders):
+    store_id = stable_id(spec["key"])
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    curation = spec["menu_curation"]
+    for index in curation["retire_base"]:
+        name, price = spec["menus"][index]
+        display = spec["menu_display"][index]
+        conn.execute(
+            """UPDATE menu_items SET is_active=false,is_best=false
+               WHERE store_id=%s AND id=%s AND name=%s AND current_price=%s
+               AND menu_kind=%s AND menu_group=%s AND is_best=%s AND NOT is_representative""",
+            (store_id, menu_id(spec, index), name, price, display["kind"], display["group"], display["best"]),
+        )
+    for name, price, kind, group, _ in spec["menu_supplement"]:
+        if name not in curation["retire_supplement"]:
+            continue
+        conn.execute(
+            """UPDATE menu_items SET is_active=false
+               WHERE store_id=%s AND id=%s AND name=%s AND current_price=%s
+               AND menu_kind=%s AND menu_group=%s AND NOT is_representative AND NOT is_best""",
+            (store_id, stable_id(f"{spec['key']}:supplement:{name}"), name, price, kind, group),
+        )
+    supplement_menu(conn, {**spec, "beverages": [], "menu_supplement": curation["add"]}, owner, root, folders)
+
+
+def refine_menu_board(conn, spec, owner, root, folders):
+    revision = spec["menu_final"]
+    store_id = stable_id(spec["key"])
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    for item in revision["edits"]:
+        key, name, old_price, kind, group, best, new_price = item
+        if key.startswith("base:"):
+            item_id = menu_id(spec, int(key.removeprefix("base:")))
+        else:
+            item_id = stable_id(f"{spec['key']}:supplement:{name}")
+        conn.execute(
+            """UPDATE menu_items
+               SET is_active=%s, is_best=(is_best AND %s),
+                   current_price=coalesce(%s,current_price)
+               WHERE store_id=%s AND id=%s AND name=%s AND current_price=%s
+                 AND menu_kind=%s AND menu_group=%s AND is_best=%s AND is_active AND NOT is_representative""",
+            (new_price is not None, new_price is not None, new_price, store_id, item_id, name, old_price, kind, group, best),
+        )
+    supplement_menu(conn, {**spec, "beverages": [], "menu_supplement": revision["add"]}, owner, root, folders)
+
+
+def expand_food_menu(conn, spec, owner, root, folders):
+    additions = spec["menu_expansion"]
+    if any(row[2] not in {"food", "side"} for row in additions):
+        raise ValueError(f"{spec['key']}: menu expansion only accepts food and sides")
+    supplement_menu(conn, {**spec, "beverages": [], "menu_supplement": additions}, owner, root, folders)
 
 
 def enrich_store(conn, spec, root, folders):
@@ -300,7 +387,15 @@ def seed_store(conn, spec, owner, root, folders):
                image_asset_id=spec_asset(conn, spec, store_id, owner, root, folders, index + 1),
                is_representative=index == 0)
     if "menu_display" in spec:
-        apply_menu_display(conn, spec, owner, root, folders)
+        apply_menu_display(conn, spec, owner, root, folders, include_legacy_beverages="menu_supplement" not in spec)
+    if "menu_supplement" in spec:
+        supplement_menu(conn, spec, owner, root, folders)
+    if "menu_curation" in spec:
+        curate_menu(conn, spec, owner, root, folders)
+    if "menu_final" in spec:
+        refine_menu_board(conn, spec, owner, root, folders)
+    if "menu_expansion" in spec:
+        expand_food_menu(conn, spec, owner, root, folders)
     for weekday in range(7):
         if weekday in spec["closed"]:
             continue
@@ -313,10 +408,13 @@ def seed_store(conn, spec, owner, root, folders):
                    starts_at=start, ends_at=end, crosses_midnight=False)
     plan = stable_id(f"{key}:plan")
     now = conn.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
+    floor = latest_seed_floor(spec)
+    if floor is not spec:
+        validate_review_floor(spec, floor)
     insert(conn, "floor_plan_versions", id=plan, store_id=store_id, version=1,
-           status="published", canvas_width=800, canvas_height=540, effective_from=now,
-           elements=psycopg.types.json.Jsonb(spec["elements"]) if "elements" in spec else None)
-    for index, (capacity, placement) in enumerate(zip(spec["tables"], spec["layout"], strict=True)):
+           status="published", canvas_width=floor.get("width", 800), canvas_height=floor.get("height", 540),
+           effective_from=now, elements=psycopg.types.json.Jsonb(floor["elements"]) if "elements" in floor else None)
+    for index, (capacity, placement) in enumerate(zip(spec["tables"], floor["layout"], strict=True)):
         x, y, width, height, rotation, shape = placement
         table = stable_id(f"{key}:table:{index}")
         insert(conn, "seating_resources", id=table, store_id=store_id, resource_kind="table",
@@ -324,6 +422,7 @@ def seed_store(conn, spec, owner, root, folders):
         insert(conn, "floor_plan_placements", id=stable_id(f"{key}:placement:{index}"),
                store_id=store_id, floor_plan_id=plan, resource_id=table, x=x,
                y=y, width=width, height=height, rotation=rotation, shape_code=shape)
+    add_review_seats(conn, key, store_id, plan, floor.get("bar_seats", []))
     interval, duration, grace = spec["policy"]
     insert(conn, "operating_policies", id=stable_id(f"{key}:policy"), store_id=store_id,
            version=1, reservation_enabled=True, waitlist_enabled=spec.get("waitlist", True), confirmation_mode="instant",
@@ -344,6 +443,92 @@ def seed_store(conn, spec, owner, root, folders):
             print(f"{spec['name']}: {date} 예약 시간 {len(result.slots)}개 확인")
             return
     raise ValueError(f"{key}: no bookable two-person slot in the next week")
+
+
+def add_review_seats(conn, key, store_id, plan_id, seats):
+    for seat in seats:
+        label = seat["label"]
+        table_id = stable_id(f"{key}:review-seat:{label}")
+        x, y, width, height, rotation, shape = seat["placement"]
+        insert(conn, "seating_resources", id=table_id, store_id=store_id, resource_kind="table",
+               label=label, min_capacity=1, max_capacity=1)
+        insert(conn, "floor_plan_placements", id=stable_id(f"{key}:review-placement:{label}"),
+               store_id=store_id, floor_plan_id=plan_id, resource_id=table_id, x=x, y=y,
+               width=width, height=height, rotation=rotation, shape_code=shape)
+
+
+def latest_seed_floor(spec):
+    return spec.get("floor_plan_final", spec.get("floor_plan_review", spec.get("floor_plan_revision", spec)))
+
+
+def validate_review_floor(spec, floor):
+    placements = floor["layout"] + [seat["placement"] for seat in floor.get("bar_seats", [])]
+    if len(floor["layout"]) != len(spec["tables"]):
+        raise ValueError(f"{spec['key']}: the review plan must retain all existing tables")
+    for index, (x, y, width, height, _, _) in enumerate(placements):
+        if min(x, y) < 0 or min(width, height) <= 0 or x + width > floor["width"] or y + height > floor["height"]:
+            raise ValueError(f"{spec['key']}: a seat is outside the review plan")
+        for left, top, w, h, _, _ in placements[:index]:
+            if x < left + w and left < x + width and y < top + h and top < y + height:
+                raise ValueError(f"{spec['key']}: review plan seats overlap")
+    for item in floor["elements"]:
+        element = FloorElement.model_validate(item)
+        if element.x + element.width > floor["width"] or element.y + element.height > floor["height"]:
+            raise ValueError(f"{spec['key']}: a review plan element is outside the canvas")
+
+
+def revise_seed_floor_plan(conn, spec, previous, revised):
+    key = spec["key"]
+    store_id, plan_id = stable_id(key), stable_id(f"{key}:plan")
+    validate_review_floor(spec, revised)
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    versions = conn.execute(
+        """SELECT id,status,canvas_width,canvas_height,elements FROM floor_plan_versions
+           WHERE store_id=%s ORDER BY id FOR UPDATE""", (store_id,),
+    ).fetchall()
+    if len(versions) != 1 or versions[0] != {
+        "id": plan_id, "status": "published", "canvas_width": previous.get("width", 800),
+        "canvas_height": previous.get("height", 540), "elements": previous.get("elements"),
+    }:
+        raise ValueError(f"{key}: the published seed floor plan has been edited")
+    placements = conn.execute(
+        """SELECT p.id,p.resource_id,p.x,p.y,p.width,p.height,p.rotation,p.shape_code,
+                  t.min_capacity,t.max_capacity
+           FROM floor_plan_placements p JOIN seating_resources t ON (t.id,t.store_id)=(p.resource_id,p.store_id)
+           WHERE p.store_id=%s AND p.floor_plan_id=%s FOR UPDATE OF p,t""", (store_id, plan_id),
+    ).fetchall()
+    fields = ("x", "y", "width", "height", "rotation", "shape_code")
+    old = {row["id"]: row for row in placements}
+    previous_seats = {seat["label"]: seat["placement"] for seat in previous.get("bar_seats", [])}
+    revised_seats = {seat["label"]: seat["placement"] for seat in revised.get("bar_seats", [])}
+    if len(old) != len(spec["tables"]) + len(previous_seats):
+        raise ValueError(f"{key}: seed table count has changed")
+    for label, before in previous_seats.items():
+        item = stable_id(f"{key}:review-placement:{label}")
+        row = old.get(item)
+        if (not row or row["resource_id"] != stable_id(f"{key}:review-seat:{label}")
+                or row["min_capacity"] != 1 or row["max_capacity"] != 1
+                or [row[field] for field in fields] != before or revised_seats.get(label) != before):
+            raise ValueError(f"{key}: original bar seat {label} has been edited")
+    for index, (capacity, before, after) in enumerate(zip(spec["tables"], previous["layout"], revised["layout"], strict=True)):
+        item = stable_id(f"{key}:placement:{index}")
+        row = old.get(item)
+        if (not row or row["resource_id"] != stable_id(f"{key}:table:{index}")
+                or row["max_capacity"] != capacity or row["min_capacity"] != max(1, capacity - 2)
+                or [row[field] for field in fields] != before):
+            raise ValueError(f"{key}: seed table {index + 1} has been edited")
+        conn.execute(
+            """UPDATE floor_plan_placements SET x=%s,y=%s,width=%s,height=%s,rotation=%s,shape_code=%s
+               WHERE store_id=%s AND floor_plan_id=%s AND id=%s""", (*after, store_id, plan_id, item),
+        )
+    conn.execute(
+        """UPDATE floor_plan_versions SET canvas_width=%s,canvas_height=%s,elements=%s
+           WHERE store_id=%s AND id=%s""",
+        (revised["width"], revised["height"], psycopg.types.json.Jsonb(revised["elements"]), store_id, plan_id),
+    )
+    add_review_seats(conn, key, store_id, plan_id, [
+        seat for seat in revised.get("bar_seats", []) if seat["label"] not in previous_seats
+    ])
 
 
 def snapshot(conn, store_id):
@@ -388,7 +573,8 @@ def refresh_store(conn, spec, owner, root, record, folders, retired):
     for index, replacement in enumerate(replacements[1:]):
         conn.execute("UPDATE menu_items SET image_asset_id=%s WHERE id=%s AND store_id=%s",
                      (replacement, stable_id(f"{key}:menu:{index}"), store_id))
-    for index, (x, y, width, height, rotation, shape) in enumerate(spec["layout"]):
+    floor = latest_seed_floor(spec)
+    for index, (x, y, width, height, rotation, shape) in enumerate(floor["layout"]):
         conn.execute(
             """UPDATE floor_plan_placements SET x=%s,y=%s,width=%s,height=%s,rotation=%s,shape_code=%s
                WHERE id=%s AND store_id=%s""",
@@ -512,6 +698,66 @@ def run(args, *, specs=None, allow_unowned=False):
                                 record["fingerprints"] = snapshot(conn, stable_id(key))
                             record["menu_display_v1"] = True
                             catalog_changed = True
+                        if args.apply and allow_unowned and "menu_supplement" in spec and not record.get("menu_supplement_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            supplement_menu(conn, spec, args.owner, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_supplement_v1"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and "menu_curation" in spec and not record.get("menu_curation_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            curate_menu(conn, spec, args.owner, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_curation_v1"] = True
+                            catalog_changed = True
+                        menu_revision = spec.get("menu_final", {}).get("revision", 1)
+                        if (args.apply and allow_unowned and "menu_final" in spec
+                                and record.get("menu_board_final_v1", 0) < menu_revision):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            refine_menu_board(conn, spec, args.owner, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_board_final_v1"] = menu_revision
+                            catalog_changed = True
+                        if args.apply and allow_unowned and spec.get("menu_expansion") and not record.get("menu_expansion_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            expand_food_menu(conn, spec, args.owner, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_expansion_v1"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and "floor_plan_revision" in spec and not record.get("floor_plan_v2"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            revise_seed_floor_plan(conn, spec, spec, spec["floor_plan_revision"])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["floor_plan_v2"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and "floor_plan_review" in spec and not record.get("floor_plan_review_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            revise_seed_floor_plan(conn, spec, spec["floor_plan_revision"], spec["floor_plan_review"])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["floor_plan_review_v1"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and "floor_plan_final" in spec and not record.get("floor_plan_final_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            previous = spec.get("floor_plan_review", spec["floor_plan_revision"])
+                            revise_seed_floor_plan(conn, spec, previous, spec["floor_plan_final"])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["floor_plan_final_v1"] = True
+                            catalog_changed = True
                         if args.refresh_photos_and_layout and not record.get("photo_revision"):
                             if args.apply:
                                 refresh_store(conn, spec, args.owner, root, record, folders, cleanup_folders)
@@ -538,6 +784,13 @@ def run(args, *, specs=None, allow_unowned=False):
                             "menu_pricing_v2": bool(spec.get("menu_pricing_previous")),
                             "menu_board_v3": bool(spec.get("menu_board_previous")),
                             "menu_display_v1": "menu_display" in spec,
+                            "menu_supplement_v1": "menu_supplement" in spec,
+                            "menu_curation_v1": "menu_curation" in spec,
+                            "menu_board_final_v1": spec["menu_final"].get("revision", 1) if "menu_final" in spec else 0,
+                            "menu_expansion_v1": bool(spec.get("menu_expansion")),
+                            "floor_plan_v2": "floor_plan_revision" in spec,
+                            "floor_plan_review_v1": "floor_plan_review" in spec,
+                            "floor_plan_final_v1": "floor_plan_final" in spec,
                         }
                         added += 1
                     else:

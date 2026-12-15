@@ -42,6 +42,7 @@ class WaitlistStatus(BaseModel):
     waiting_team_count: NonNegativeInt
     registered_at: datetime | None = None
     party_size: PositiveInt | None = None
+    can_dismiss: bool = False
 
 
 class WaitlistRequest(BaseModel):

@@ -20,10 +20,16 @@ from .customer_reservations import (
 )
 
 
-RESERVATIONS_FOR_ACCOUNT = """
+DISMISSIBLE_RESERVATION = """(r.status IN ('cancelled','no_show') OR
+    (r.status='admitted' AND EXISTS (
+        SELECT 1 FROM visits v WHERE v.reservation_id=r.id AND v.store_id=r.store_id
+        AND v.completed_at IS NOT NULL)))"""
+
+RESERVATIONS_FOR_ACCOUNT = f"""
     SELECT r.id, r.store_id, s.name AS store_name, r.scheduled_start,
            r.scheduled_end, r.party_size, r.status, seat.table_label,
-           r.contact_name_snapshot AS contact_name, r.contact_phone_snapshot AS contact_phone
+           r.contact_name_snapshot AS contact_name, r.contact_phone_snapshot AS contact_phone,
+           {DISMISSIBLE_RESERVATION} AS can_dismiss
     FROM reservations AS r
     JOIN stores AS s ON s.id = r.store_id
     LEFT JOIN LATERAL (
@@ -42,17 +48,18 @@ def require_customer_account_id(account: Annotated[dict, Depends(auth.current_ac
     return account["id"]
 
 
-def list_customer_reservations(account_id: UUID) -> list[ReservationSummary]:
+def list_customer_reservations(account_id: UUID, *, hide_dismissed: bool = False) -> list[ReservationSummary]:
+    visibility = f" AND (r.customer_history_dismissed_at IS NULL OR NOT {DISMISSIBLE_RESERVATION})" if hide_dismissed else ""
     with auth.connection() as conn:
         rows = conn.execute(
-            RESERVATIONS_FOR_ACCOUNT + " ORDER BY r.scheduled_start DESC, r.id",
+            RESERVATIONS_FOR_ACCOUNT + visibility + " ORDER BY r.scheduled_start DESC, r.id",
             (account_id,),
         ).fetchall()
     return [ReservationSummary.model_validate(row) for row in rows]
 
 
 def get_reservation_lookup() -> ReservationLookup:
-    return list_customer_reservations
+    return lambda account_id: list_customer_reservations(account_id, hide_dismissed=True)
 
 
 def load_booking_policy(store_id: UUID) -> BookingPolicy:
@@ -119,6 +126,22 @@ def get_reservation_floor_plan_lookup() -> FloorPlanLookup:
 
 router.include_router(create_reservation_floor_plan_router(get_reservation_floor_plan_lookup))
 router.include_router(reservation_slots_router)
+
+
+@router.delete("/customer/me/reservations/{reservation_id}/history", tags=["customer-reservations"])
+def dismiss_reservation_history(
+    reservation_id: UUID,
+    account_id: Annotated[UUID, Depends(require_customer_account_id)],
+) -> dict:
+    with auth.service_connection() as conn, conn.transaction():
+        row = conn.execute(
+            f"""UPDATE reservations r SET customer_history_dismissed_at=coalesce(customer_history_dismissed_at,now())
+                WHERE r.id=%s AND r.booked_by_account_id=%s AND {DISMISSIBLE_RESERVATION} RETURNING r.id""",
+            (reservation_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, detail={"code": "BOOKING_HISTORY_NOT_DISMISSIBLE"})
+    return {"ok": True}
 
 
 @router.get("/customer/me/reservations/{reservation_id}", tags=["customer-reservations"])
