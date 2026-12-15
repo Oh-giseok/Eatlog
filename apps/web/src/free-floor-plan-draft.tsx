@@ -321,7 +321,7 @@ export function FreeFloorPlanDraft({ tables, setTables, elements, setElements, o
                 changeElement(item.id, { x: item.x + offset[0], y: item.y + offset[1] });
               }}
               sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', bgcolor: 'transparent', border: 0, p: 0, outline: elementId === item.id ? '2px solid #102841' : undefined, outlineOffset: 1,
-                cursor: editing ? 'grab' : 'pointer', touchAction: editing ? 'none' : 'auto', userSelect: 'none' }}>
+                cursor: editing ? 'grab' : 'pointer', touchAction: editing ? 'none' : 'auto', userSelect: 'none', containerType: 'size' }}>
               <FloorElementGraphic item={item} />
               </Box>
               {editing && elementId === item.id && <RotateHandle label="도면 요소 회전" angle={item.rotation} disabled={busy} onRotate={(rotation) => changeElement(item.id, { rotation })} />}

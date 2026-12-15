@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Box, Button, ButtonBase, CircularProgress, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, CircularProgress, IconButton, Stack, Typography } from '@mui/material';
+import { MessageDialog } from './site-message';
 import { CustomerEmptyState } from './customer-empty-state';
 import { customerColors } from './theme';
 
@@ -59,6 +60,11 @@ export function relativeTime(iso: string, now = Date.now()) {
 
 // 헤더 종 배지와 알림함이 같은 읽지 않은 개수를 보도록, 읽음 처리 후 이 이벤트로 알린다.
 const changedEvent = 'eatlog:notifications-changed';
+const inboxUrl = '/api/customer/me/notifications';
+
+export function TrashIcon() {
+  return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></svg>;
+}
 
 export function useUnreadNotificationCount(enabled = true) {
   const [count, setCount] = React.useState(0);
@@ -94,20 +100,22 @@ export function CustomerNotifications({ onOpen }: { onOpen: (target: Notificatio
   const [error, setError] = React.useState('');
   const [reload, setReload] = React.useState(0);
   const [markingAll, setMarkingAll] = React.useState(false);
+  const [unreadCount, setUnreadCount] = React.useState(0);
+  const [deleting, setDeleting] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
 
   React.useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError('');
     fetch('/api/customer/me/notifications', { credentials: 'include', signal: controller.signal })
-      .then((response) => { if (!response.ok) throw new Error('load failed'); return response.json() as Promise<{ notifications?: CustomerNotification[] }>; })
-      .then((body) => setItems(body.notifications ?? []))
+      .then((response) => { if (!response.ok) throw new Error('load failed'); return response.json() as Promise<{ notifications: CustomerNotification[]; unread_count: number }>; })
+      .then((body) => { setItems(body.notifications); setUnreadCount(body.unread_count); })
       .catch(() => { if (!controller.signal.aborted) setError('알림을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [reload]);
 
   const applyRead = (id: string, readAt: string) => setItems((list) => list.map((item) => item.id === id ? { ...item, read_at: readAt } : item));
-  const unread = items.filter((item) => !item.read_at);
 
   // 알림을 누르면 읽음으로 바꾸고 관련 화면으로 이동한다. 읽음 처리가 실패해도 이동은 막지 않는다.
   const open = (item: CustomerNotification) => {
@@ -118,9 +126,27 @@ export function CustomerNotifications({ onOpen }: { onOpen: (target: Notificatio
   const readAll = async () => {
     setMarkingAll(true); setError('');
     try {
-      for (const item of unread) applyRead(item.id, await markRead(item.id));
+      const response = await fetch(`${inboxUrl}/read`, { method: 'PATCH', credentials: 'include' });
+      if (!response.ok) throw new Error('read failed');
+      setReload((value) => value + 1);
     } catch { setError('일부 알림을 읽음으로 바꾸지 못했어요.'); }
     finally { setMarkingAll(false); window.dispatchEvent(new Event(changedEvent)); }
+  };
+
+  const dismiss = async (id?: string) => {
+    setDeleting(true);
+    setError('');
+    try {
+      const response = await fetch(id ? `${inboxUrl}/${encodeURIComponent(id)}` : inboxUrl, { method: 'DELETE', credentials: 'include' });
+      if (!response.ok) throw new Error('delete failed');
+      setConfirmDelete(false);
+      setReload((value) => value + 1);
+      window.dispatchEvent(new Event(changedEvent));
+    } catch {
+      setError('알림을 삭제하지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   if (loading) return <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 3 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">알림을 불러오고 있어요.</Typography></Stack>;
@@ -131,17 +157,23 @@ export function CustomerNotifications({ onOpen }: { onOpen: (target: Notificatio
   return <Box>
     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pb: 1, borderBottom: `1px solid ${customerColors.border}` }}>
       <Typography sx={{ fontSize: 13, fontWeight: 700, color: customerColors.secondaryText }}>
-        읽지 않은 알림 <Box component="span" sx={{ color: customerColors.navy }}>{unread.length}</Box>
+        읽지 않은 알림 <Box component="span" sx={{ color: customerColors.navy }}>{unreadCount}</Box>
       </Typography>
-      {unread.length > 0 && <ButtonBase disabled={markingAll} onClick={() => void readAll()} sx={{ fontSize: 12, fontWeight: 700, color: customerColors.secondaryText, borderRadius: 1, px: 0.5, '&&:hover': { bgcolor: 'transparent', color: customerColors.navy } }}>{markingAll ? '처리 중…' : '모두 읽음'}</ButtonBase>}
+      <Stack direction="row" gap={1} alignItems="center">
+        <ButtonBase disabled={markingAll || deleting || !unreadCount} onClick={() => void readAll()} sx={{ fontSize: 12, px: 0.5 }}>{markingAll ? '처리 중…' : '모두 읽음'}</ButtonBase>
+        <ButtonBase disabled={deleting || markingAll} onClick={() => setConfirmDelete(true)} sx={{ fontSize: 12, gap: 0.5, px: 0.5, borderLeft: `1px solid ${customerColors.border}`, color: customerColors.secondaryText }}>
+          <TrashIcon /> 전체 삭제
+        </ButtonBase>
+      </Stack>
     </Stack>
     {error && <Alert severity="error" sx={{ mt: 1.5 }}>{error}</Alert>}
     {items.map((item) => {
       const kind = notificationKind(item);
       const tone = tones[kind.tone];
       const isUnread = !item.read_at;
-      return <ButtonBase key={item.id} onClick={() => open(item)} aria-label={`${kind.title}, ${item.store_name}${isUnread ? ', 읽지 않음' : ''}`}
-        sx={{ width: '100%', display: 'flex', alignItems: 'flex-start', gap: 1.5, py: 1.75, textAlign: 'left', borderBottom: `1px solid ${customerColors.border}`, '&:last-of-type': { borderBottom: 0 }, '&&:hover': { bgcolor: 'transparent' } }}>
+      return <Stack key={item.id} direction="row" alignItems="center" sx={{ borderBottom: `1px solid ${customerColors.border}` }}>
+      <ButtonBase onClick={() => open(item)} aria-label={`${kind.title}, ${item.store_name}${isUnread ? ', 읽지 않음' : ''}`}
+        sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1.5, py: 1.75, textAlign: 'left' }}>
         <Box aria-hidden sx={{ width: 40, height: 40, flexShrink: 0, borderRadius: '50%', display: 'grid', placeItems: 'center', bgcolor: tone.bg, color: tone.fg }}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={tone.icon} /></svg>
         </Box>
@@ -150,7 +182,17 @@ export function CustomerNotifications({ onOpen }: { onOpen: (target: Notificatio
           <Typography noWrap sx={{ mt: 0.25, fontSize: 12.5, color: customerColors.secondaryText }}>{item.store_name} · {relativeTime(item.created_at, now)}</Typography>
         </Box>
         {isUnread && <Box aria-hidden sx={{ width: 7, height: 7, mt: 1, flexShrink: 0, borderRadius: '50%', bgcolor: '#E5484D' }} />}
-      </ButtonBase>;
+      </ButtonBase>
+      <IconButton disabled={deleting || markingAll} aria-label={`${kind.title} 알림 삭제`} onClick={() => void dismiss(item.id)} sx={{ ml: 0.5, color: customerColors.secondaryText }}><TrashIcon /></IconButton>
+      </Stack>;
     })}
+    <MessageDialog open={confirmDelete} onClose={() => { if (!deleting) setConfirmDelete(false); }} tone="delete"
+      title="알림을 모두 삭제하시겠습니까?" description={<>
+        <Typography>삭제한 알림은 복구할 수 없습니다.</Typography>
+        {error && <Alert severity="error">{error}</Alert>}
+      </>}>
+      <Button variant="outlined" disabled={deleting} onClick={() => setConfirmDelete(false)}>취소</Button>
+      <Button color="error" variant="contained" disabled={deleting} onClick={() => void dismiss()}>삭제하기</Button>
+    </MessageDialog>
   </Box>;
 }

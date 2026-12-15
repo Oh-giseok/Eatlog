@@ -229,7 +229,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 
       {tab === 'menu' && detail && <>
         <SectionTitle>메뉴 {detail.menu.length}</SectionTitle>
-        {detail.menu.length ? <MenuList items={detail.menu} onPhoto={(url) => openGallery(menuImages, menuImages.indexOf(url))} /> : <Typography variant="body2" color="text.secondary">등록된 메뉴가 없어요.</Typography>}
+        {detail.menu.length ? <MenuList key={detail.id} items={detail.menu} onPhoto={(url) => openGallery(menuImages, menuImages.indexOf(url))} /> : <Typography variant="body2" color="text.secondary">등록된 메뉴가 없어요.</Typography>}
       </>}
 
       {tab === 'photo' && <>
@@ -303,39 +303,65 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
 }
 
 function MenuList({ items, onPhoto }: { items: CustomerStoreDetailData['menu']; onPhoto: (url: string) => void }) {
+  const [selectedCategory, setSelectedCategory] = React.useState<string | null>(null);
   const representative = items.find(item => item.is_representative);
   const foodGroups = new Map<string, CustomerStoreDetailData['menu']>();
   const sideGroups = new Map<string, CustomerStoreDetailData['menu']>();
   for (const item of items) {
-    if (item === representative) continue;
     const groups = item.menu_kind === 'side' ? sideGroups : foodGroups;
     const title = item.menu_group || (item.menu_kind === 'side' ? '사이드' : '기본 메뉴');
-    const key = title.toLowerCase();
+    const key = title.trim().toLowerCase();
     const group = groups.get(key);
     if (group) group.push(item);
     else groups.set(key, [item]);
   }
+  const categoryPriority = (key: string) => key === '파스타' ? 0 : key === '피자' ? 1 : 2;
+  const categories = new Map([...foodGroups].sort(([a], [b]) => categoryPriority(a) - categoryPriority(b)));
+  for (const [key, group] of sideGroups) categories.set(`side:${key}`, group);
+  const activeCategory = selectedCategory && categories.has(selectedCategory) ? selectedCategory : null;
+  const categoryLabel = (key: string, group: CustomerStoreDetailData['menu']) =>
+    group[0].menu_group || (key.startsWith('side:') ? '사이드' : '기본 메뉴');
   const renderItem = (item: CustomerStoreDetailData['menu'][number]) =>
     <Stack key={item.id} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.5 }}>
+      {item.image_url && <ButtonBase aria-label={`${item.name} 사진 확대`} onClick={() => onPhoto(`/api${item.image_url}`)} sx={{ flexShrink: 0, borderRadius: '10px', cursor: 'zoom-in' }}>
+        <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: { xs: 90, sm: 112 }, aspectRatio: '1.5', borderRadius: '10px', objectFit: 'cover' }} />
+      </ButtonBase>}
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" alignItems="center" gap={0.75} flexWrap="wrap">
           <Typography fontWeight={700} sx={{ fontSize: 15 }}>{item.name}</Typography>
           {item.is_representative && <Chip label="대표 메뉴" size="small" sx={{ bgcolor: customerColors.navy, color: '#fff', fontWeight: 700 }} />}
           {item.is_best && <Chip label="BEST" size="small" sx={{ bgcolor: '#FFEBD8', color: '#934611', fontWeight: 700 }} />}
         </Stack>
-        {item.description && <Typography sx={{ fontSize: 13, color: customerColors.secondaryText, mt: 0.25 }} noWrap>{item.description}</Typography>}
+        {item.description && <Typography sx={{ fontSize: 13, color: customerColors.secondaryText, mt: 0.25 }}>{item.description}</Typography>}
         <Typography fontWeight={800} sx={{ fontSize: 15, mt: 0.5 }}>{priceText(item.price, item.currency)}</Typography>
       </Box>
-      {item.image_url && <ButtonBase aria-label={`${item.name} 사진 확대`} onClick={() => onPhoto(`/api${item.image_url}`)} sx={{ flexShrink: 0, borderRadius: '10px', cursor: 'zoom-in' }}>
-        <Box component="img" src={`/api${item.image_url}`} alt={`${item.name} 이미지`} sx={{ width: 72, height: 72, borderRadius: '10px', objectFit: 'cover' }} />
-      </ButtonBase>}
     </Stack>;
-  return <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>
-    {representative && renderItem(representative)}
-    {[...foodGroups.values(), ...sideGroups.values()].map(group => <Box key={group[0].id} sx={{ pt: 1.5 }}>
-      <Typography component="h3" fontWeight={800} color={customerColors.navy}>
-        {group[0].menu_group || (group[0].menu_kind === 'side' ? '사이드' : '기본 메뉴')}
-      </Typography>
+  const heading = (label: string) => <Typography component="h3" fontWeight={800} color={customerColors.navy}
+    sx={{ display: 'flex', alignItems: 'center', gap: 1, '&::before': { content: '""', width: 4, height: 18, borderRadius: 2, bgcolor: customerColors.navy } }}>
+    {label}
+  </Typography>;
+  const categoryButton = (key: string | null, label: string) => <Button
+    key={key ?? 'all'} aria-pressed={activeCategory === key} onClick={() => setSelectedCategory(key)}
+    sx={{ flexShrink: 0, borderRadius: 99, px: 2, border: `1px solid ${customerColors.border}`,
+      color: activeCategory === key ? '#fff' : customerColors.navy,
+      bgcolor: activeCategory === key ? customerColors.navy : '#f5f7fa',
+      '&:hover': { bgcolor: activeCategory === key ? customerColors.navy : '#eef1f8' } }}>
+    {label}
+  </Button>;
+  return <Stack gap={2.5}>
+    {categories.size > 0 && <Stack role="group" aria-label="메뉴 카테고리" direction="row" gap={1} sx={{ overflowX: 'auto', pb: 0.5 }}>
+      {categoryButton(null, '전체')}
+      {[...categories].map(([key, group]) => categoryButton(key, categoryLabel(key, group)))}
+    </Stack>}
+    {representative && <Box>
+      <Box sx={{ px: 1.25, py: 0.75, mb: 0.5, borderRadius: 2, bgcolor: '#eef1f8' }}>{heading('대표 메뉴')}</Box>
+      {renderItem(representative)}
+    </Box>}
+    {[...categories].filter(([key]) => activeCategory === null || activeCategory === key).map(([key, group]) => <Box key={key}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ pb: 1, mb: 0.75, borderBottom: `1px solid ${customerColors.border}` }}>
+        {heading(categoryLabel(key, group))}
+        <Typography variant="body2" color={customerColors.secondaryText}>{group.length}개</Typography>
+      </Stack>
       <Stack divider={<Box sx={{ borderBottom: `1px solid ${customerColors.border}` }} />}>{group.map(renderItem)}</Stack>
     </Box>)}
   </Stack>;

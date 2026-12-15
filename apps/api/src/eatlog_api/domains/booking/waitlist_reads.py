@@ -1,14 +1,19 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ... import auth
 from .customer_waitlist import WaitlistStatus, WaitlistStatusLookup, create_waitlist_status_router
 from .reservation_reads import require_customer_account_id
 
 
-WAITLIST_FOR_ACCOUNT = """
+DISMISSIBLE_WAITLIST = """(w.status IN ('cancelled','call_expired') OR
+    (w.status='admitted' AND EXISTS (
+        SELECT 1 FROM visits v WHERE v.waitlist_entry_id=w.id AND v.store_id=w.store_id
+        AND v.completed_at IS NOT NULL)))"""
+
+WAITLIST_FOR_ACCOUNT = f"""
             SELECT w.id, w.store_id, w.origin_reservation_id, w.status, w.registered_at, w.party_size,
                    CASE WHEN w.is_active AND w.called_at IS NULL
                                   AND w.admitted_at IS NULL AND w.cancelled_at IS NULL
@@ -16,7 +21,7 @@ WAITLIST_FOR_ACCOUNT = """
                    coalesce(w.is_active AND w.admitted_at IS NULL AND w.cancelled_at IS NULL
                      AND now() < w.called_at + p.waitlist_call_grace_minutes * interval '1 minute', false)
                      AS is_called,
-                   queue.waiting_team_count
+                   queue.waiting_team_count, {DISMISSIBLE_WAITLIST} AS can_dismiss
             FROM waitlist_entries AS w
             JOIN operating_policies AS p ON (p.id, p.store_id) = (w.policy_id, w.store_id)
             CROSS JOIN LATERAL (
@@ -48,13 +53,39 @@ router = APIRouter()
 router.include_router(create_waitlist_status_router(require_customer_account_id, get_waitlist_status_lookup))
 
 
-@router.get("/customer/me/waitlist", tags=["customer-waitlist"])
 def list_own_waitlist(
-    account_id: Annotated[UUID, Depends(require_customer_account_id)],
+    account_id: UUID, *, hide_dismissed: bool = False,
 ) -> list[WaitlistStatus]:
+    visibility = (
+        f" AND (w.customer_history_dismissed_at IS NULL OR w.called_at > w.customer_history_dismissed_at"
+        f" OR NOT {DISMISSIBLE_WAITLIST})" if hide_dismissed else ""
+    )
     with auth.connection() as conn:
         rows = conn.execute(
-            WAITLIST_FOR_ACCOUNT + " ORDER BY w.registered_at DESC, w.id",
+            WAITLIST_FOR_ACCOUNT + visibility + " ORDER BY w.registered_at DESC, w.id",
             (account_id,),
         ).fetchall()
     return [WaitlistStatus.model_validate(row) for row in rows]
+
+
+@router.get("/customer/me/waitlist", tags=["customer-waitlist"])
+def customer_waitlist_history(
+    account_id: Annotated[UUID, Depends(require_customer_account_id)],
+) -> list[WaitlistStatus]:
+    return list_own_waitlist(account_id, hide_dismissed=True)
+
+
+@router.delete("/customer/me/waitlist/{entry_id}/history", tags=["customer-waitlist"])
+def dismiss_waitlist_history(
+    entry_id: UUID,
+    account_id: Annotated[UUID, Depends(require_customer_account_id)],
+) -> dict:
+    with auth.service_connection() as conn, conn.transaction():
+        row = conn.execute(
+            f"""UPDATE waitlist_entries w SET customer_history_dismissed_at=now()
+                WHERE w.id=%s AND w.requested_by_account_id=%s AND {DISMISSIBLE_WAITLIST} RETURNING w.id""",
+            (entry_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, detail={"code": "BOOKING_HISTORY_NOT_DISMISSIBLE"})
+    return {"ok": True}

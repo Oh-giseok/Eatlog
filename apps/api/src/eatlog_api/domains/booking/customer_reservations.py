@@ -21,6 +21,7 @@ class ReservationSummary(BaseModel):
     table_label: str | None = None
     contact_name: str | None = None
     contact_phone: str | None = None
+    can_dismiss: bool = False
 
 
 type ReservationLookup = Callable[[UUID], list[ReservationSummary]]

@@ -1,5 +1,7 @@
 import React from 'react';
-import { Alert, Box, Button, ButtonBase, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, Tab, Tabs, TextField, Typography, type SxProps, type Theme } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, CircularProgress, IconButton, Paper, Stack, Tab, Tabs, TextField, Typography, type SxProps, type Theme } from '@mui/material';
+import { MessageDialog } from './site-message';
+import { TrashIcon } from './customer-notifications';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
@@ -34,7 +36,7 @@ import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 import { ReservationSchedulePicker } from './customer-reservation-picker';
 import { CustomerCallAlert } from './customer-home-upcoming';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
-type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
+type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; can_dismiss?: boolean; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
 export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
 const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
@@ -44,7 +46,7 @@ const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
   NOT_ELIGIBLE: '지금은 웨이팅을 신청할 수 없어요. 영업시간이나 빈자리를 확인해 주세요.',
   SETUP_UNAVAILABLE: '매장의 웨이팅 설정이 아직 준비되지 않았어요.',
 })[reason];
-type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string; registered_at?: string; party_size?: number };
+type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string; can_dismiss?: boolean; registered_at?: string; party_size?: number };
 type HistoryFilter = 'all' | 'active' | 'completed' | 'cancelled';
 // 테이블 표기: 숫자면 '2번 테이블', 이름이면 '창가 테이블'처럼 뒤에 '테이블'을 붙인다(이미 '테이블'이 들어간 이름은 그대로).
 const tableText = (label?: string | null) => !label ? null : label.includes('테이블') ? label : /^\d+$/.test(label.trim()) ? `${label.trim()}번 테이블` : `${label} 테이블`;
@@ -126,6 +128,27 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [bookingReload, setBookingReload] = React.useState(0);
   // 예약과 웨이팅 취소가 같은 확인 창을 쓴다. 서버가 소유자·취소 가능 상태를 다시 확인한다.
   const [cancelTarget, setCancelTarget] = React.useState<{ kind: 'reservation'; item: Reservation } | { kind: 'waitlist'; item: WaitlistEntry } | null>(null);
+  const [dismissTarget, setDismissTarget] = React.useState<{ collection: 'reservations' | 'waitlist'; id: string } | null>(null);
+  const [dismissing, setDismissing] = React.useState(false);
+  const [dismissError, setDismissError] = React.useState('');
+  const askDismiss = (collection: 'reservations' | 'waitlist', id: string) => {
+    setDismissError('');
+    setDismissTarget({ collection, id });
+  };
+  const dismissHistory = async () => {
+    if (!dismissTarget || dismissing) return;
+    setDismissing(true);
+    setDismissError('');
+    try {
+      await call(`/customer/me/${dismissTarget.collection}/${dismissTarget.id}/history`, { method: 'DELETE' });
+      setDismissTarget(null);
+      setBookingReload(count => count + 1);
+    } catch {
+      setDismissError('내역을 삭제하지 못했어요. 상태를 확인한 뒤 다시 시도해 주세요.');
+    } finally {
+      setDismissing(false);
+    }
+  };
   const [cancellingId, setCancellingId] = React.useState<string | null>(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -404,6 +427,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Stack spacing={1.5}>
         {historyType === 'reservation' ? visibleReservations.map((r) => <BookingRecord key={r.id}
           name={r.store_name} store={historyStores[r.store_id]} status={reservationStatusOf(r.status)}
+          onDismiss={r.can_dismiss ? () => askDismiss('reservations', r.id) : undefined}
           onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
           lines={[formatDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone), [r.party_size + '명', tableText(r.table_label)].filter(Boolean).join('  |  ')]}
           actions={activeReservation(r.status) && <>
@@ -411,6 +435,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
             <Button disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'reservation', item: r })}>예약 취소</Button>
           </>} />) : visibleWaitlist.map((entry) => <BookingRecord key={entry.id}
           name={entry.store_name} store={historyStores[entry.store_id]} status={waitlistToneOf(entry)}
+          onDismiss={entry.can_dismiss ? () => askDismiss('waitlist', entry.id) : undefined}
           onOpen={onStoreOpen && historyStores[entry.store_id] ? () => onStoreOpen(entry.store_id) : undefined}
           lines={[entry.registered_at ? formatDateTime(entry.registered_at, historyStores[entry.store_id]?.timezone) : '',
             [entry.party_size ? entry.party_size + '명' : '', activeWaitlist(entry.status) ? (entry.position ? entry.position + '번째 대기' : '대기 ' + entry.waiting_team_count + '팀') : ''].filter(Boolean).join('  |  ')]}
@@ -462,7 +487,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
           <Button fullWidth variant="contained" disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'reservation', item: confirmed })}>예약 취소</Button>
         </Stack>}
       </Stack> : <CustomerEmptyState icon="calendar" title="예약 확인 정보가 없어요" description="내역에서 예약 상태를 확인해 주세요." />}
-      <Button fullWidth sx={{ mt: 2, minHeight: 44 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
+      <Button fullWidth variant="outlined" sx={{ mt: 2, minHeight: 44 }} onClick={() => go('booking-list')}>내 예약 확인</Button>
     </> : page === 'reservation-form' ? <>
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">{changing ? '변경할 좌석 선택' : '좌석 선택'}</Typography>
       {changing && <Alert severity="info" sx={{ mt: 1.25, borderRadius: 2 }}>지금 예약한 자리는 시간이 겹치면 예약 불가로 보일 수 있어요. 변경이 실패하면 기존 예약이 그대로 유지돼요.</Alert>}
@@ -506,20 +531,25 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     </>}
     </Box>
     <CustomerBottomNav page={page} onNavigate={go} />
-    <Dialog open={Boolean(cancelTarget)} onClose={() => { if (!cancellingId) setCancelTarget(null); }} fullWidth maxWidth="xs">
-      <DialogTitle>{cancelTarget?.kind === 'waitlist' ? '웨이팅을 취소할까요?' : '예약을 취소할까요?'}</DialogTitle>
-      <DialogContent>
+    <MessageDialog open={Boolean(dismissTarget)} onClose={() => { if (!dismissing) setDismissTarget(null); }} tone="delete"
+      title="이 내역을 삭제하시겠습니까?" description={<>
+        내 예약·웨이팅 목록에서 이 내역을 숨깁니다.
+        {dismissError && <Alert severity="error" sx={{ mt: 1 }}>{dismissError}</Alert>}
+      </>}>
+      <Button autoFocus variant="outlined" disabled={dismissing} onClick={() => setDismissTarget(null)}>취소</Button>
+      <Button variant="contained" color="error" disabled={dismissing} onClick={() => void dismissHistory()}>삭제하기</Button>
+    </MessageDialog>
+    <MessageDialog open={Boolean(cancelTarget)} onClose={() => { if (!cancellingId) setCancelTarget(null); }} tone="delete"
+      title={cancelTarget?.kind === 'waitlist' ? '웨이팅을 취소할까요?' : '예약을 취소할까요?'} description={<>
         {cancelTarget && <Typography variant="body2" color="text.secondary">{cancelTarget.kind === 'reservation'
           ? `${cancelTarget.item.store_name} · ${formatDateTime(cancelTarget.item.scheduled_start)} · ${cancelTarget.item.party_size}명`
           : `${cancelTarget.item.store_name} · ${cancelTarget.item.position ? `${cancelTarget.item.position}번째 대기` : waitlistLabel(cancelTarget.item)}`}</Typography>}
         {cancelTarget?.kind === 'waitlist' && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>취소하면 대기 순서가 사라지고 되돌릴 수 없어요.</Typography>}
         {error && <Alert severity="error" sx={{ mt: 1.5 }}>{error}</Alert>}
-      </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={() => setCancelTarget(null)} disabled={Boolean(cancellingId)}>돌아가기</Button>
+      </>}>
+        <Button autoFocus variant="outlined" onClick={() => setCancelTarget(null)} disabled={Boolean(cancellingId)}>돌아가기</Button>
         <Button color="error" variant="contained" onClick={() => void confirmCancel()} disabled={Boolean(cancellingId)}>{cancellingId ? '취소 중…' : cancelTarget?.kind === 'waitlist' ? '웨이팅 취소하기' : '예약 취소하기'}</Button>
-      </DialogActions>
-    </Dialog>
+    </MessageDialog>
   </Box>;
 }
 
@@ -538,8 +568,8 @@ function BookingStatusDot({ tone }: { tone: RecordTone }) {
     fontSize: 12, fontWeight: 700, lineHeight: 1, whiteSpace: 'nowrap', bgcolor: solid ? customerColors.selected : tone.bg, color: solid ? tone.bg : tone.fg }}>{tone.label}</Box>;
 }
 
-function BookingRecord({ name, store, status, onOpen, lines, actions }: {
-  name: string; store?: StoreDetail; status: RecordTone; onOpen?: () => void;
+function BookingRecord({ name, store, status, onOpen, onDismiss, lines, actions }: {
+  name: string; store?: StoreDetail; status: RecordTone; onOpen?: () => void; onDismiss?: () => void;
   lines: string[]; actions?: React.ReactNode;
 }) {
   const body = <>
@@ -556,9 +586,11 @@ function BookingRecord({ name, store, status, onOpen, lines, actions }: {
       </Box>}
     </Stack>
   </>;
-  const row = { p: 1.5, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 1 };
-  return <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden', boxShadow: '0 1px 3px rgba(16,40,65,.08)' }}>
+  const row = { p: 1.5, pr: onDismiss ? 5 : 1.5, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 1 };
+  return <Paper variant="outlined" sx={{ position: 'relative', borderRadius: 3, overflow: 'hidden', boxShadow: '0 1px 3px rgba(16,40,65,.08)' }}>
     {onOpen ? <ButtonBase sx={row} onClick={onOpen}>{body}</ButtonBase> : <Box sx={row}>{body}</Box>}
+    {onDismiss && <IconButton aria-label={`${name} 내역 삭제`} onClick={onDismiss}
+      sx={{ position: 'absolute', top: 3, right: 3, color: customerColors.secondaryText }}><TrashIcon /></IconButton>}
     {actions && <Stack direction="row" sx={{ mx: 1.5, py: 0.75, borderTop: 1, borderColor: 'divider',
       '& > button': { flex: 1 }, '& > button + button': { borderLeft: 1, borderColor: 'divider', borderRadius: 0 } }}>{actions}</Stack>}
   </Paper>;

@@ -58,13 +58,16 @@ export function FloorElementTools({ onAdd, disabled }: { onAdd: (kind: ElementKi
 
 export function FloorElementGraphic({ item }: { item: FloorElement }) {
   const line = isLine(item.kind);
+  const textWidth = Math.max(1, [...item.name].length);
   return <>
     {line && <svg aria-hidden viewBox="0 0 100 30" preserveAspectRatio="none" width="100%" height="100%" style={{ display: 'block' }}>
       <path d={isCurve(item.kind) ? `M4 15 Q50 ${15 - (item.bend ?? 75) * .23} 96 15` : item.kind === 'arrow' ? 'M4 15H96m-12-9 12 9-12 9' : item.kind === 'window' ? 'M4 10H96M4 20H96' : 'M4 15H96'}
         stroke={item.color} strokeWidth={item.stroke} strokeDasharray={item.kind === 'dashed' || item.kind === 'dashedCurve' ? '6 5' : item.kind === 'partition' ? '15 5' : undefined} strokeLinecap="round" vectorEffect="non-scaling-stroke" fill="none" />
     </svg>}
     {!line && !isText(item.kind) && <Box aria-hidden sx={{ position: 'absolute', inset: 0, borderRadius: item.kind === 'circle' ? '50%' : 1.25, bgcolor: item.color, border: `${item.stroke}px solid #7790AB` }} />}
-    {item.name && <Typography component="span" fontSize={13} fontWeight={800} sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center', overflowWrap: 'anywhere', color: isText(item.kind) ? item.color : '#102841', overflow: 'hidden', pointerEvents: 'none' }}>{item.name}</Typography>}
+    {item.name && <Typography component="span" fontWeight={800} sx={{ position: 'absolute', inset: 0, display: 'grid',
+      placeItems: 'center', textAlign: 'center', fontSize: `min(13px, ${92 / textWidth}cqw, 70cqh)`,
+      lineHeight: 1, whiteSpace: 'nowrap', color: isText(item.kind) ? item.color : '#102841', pointerEvents: 'none' }}>{item.name}</Typography>}
   </>;
 }
 
@@ -72,7 +75,7 @@ export function PublishedFloorElements({ elements, width, height }: { elements?:
   return <>{elements?.map(item => <Box key={item.id} data-floor-element={item.kind} sx={{
     position: 'absolute', left: `${item.x / width * 100}%`, top: `${item.y / height * 100}%`,
     width: `${item.width / width * 100}%`, height: `${item.height / height * 100}%`,
-    transform: `rotate(${item.rotation}deg)`, pointerEvents: 'none',
+    transform: `rotate(${item.rotation}deg)`, containerType: 'size', pointerEvents: 'none',
   }}><FloorElementGraphic item={item} /></Box>)}</>;
 }
 

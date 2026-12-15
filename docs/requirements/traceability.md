@@ -336,3 +336,4 @@ M16 분석 보고서 — 0039의 명시적 저장과 산출물 조회 경로 재
 매장 채팅의 조회 → 공개 근거 확인 → 보고서 저장 → 기존 출처 확인 흐름과 고객·매장 승인 경로는 [0040 실행 구조·검증](../architecture/ai-agent-harness-audit-1211.md) 및 [모델 도구 목록](../architecture/ai-agent-tool-inventory-0040.md)을 참조한다. 서버 세션 메시지 API, ai_turns·ai_messages 및 crm_ai_saved_reports·crm_ai_saved_report_files의 연결과 두 탭 재전송은 tests/test_ai_sessions_db.py에서 검증한다.
 
 M16 매장 AI 승인 카드에서 캠페인 쿠폰 발급, 앱 공개, 멤버십 적립 기준 변경을 기존 업무 서비스로 실행한다. 고객 웨이팅과 매장 승인, 외부 출처 재사용, 기간별 산출물 표 검증은 [실행 검증 기록](../architecture/ai-agent-live-validation-1211.md)을 참조한다.
+**2026-12-15 고객 예약·알림함·메뉴:** C04 매장 상세 메뉴는 동일한 `menu_items`의 대표 메뉴를 상단과 원래 카테고리에서 표시한다. C05·C06 예약 확인 및 예약·웨이팅 취소는 기존 예약 API를 유지하고 공통 확인창을 사용한다. C11 알림함은 `notifications.dismissed_at`과 고객 본인 범위의 단건·전체 삭제 API를 사용하며 원본 이벤트를 유지한다. 검증은 `tests/test_customer_store_interests.py`와 `scripts/verify_demo_reservation_stores.py`를 사용한다.

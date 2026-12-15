@@ -1,7 +1,9 @@
 """C11: interested app accounts receive only consented, published store events."""
 
 import unittest
+from contextlib import nullcontext
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from eatlog_api import auth
@@ -31,6 +33,76 @@ class CustomerStoreInterestTests(unittest.TestCase):
              self.now, self.now + timedelta(days=2)),
         )
         return campaign_id
+
+    def test_inbox_dismissal_preserves_source_and_other_account(self):
+        inbox_path = "/customer/me/notifications"
+        source = self.campaign()
+        first, second, other = (uuid4() for _ in range(3))
+        another_source = self.campaign()
+        for notification, account, source_id in (
+            (first, self.customer, source), (second, self.customer, another_source), (other, self.owner, source),
+        ):
+            self.conn.execute(
+                """INSERT INTO notifications(id,account_id,store_id,source_type,source_id,event_type,created_at)
+                   VALUES (%s,%s,%s,'campaign',%s,'campaign_published',%s)""",
+                (notification, account, self.store, source_id, self.now),
+            )
+        self.enterContext(patch.object(auth, "service_connection", side_effect=lambda: nullcontext(self.conn)))
+        self.client.cookies.set(auth.COOKIE, self.customer_token)
+        self.assertEqual(self.client.delete(f"{inbox_path}/{other}").status_code, 404)
+        self.assertEqual(self.client.delete(f"{inbox_path}/{first}").status_code, 200)
+        self.assertEqual(self.client.get(inbox_path).json()["unread_count"], 1)
+        self.assertEqual(self.client.patch(f"{inbox_path}/read").status_code, 200)
+        self.assertEqual(self.client.get(inbox_path).json()["unread_count"], 0)
+        self.assertEqual(self.client.delete(inbox_path).status_code, 200)
+        self.client.cookies.set(auth.COOKIE, self.owner_token)
+        self.assertEqual([row["id"] for row in self.client.get(inbox_path).json()["notifications"]], [str(other)])
+        self.client.cookies.set(auth.COOKIE, self.customer_token)
+        self.assertEqual(self.client.get(inbox_path).json(), {"notifications": [], "unread_count": 0})
+        self.assertTrue(self.conn.execute("SELECT 1 FROM store_campaigns WHERE id=%s", (source,)).fetchone())
+        fresh = uuid4()
+        self.conn.execute(
+            """INSERT INTO notifications(id,account_id,store_id,source_type,source_id,event_type,created_at)
+               VALUES (%s,%s,%s,'campaign',%s,'campaign_published',%s)""",
+            (fresh, self.customer, self.store, self.campaign(), self.now),
+        )
+        updated = self.client.get(inbox_path).json()
+        self.assertEqual(updated["unread_count"], 1)
+        self.assertEqual([row["id"] for row in updated["notifications"]], [str(fresh)])
+
+    def test_booking_history_can_hide_owned_terminal_records_only(self):
+        ended = fixture.StoreWaitlistCallTests.add_entry(
+            self, account_id=self.customer, status="call_expired", is_active=False,
+        )
+        active = fixture.StoreWaitlistCallTests.add_entry(self, account_id=self.customer, queue_number=2)
+        reservation = uuid4()
+        self.conn.execute(
+            """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,
+                       scheduled_start,scheduled_end,status)
+               VALUES (%s,%s,%s,%s,2,%s,%s,'admitted')""",
+            (reservation, self.store, self.customer, self.policy, self.now, self.now + timedelta(hours=1)),
+        )
+        visit = uuid4()
+        self.conn.execute(
+            """INSERT INTO visits(id,store_id,reservation_id,party_size,entry_channel,arrived_at,status)
+               VALUES (%s,%s,%s,2,'reservation',%s,'active')""",
+            (visit, self.store, reservation, self.now),
+        )
+        self.enterContext(patch.object(auth, "service_connection", side_effect=lambda: nullcontext(self.conn)))
+        waitlist_url = "/customer/me/waitlist"
+        reservation_url = "/customer/me/reservations"
+        self.assertEqual(self.client.delete(f"{waitlist_url}/{ended}/history").status_code, 404)
+        self.client.cookies.set(auth.COOKIE, self.customer_token)
+        self.assertEqual(self.client.delete(f"{waitlist_url}/{active}/history").status_code, 404)
+        self.assertEqual(self.client.delete(f"{reservation_url}/{reservation}/history").status_code, 404)
+        self.assertEqual(self.client.delete(f"{waitlist_url}/{ended}/history").status_code, 200)
+        self.conn.execute("UPDATE visits SET completed_at=%s,status='completed' WHERE id=%s", (self.now, visit))
+        self.assertEqual(self.client.delete(f"{reservation_url}/{reservation}/history").status_code, 200)
+        self.assertEqual([row["id"] for row in self.client.get(waitlist_url).json()], [str(active)])
+        self.assertEqual(self.client.get(reservation_url).json(), [])
+        self.assertEqual(self.client.get(f"{reservation_url}/{reservation}").status_code, 200)
+        self.assertEqual(self.conn.execute("SELECT status FROM waitlist_entries WHERE id=%s", (ended,)).fetchone()["status"], "call_expired")
+        self.assertEqual(self.conn.execute("SELECT status FROM visits WHERE id=%s", (visit,)).fetchone()["status"], "completed")
 
     def publish(self, campaign_id):
         self.client.cookies.set(auth.COOKIE, self.owner_token)
