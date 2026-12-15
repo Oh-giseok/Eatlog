@@ -1,7 +1,7 @@
 """M01 menu settings and the same-store active menu read for the virtual POS."""
 
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,6 +16,8 @@ from eatlog_api.domains.store_visit_writes import authorize
 
 
 router = APIRouter(prefix="/stores/{store_id}", tags=["store-menu"])
+MenuKind = Literal["food", "side", "drink", "alcohol"]
+MenuGroup = Annotated[str, Field(min_length=1, max_length=40)]
 
 
 class MenuCreate(BaseModel):
@@ -26,6 +28,14 @@ class MenuCreate(BaseModel):
     currency: str = Field(default="KRW", pattern=r"^[A-Z]{3}$")
     image_asset_id: UUID | None = None
     is_representative: bool = False
+    menu_kind: MenuKind = "food"
+    menu_group: MenuGroup = "기본 메뉴"
+    is_best: bool = False
+
+    @field_validator("menu_group", mode="before")
+    @classmethod
+    def clean_group(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("name")
     @classmethod
@@ -50,6 +60,14 @@ class MenuUpdate(BaseModel):
     is_active: bool | None = None
     image_asset_id: UUID | None = None
     is_representative: bool | None = None
+    menu_kind: MenuKind | None = None
+    menu_group: MenuGroup | None = None
+    is_best: bool | None = None
+
+    @field_validator("menu_group", mode="before")
+    @classmethod
+    def clean_group(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("name")
     @classmethod
@@ -78,7 +96,7 @@ class MenuUpdate(BaseModel):
 def read_menu(conn, store_id: UUID, menu_item_id: UUID) -> dict:
     row = conn.execute(
         """SELECT id AS menu_item_id,store_id,name,description,current_price,currency,
-                  is_active,image_asset_id,is_representative
+                  is_active,image_asset_id,is_representative,menu_kind,menu_group,is_best
            FROM menu_items WHERE id=%s AND store_id=%s""",
         (menu_item_id, store_id),
     ).fetchone()
@@ -112,12 +130,20 @@ def retain_image(conn, store_id: UUID, asset_id: UUID | None) -> None:
         )
 
 
-def prepare_representative(conn, store_id: UUID, currency: str, active: bool) -> None:
-    if currency != "KRW" or not active:
+def prepare_representative(conn, store_id: UUID, currency: str, active: bool, menu_kind: str) -> None:
+    if currency != "KRW" or not active or menu_kind not in ("food", "side"):
         raise HTTPException(422, detail={"code": "REPRESENTATIVE_MENU_REQUIRES_ACTIVE_KRW"})
     conn.execute(
         "UPDATE menu_items SET is_representative=false WHERE store_id=%s AND is_representative",
         (store_id,),
+    )
+
+
+def prepare_best(conn, store_id: UUID, kind: str, group: str) -> None:
+    conn.execute(
+        """UPDATE menu_items SET is_best=false
+           WHERE store_id=%s AND menu_kind=%s AND lower(btrim(menu_group))=lower(%s) AND is_best""",
+        (store_id, kind, group),
     )
 
 
@@ -133,7 +159,7 @@ def list_menu_settings(
                           if row["image_asset_id"] else None),
         } for row in conn.execute(
             """SELECT id AS menu_item_id,store_id,name,description,current_price,currency,
-                      is_active,image_asset_id,is_representative
+                      is_active,image_asset_id,is_representative,menu_kind,menu_group,is_best
                FROM menu_items WHERE store_id=%s ORDER BY name,id""", (store_id,),
         ).fetchall()]
 
@@ -148,14 +174,18 @@ def create_menu_item(
         authorize(conn, account["id"], store_id, "stores.settings.manage")
         require_image(conn, store_id, request.image_asset_id)
         if request.is_representative:
-            prepare_representative(conn, store_id, request.currency, True)
+            prepare_representative(conn, store_id, request.currency, True, request.menu_kind)
+        if request.is_best:
+            prepare_best(conn, store_id, request.menu_kind, request.menu_group)
         menu_item_id = uuid4()
         conn.execute(
             """INSERT INTO menu_items
-               (id,store_id,name,description,current_price,currency,is_active,image_asset_id,is_representative)
-               VALUES (%s,%s,%s,%s,%s,%s,true,%s,%s)""",
+               (id,store_id,name,description,current_price,currency,is_active,image_asset_id,is_representative,
+                menu_kind,menu_group,is_best)
+               VALUES (%s,%s,%s,%s,%s,%s,true,%s,%s,%s,%s,%s)""",
             (menu_item_id, store_id, request.name, request.description,
-             request.current_price, request.currency, request.image_asset_id, request.is_representative),
+             request.current_price, request.currency, request.image_asset_id, request.is_representative,
+             request.menu_kind, request.menu_group, request.is_best),
         )
         retain_image(conn, store_id, request.image_asset_id)
         return read_menu(conn, store_id, menu_item_id)
@@ -174,10 +204,19 @@ def update_menu_item(
         changes = request.model_dump(exclude_unset=True)
         currency = changes.get("currency", menu["currency"])
         active = changes.get("is_active", menu["is_active"])
+        kind = changes.get("menu_kind", menu["menu_kind"])
+        group = changes.get("menu_group", menu["menu_group"])
         if changes.get("is_representative"):
-            prepare_representative(conn, store_id, currency, active)
-        elif menu["is_representative"] and (not active or currency != "KRW"):
+            prepare_representative(conn, store_id, currency, active, kind)
+        elif menu["is_representative"] and (not active or currency != "KRW" or kind not in ("food", "side")):
             changes["is_representative"] = False
+        if not active:
+            changes["is_best"] = False
+        elif changes.get("is_best", menu["is_best"]) and (
+            "is_best" in changes or kind != menu["menu_kind"] or group != menu["menu_group"]
+        ):
+            prepare_best(conn, store_id, kind, group)
+            changes["is_best"] = True
         if "image_asset_id" in changes:
             require_image(conn, store_id, changes["image_asset_id"])
         assignments = ", ".join(f"{field}=%s" for field in changes)
@@ -236,7 +275,8 @@ def list_pos_menu(
             "image_url": (f"/stores/{store_id}/pos/menu-images/{row['image_asset_id']}/thumb"
                           if row["image_asset_id"] else None),
         } for row in conn.execute(
-            """SELECT id AS menu_item_id,name,description,current_price,currency,image_asset_id
+            """SELECT id AS menu_item_id,name,description,current_price,currency,image_asset_id,
+                      menu_kind,menu_group,is_best,is_representative
                FROM menu_items WHERE store_id=%s AND is_active ORDER BY name,id""",
             (store_id,),
         ).fetchall()]

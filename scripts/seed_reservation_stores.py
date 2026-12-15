@@ -106,6 +106,10 @@ def insert(conn, table, **fields):
 
 def asset(conn, store_id, owner, root, folders, key, kind):
     source = ROOT / "scripts/demo_reservation_images" / f"{key}-{kind}.webp"
+    return import_asset(conn, store_id, owner, root, folders, source)
+
+
+def import_asset(conn, store_id, owner, root, folders, source):
     with Image.open(source) as original:
         image = ImageOps.exif_transpose(original).convert("RGB")
     image.thumbnail((960, 960))
@@ -123,6 +127,151 @@ def asset(conn, store_id, owner, root, folders, key, kind):
     return asset_id
 
 
+def menu_id(spec, index):
+    return stable_id(f"{spec['key']}:menu:{index + spec.get('menu_offset', 0)}")
+
+
+def update_catalog(conn, spec):
+    previous = spec["catalog_previous"]
+    store_id = stable_id(spec["key"])
+    conn.execute(
+        "UPDATE stores SET name=%s WHERE id=%s AND name=%s AND name<>%s",
+        (spec["name"], store_id, previous["name"], spec["name"]),
+    )
+    menus = spec.get("menu_pricing_previous", spec["menus"])
+    for index, ((name, price), previous_price) in enumerate(zip(menus, previous["prices"], strict=True)):
+        conn.execute(
+            """UPDATE menu_items SET current_price=%s
+               WHERE store_id=%s AND id=%s AND name=%s AND currency='KRW'
+                 AND current_price=%s AND current_price<>%s""",
+            (price, store_id, menu_id(spec, index), name, previous_price, price),
+        )
+
+
+def update_menu_pricing(conn, spec):
+    target = spec.get("menu_board_previous", {}).get("menus", spec["menus"])
+    for index, ((name, price), (old_name, old_price)) in enumerate(
+        zip(target, spec["menu_pricing_previous"], strict=True)
+    ):
+        if (name, price) == (old_name, old_price):
+            continue
+        conn.execute(
+            """UPDATE menu_items SET name=%s,current_price=%s
+               WHERE store_id=%s AND id=%s AND name=%s AND current_price=%s AND currency='KRW'""",
+            (name, price, stable_id(spec["key"]), menu_id(spec, index), old_name, old_price),
+        )
+
+
+def spec_asset(conn, spec, store_id, owner, root, folders, index):
+    if "photos" not in spec:
+        return asset(conn, store_id, owner, root, folders, spec["key"], index)
+    name = spec["photos"][index]
+    if Path(name).name != name or not name.endswith(".webp"):
+        raise ValueError("Invalid demo photo name")
+    return import_asset(conn, store_id, owner, root, folders,
+                        ROOT / "scripts/demo_reservation_images" / name)
+
+
+def update_menu_board(conn, spec, root, folders):
+    previous = spec["menu_board_previous"]
+    store_id = stable_id(spec["key"])
+    for index, ((name, price), (old_name, old_price), old_photo) in enumerate(
+        zip(spec["menus"], previous["menus"], previous["photos"], strict=True)
+    ):
+        item_id = menu_id(spec, index)
+        row = conn.execute(
+            """SELECT m.name,m.current_price,m.image_asset_id,a.original_name
+               FROM menu_items m LEFT JOIN media_assets a ON (a.id,a.store_id)=(m.image_asset_id,m.store_id)
+               WHERE m.id=%s AND m.store_id=%s AND m.is_active AND m.currency='KRW'
+               FOR UPDATE OF m""", (item_id, store_id),
+        ).fetchone()
+        if not row or (row["name"], row["current_price"], row["original_name"]) != (old_name, old_price, old_photo):
+            continue
+        image = row["image_asset_id"]
+        if spec["photos"][index + 1] != old_photo:
+            image = spec_asset(conn, spec, store_id, None, root, folders, index + 1)
+        if (name, price, image) != (old_name, old_price, row["image_asset_id"]):
+            conn.execute("UPDATE menu_items SET name=%s,current_price=%s,image_asset_id=%s WHERE id=%s AND store_id=%s",
+                         (name, price, image, item_id, store_id))
+
+
+def apply_menu_display(conn, spec, owner, root, folders):
+    store_id = stable_id(spec["key"])
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
+    for index, ((name, price), display) in enumerate(zip(spec["menus"], spec.get("menu_display", []), strict=True)):
+        best = display["best"] and not conn.execute(
+            """SELECT 1 FROM menu_items WHERE store_id=%s AND menu_kind=%s
+               AND lower(btrim(menu_group))=lower(%s) AND is_best""",
+            (store_id, display["kind"], display["group"]),
+        ).fetchone()
+        conn.execute(
+            """UPDATE menu_items SET menu_kind=%s,menu_group=%s,is_best=%s,is_active=%s
+               WHERE id=%s AND store_id=%s AND name=%s AND current_price=%s
+                 AND is_active AND menu_kind='food' AND menu_group='기본 메뉴' AND NOT is_best
+                 AND (%s OR NOT is_representative)""",
+            (display["kind"], display["group"], best, display["active"], menu_id(spec, index),
+             store_id, name, price, display["active"]),
+        )
+    for drink in spec.get("beverages", []):
+        item = stable_id(f"{spec['key']}:beverage:{drink['name']}")
+        if conn.execute("SELECT 1 FROM menu_items WHERE id=%s AND store_id=%s", (item, store_id)).fetchone():
+            continue
+        photo = drink["photo"]
+        if Path(photo).name != photo or not photo.endswith(".webp"):
+            raise ValueError("Invalid beverage photo name")
+        image = import_asset(conn, store_id, owner, root, folders, ROOT / "scripts/demo_reservation_images" / photo)
+        insert(conn, "menu_items", id=item, store_id=store_id, name=drink["name"], current_price=drink["price"],
+               currency="KRW", image_asset_id=image, menu_kind=drink["kind"],
+               menu_group="음료" if drink["kind"] == "drink" else "주류")
+
+
+def enrich_store(conn, spec, root, folders):
+    key = spec["key"]
+    store_id = stable_id(key)
+    store = conn.execute("SELECT name FROM stores WHERE id=%s FOR UPDATE", (store_id,)).fetchone()
+    rename = spec.get("replace_name")
+    if rename and store["name"] not in (rename, spec["name"]):
+        raise ValueError(f"{key}: existing custom name differs from the original seed")
+    category = conn.execute(
+        "SELECT id FROM food_categories WHERE name=%s AND status='active' ORDER BY id LIMIT 1",
+        (spec["category"],),
+    ).fetchone()
+    if not category:
+        category_id = stable_id(f"category:{spec['category']}")
+        insert(conn, "food_categories", id=category_id, name=spec["category"], status="active")
+    else:
+        category_id = category["id"]
+    if rename and store["name"] == rename:
+        previous = conn.execute(
+            """SELECT fc.name FROM store_food_categories sc JOIN food_categories fc ON fc.id=sc.food_category_id
+               WHERE sc.id=%s AND sc.store_id=%s""", (stable_id(f"{key}:category"), store_id)
+        ).fetchone()
+        if not previous or previous["name"] != "카페":
+            raise ValueError(f"{key}: original category was edited")
+        conn.execute("UPDATE stores SET name=%s,introduction=%s WHERE id=%s",
+                     (spec["name"], spec["intro"], store_id))
+        conn.execute("UPDATE store_food_categories SET food_category_id=%s WHERE id=%s AND store_id=%s",
+                     (category_id, stable_id(f"{key}:category"), store_id))
+        cover = spec_asset(conn, spec, store_id, None, root, folders, 0)
+        cursor = conn.execute("UPDATE store_images SET asset_id=%s WHERE id=%s AND store_id=%s",
+                              (cover, stable_id(f"{key}:cover"), store_id))
+        if cursor.rowcount != 1:
+            raise ValueError(f"{key}: original cover was removed")
+        conn.execute("""UPDATE menu_items SET is_active=false,is_representative=false
+                        WHERE store_id=%s AND id=ANY(%s)""",
+                     (store_id, [stable_id(f"{key}:menu:{i}") for i in range(2)]))
+    representative = conn.execute(
+        "SELECT 1 FROM menu_items WHERE store_id=%s AND is_representative", (store_id,)
+    ).fetchone()
+    for index, (name, price) in enumerate(spec["menus"]):
+        item = menu_id(spec, index)
+        if conn.execute("SELECT 1 FROM menu_items WHERE id=%s AND store_id=%s", (item, store_id)).fetchone():
+            continue
+        insert(conn, "menu_items", id=item, store_id=store_id, food_category_id=category_id,
+               name=name, current_price=price, currency="KRW", is_representative=index == 0 and not representative,
+               image_asset_id=spec_asset(conn, spec, store_id, None, root, folders, index + 1))
+
+
 def seed_store(conn, spec, owner, root, folders):
     key = spec["key"]
     store_id = stable_id(key)
@@ -136,7 +285,7 @@ def seed_store(conn, spec, owner, root, folders):
         category = stable_id(f"category:{spec['category']}")
         insert(conn, "food_categories", id=category, name=spec["category"], status="active")
     insert(conn, "stores", id=store_id, name=spec["name"],
-           address=f"경기도 수원시 {spec['area']} (가상 매장)", timezone="Asia/Seoul",
+           address=spec.get("address") or f"경기도 수원시 {spec['area']} (가상 매장)", timezone="Asia/Seoul",
            status="active", introduction=spec["intro"], is_published=False)
     if owner is not None:
         insert(conn, "store_staff", id=stable_id(f"{key}:owner"), store_id=store_id,
@@ -144,12 +293,14 @@ def seed_store(conn, spec, owner, root, folders):
     insert(conn, "store_food_categories", id=stable_id(f"{key}:category"),
            store_id=store_id, food_category_id=category)
     insert(conn, "store_images", id=stable_id(f"{key}:cover"), store_id=store_id,
-           asset_id=asset(conn, store_id, owner, root, folders, key, 0), display_order=0)
+           asset_id=spec_asset(conn, spec, store_id, owner, root, folders, 0), display_order=0)
     for index, (name, price) in enumerate(spec["menus"]):
-        insert(conn, "menu_items", id=stable_id(f"{key}:menu:{index}"), store_id=store_id,
+        insert(conn, "menu_items", id=menu_id(spec, index), store_id=store_id,
                food_category_id=category, name=name, current_price=price, currency="KRW",
-               image_asset_id=asset(conn, store_id, owner, root, folders, key, index + 1),
+               image_asset_id=spec_asset(conn, spec, store_id, owner, root, folders, index + 1),
                is_representative=index == 0)
+    if "menu_display" in spec:
+        apply_menu_display(conn, spec, owner, root, folders)
     for weekday in range(7):
         if weekday in spec["closed"]:
             continue
@@ -163,7 +314,8 @@ def seed_store(conn, spec, owner, root, folders):
     plan = stable_id(f"{key}:plan")
     now = conn.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
     insert(conn, "floor_plan_versions", id=plan, store_id=store_id, version=1,
-           status="published", canvas_width=800, canvas_height=540, effective_from=now)
+           status="published", canvas_width=800, canvas_height=540, effective_from=now,
+           elements=psycopg.types.json.Jsonb(spec["elements"]) if "elements" in spec else None)
     for index, (capacity, placement) in enumerate(zip(spec["tables"], spec["layout"], strict=True)):
         x, y, width, height, rotation, shape = placement
         table = stable_id(f"{key}:table:{index}")
@@ -174,9 +326,9 @@ def seed_store(conn, spec, owner, root, folders):
                y=y, width=width, height=height, rotation=rotation, shape_code=shape)
     interval, duration, grace = spec["policy"]
     insert(conn, "operating_policies", id=stable_id(f"{key}:policy"), store_id=store_id,
-           version=1, reservation_enabled=True, waitlist_enabled=True, confirmation_mode="instant",
+           version=1, reservation_enabled=True, waitlist_enabled=spec.get("waitlist", True), confirmation_mode="instant",
            booking_unit="table", slot_minutes=interval, occupancy_minutes=duration,
-           no_show_grace_minutes=grace, waitlist_call_grace_minutes=10, effective_from=now)
+           no_show_grace_minutes=grace, waitlist_call_grace_minutes=spec.get("waitlist_grace", 10), effective_from=now)
     readiness = evaluate_publication_readiness(conn, store_id)
     if not readiness["ready"]:
         raise ValueError(f"{key}: {readiness['missing']}")
@@ -264,6 +416,7 @@ def run(args, *, specs=None, allow_unowned=False):
     cleanup_folders = []
     committed = False
     pending_created = False
+    catalog_changed = False
     added = 0
     retained = 0
     try:
@@ -322,6 +475,43 @@ def run(args, *, specs=None, allow_unowned=False):
                         if key not in manifest:
                             raise ValueError(f"{key}: existing ID has no seed ownership record")
                         record = manifest[key]
+                        if args.apply and allow_unowned and spec.get("enrich") and not record.get("menu_enriched"):
+                            start = len(folders)
+                            enrich_store(conn, spec, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            record["menu_enriched"] = True
+                        if args.apply and allow_unowned and spec.get("catalog_previous") and not record.get("catalog_20261215"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            update_catalog(conn, spec)
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["catalog_20261215"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and spec.get("menu_pricing_previous") and not record.get("menu_pricing_v2"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            update_menu_pricing(conn, spec)
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_pricing_v2"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and spec.get("menu_board_previous") and not record.get("menu_board_v3"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            update_menu_board(conn, spec, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_board_v3"] = True
+                            catalog_changed = True
+                        if args.apply and allow_unowned and "menu_display" in spec and not record.get("menu_display_v1"):
+                            unchanged = snapshot(conn, stable_id(key)) == record["fingerprints"]
+                            start = len(folders)
+                            apply_menu_display(conn, spec, args.owner, root, folders)
+                            record["assets"].extend(folder.name for folder in folders[start:])
+                            if unchanged:
+                                record["fingerprints"] = snapshot(conn, stable_id(key))
+                            record["menu_display_v1"] = True
+                            catalog_changed = True
                         if args.refresh_photos_and_layout and not record.get("photo_revision"):
                             if args.apply:
                                 refresh_store(conn, spec, args.owner, root, record, folders, cleanup_folders)
@@ -343,11 +533,16 @@ def run(args, *, specs=None, allow_unowned=False):
                             "assets": [folder.name for folder in folders[start:]],
                             "seed_categories": [str(stable_id(f"category:{spec['category']}"))],
                             "photo_revision": 1,
+                            "menu_enriched": bool(spec.get("enrich")),
+                            "catalog_20261215": bool(spec.get("catalog_previous")),
+                            "menu_pricing_v2": bool(spec.get("menu_pricing_previous")),
+                            "menu_board_v3": bool(spec.get("menu_board_previous")),
+                            "menu_display_v1": "menu_display" in spec,
                         }
                         added += 1
                     else:
                         print(f"{key}: would add")
-            if args.apply and (folders or cleanup_folders):
+            if args.apply and (folders or cleanup_folders or catalog_changed):
                 MANIFEST_DIR.mkdir(exist_ok=True)
                 with pending.open("x", encoding="utf-8") as handle:
                     pending_created = True

@@ -15,6 +15,17 @@ CRM 소유자 부여가 필요 없다. 이미 연결된 매장 소유자와 직�
 신규 데이터는 `scripts/demo_reservation_stores*.json` 이름으로 추가하고 사진은
 `demo_reservation_images`에 넣는다. 적용할 SQL이 없어도 같은 명령이 신규 매장을 확인한다.
 
+현재 데이터는 기존 5곳과 신규 95곳을 포함한다. 기존 시드의 메뉴 보강은 한 번만 실행한다.
+구름서가 브런치는 기존 매장 ID를 유지하고, 이전 카페 메뉴는 이력 연결을 위해 비활성화한다.
+브런치·이탈리안·버거 매장은 현재 서비스의 음식 분류인 양식을 사용한다.
+실사형 이미지는 업종과 음식 유형에 맞춰 시드 매장끼리 공유한다.
+
+로컬 API를 실행한 상태에서 전체 매장의 상세 정보, 이미지 응답 및 예약 가능 좌석을 확인한다.
+
+```powershell
+uv run --project apps/api python scripts/verify_demo_reservation_stores.py
+```
+
 등록 실패는 별도로 표시되며 완료된 마이그레이션은 유지된다. SQL만 적용하려면
 실행할 셸에서 `EATLOG_SEED_DEMO_STORES=0`을 설정한다. Windows의 기존
 `RegisterDemoStores.cmd`도 계속 사용할 수 있다.

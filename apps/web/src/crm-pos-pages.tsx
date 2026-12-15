@@ -56,7 +56,7 @@ type PosTable = {
   pos_state?: 'paid' | 'occupied' | 'held' | 'reserved' | 'empty';
   next_reservation_at?: string | null; reservation_setup_starts_at?: string | null;
 };
-type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null };
+type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null; menu_kind?: string; menu_group?: string };
 type PosHours = StoreHours & { timezone: string; local_date: string; current_status: 'open' | 'break' | 'closed' | 'unset' };
 const hourWeekdays = ['월', '화', '수', '목', '금', '토', '일'];
 const formatHours = (start: string, end: string, overnight = false) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
@@ -1013,7 +1013,10 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
               const quantity = menuQuantities[item.menu_item_id] ?? 1;
               const adjust = (change: number) => setMenuQuantities(current => ({ ...current, [item.menu_item_id]: quantity + change }));
               return <Box key={item.menu_item_id} sx={menuRow}>
-                <Typography variant="body2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="body2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{item.name}</Typography>
+                  {item.menu_group && <Typography variant="caption" color="text.secondary">{item.menu_group}</Typography>}
+                </Box>
                 <Typography variant="body2" whiteSpace="nowrap">{currency(item.current_price, item.currency)}</Typography>
                 <Stack direction="row" alignItems="center" justifyContent="center">
                   <IconButton size="small" aria-label={item.name + ' 수량 감소'} disabled={busy || quantity <= 1} onClick={() => adjust(-1)}>−</IconButton>
