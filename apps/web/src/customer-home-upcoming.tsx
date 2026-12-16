@@ -1,6 +1,6 @@
 import React from 'react';
 import { Box, ButtonBase, Stack, Typography } from '@mui/material';
-import { customerColors } from './theme';
+import { customerColors, customerHomeHeading } from './theme';
 import { ChevronIcon } from './chevron-icon';
 
 // C06·C07 홈 '다가오는 일정': 로그인 고객 본인의 진행 중 웨이팅과 가장 가까운 예약만 보여 준다.
@@ -158,7 +158,7 @@ export function HomeUpcoming({ items, onStoreOpen, onSeeAll }: { items: Item[]; 
   // 제목 줄·설명·간격은 홈의 다른 섹션(오늘 뭐 먹지?, 가격대별 매장)과 같은 값을 쓴다.
   return <Box component="section" aria-labelledby="home-upcoming-title" sx={{ mt: 6, pr: 2 }}>
     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
-      <Typography id="home-upcoming-title" variant="subtitle1" fontWeight={800}>다가오는 일정</Typography>
+      <Typography id="home-upcoming-title" variant="subtitle1" sx={{ ...customerHomeHeading, color: customerColors.navy }}>다가오는 일정</Typography>
       <ButtonBase onClick={onSeeAll} sx={{ display: 'inline-flex', alignItems: 'center', gap: '2px', p: 0, borderRadius: 1, fontSize: 12, fontWeight: 600, color: 'text.secondary', '&&:hover': { bgcolor: 'transparent', color: customerColors.text } }}>
         전체 보기<ChevronIcon size={12} />
       </ButtonBase>
