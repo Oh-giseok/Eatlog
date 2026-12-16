@@ -3,6 +3,8 @@ import { createTheme } from '@mui/material/styles';
 const crmFontFamily = '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
 const customerFontFamily = '"SUIT Variable", SUIT, -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
 
+export const customerHomeHeading = { fontSize: 21, fontWeight: 850, lineHeight: 1.35 } as const;
+
 export const customerColors = {
   navy: '#102841',
   navyPressed: '#091C30',
