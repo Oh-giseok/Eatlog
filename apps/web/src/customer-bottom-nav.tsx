@@ -49,10 +49,20 @@ export function CustomerBottomNav({ page, onNavigate }: { page: string; onNaviga
   </Paper></>;
 }
 
-export function CustomerMainHeader({ onNavigate, searchSlot }: { onNavigate: (page: string) => void; searchSlot?: React.ReactNode }) {
+// 홈을 뺀 화면에서 쓰는 뒤로 가기. 앱 안에서 이동해 온 기록이 있으면 이전 화면으로, 없으면(링크로 바로 들어온 경우) 홈으로 간다.
+function goBack(onNavigate: (page: string) => void) {
+  const depth = window.history.state?.depth;
+  if (typeof depth === 'number' && depth > 0) window.history.back();
+  else onNavigate('home');
+}
+
+export function CustomerMainHeader({ onNavigate, searchSlot, showBack = false }: { onNavigate: (page: string) => void; searchSlot?: React.ReactNode; showBack?: boolean }) {
   const unread = useUnreadNotificationCount();
   return <Paper component="header" square elevation={0} sx={{ position: 'fixed', zIndex: 1200, top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderBottom: `1px solid ${customerColors.border}`, bgcolor: 'background.paper' }}>
     <Stack direction="row" alignItems="center" sx={{ px: 2, height: 60 }}>
+      {showBack && <IconButton aria-label="뒤로 가기" disableRipple onClick={() => goBack(onNavigate)} sx={{ ml: -1, mr: 0.5, width: 36, height: 36, color: customerColors.navy, '&:hover': { bgcolor: 'transparent' }, '&.Mui-focusVisible': { outline: `2px solid ${customerColors.navy}`, outlineOffset: -2 } }}>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+      </IconButton>}
       <CustomerBrand onClick={() => onNavigate('home')} />
       {searchSlot && <Box sx={{ flex: 1, minWidth: 0, ml: 1.25, mr: 0.5 }}>{searchSlot}</Box>}
       <Stack direction="row" alignItems="center" spacing={0.25} sx={{ ml: 'auto' }}>

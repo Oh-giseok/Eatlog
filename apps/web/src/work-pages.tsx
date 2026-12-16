@@ -23,6 +23,7 @@ import { CrmGlyph } from './crm-review-ui';
 import { CustomerAccountPage } from './customer-account-page';
 import { CustomerNotifications } from './customer-notifications';
 import { CustomerBenefits, openCampaign } from './customer-benefits';
+import { CustomerEventLanding } from './customer-event-landing';
 import { CustomerInterestStores } from './customer-store-interest';
 import { CustomerMyComplaints } from './customer-my-complaints';
 import { CustomerBookingFlow } from './customer-booking-flow';
@@ -33,7 +34,7 @@ import { aiSessionKey, deleteAiSession, listAiSessions } from './ai-chat-client'
 import { AiNewConversationMenu } from './ai-chat-parts';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 
-export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
+export type WorkPage = 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register' | 'event';
 
 function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, location, onChooseRegion, user, stores, onEnterStore, onSelectStore, onRegisterStore, onLogout }: { page: WorkPage; go: (page: string) => void; onAiStoreNavigate: (id: string, page: 'detail' | 'reservation') => void; initialSearchQuery: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; user: CurrentUser | null; stores: StoreAccess[]; onEnterStore: () => Promise<void>; onSelectStore: (storeId: string) => Promise<void>; onRegisterStore: (name: string, address: string, key: string) => Promise<void>; onLogout: () => Promise<void> }) {
   const [notice, setNotice] = React.useState('');
@@ -98,10 +99,16 @@ function CustomerContent({ page, go, onAiStoreNavigate, initialSearchQuery, loca
     {chatRecoveryError && <Alert severity="warning">대화는 삭제됐지만 남은 기록을 불러오지 못했어요. 대화 기록에서 다시 선택해 주세요.</Alert>}
     {user ? <AiChat key={user.account.id} accountId={user.account.id} newChatRequest={newChatRequest} sessionRequest={customerChatRequest} mode="customer" externalBusy={deletingCustomerChat} onSessionStateChange={setCustomerChatState} onStoreNavigate={onAiStoreNavigate} onCustomerNavigate={go} onLogin={() => go('login')} /> : <Box sx={{ p: 3 }}><Alert severity="info">로그인 후 AI 챗봇을 사용할 수 있습니다.</Alert><Button onClick={() => go('login')}>로그인</Button></Box>}
   </Box>;
-  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심매장 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록' };
+  // 메인 배너 소개 페이지: 첫 화면 사진이 화면 폭을 꽉 채우도록 제목 줄 없이 그린다.
+  if (page === 'event') return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: 'background.paper' }}>
+    <CustomerMainHeader onNavigate={go} showBack />
+    <Box sx={{ pt: '76px', pb: 11, px: 2 }}><CustomerEventLanding go={go} /></Box>
+    <CustomerBottomNav page={page} onNavigate={go} />
+  </Box>;
+  const title: Record<WorkPage, string> = { search: '음식점 검색', detail: '매장 상세', reservation: '좌석 예약하기', 'reservation-form': '예약 정보 입력', 'reservation-done': '예약 접수 완료', waiting: '웨이팅 신청', 'waiting-done': '웨이팅 신청 완료', 'booking-list': '예약·웨이팅 내역', history: '이용 기록', notifications: '알림함', coupons: '이벤트 · 쿠폰', membership: '매장 멤버십', preferences: '관심매장 · 홍보 수신', support: '불편 접수 · 처리 결과', ai: 'EatLog AI 어시스턴트', account: '마이페이지', 'store-select': '매장 선택', 'store-register': '매장 등록', event: 'EatLog 소개' };
   const subtitle: Partial<Record<WorkPage, string>> = { history: '방문이 확인된 매장과 이용 내역을 모아봤어요.', account: '계정과 EatLog 이용 정보를 관리하세요.', notifications: '예약·웨이팅과 매장 소식을 모아 보여드려요.', coupons: '매장에서 받은 이벤트와 쿠폰을 확인하세요.', membership: '매장별 회원 혜택과 적립 내역을 확인하세요.', preferences: '관심 매장과 매장별 이벤트 알림 수신을 관리하세요.', support: '매장에 남긴 불편 사항과 매장 답변을 모아 보여드려요.' };
   const section = (heading: string, content: React.ReactNode) => <Box sx={{ mb: 2.5 }}><Typography variant="h6" fontWeight={800} sx={{ mb: 1.25 }}>{heading}</Typography>{content}</Box>;
-  return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
+  return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', position: 'relative', bgcolor: 'background.paper' }}><CustomerMainHeader onNavigate={go} showBack /><Box sx={{ pt: '76px', pb: 11, px: 2, maxWidth: 480, mx: 'auto' }}>
     <Typography variant="h5" fontWeight={800} letterSpacing="-0.045em" sx={{ mb: page === 'account' ? 1.5 : .6 }}>{title[page]}</Typography>{page !== 'account' && subtitle[page] && <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>{subtitle[page]}</Typography>}
     {page === 'history' && <CustomerVisitHistory onStoreOpen={(id) => onAiStoreNavigate(id, 'detail')} />}
     {page === 'notifications' && <CustomerNotifications onOpen={(target, item) => { if (target === 'coupons') openCampaign(item.source_id); go(target); }} />}
