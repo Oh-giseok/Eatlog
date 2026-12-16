@@ -35,7 +35,7 @@ class SpecialistTests(unittest.TestCase):
                 raise self.reply
             raw = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
             return httpx.Response(200, json=dict(model=self.model, choices=[
-                dict(finish_reason="stop", message=dict(content=raw))]))
+                dict(finish_reason=getattr(self,"finish","stop"), message=dict(content=raw))]))
 
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
                                       client(transport=httpx.MockTransport(handler), **kw)))
@@ -46,6 +46,38 @@ class SpecialistTests(unittest.TestCase):
 
     def advisor(self):
         return specialist.Specialist(True, monotonic()+40)
+
+    def test_free_metadata_backoff_and_private_error_body(self):
+        def refusal(reason, **meta):
+            response=httpx.Response(429,request=httpx.Request("POST",specialist.BASE),
+                json={"error":{"code":"free_rate_limited","message":self.private,
+                               "metadata":dict(reason=reason,**meta)}})
+            return httpx.HTTPStatusError("limit",request=response.request,response=response)
+        with self.assertLogs(specialist._log,level="INFO") as logs:
+            rate=refusal("err_free_rate",retry_after_seconds=2403)
+            with patch.object(specialist,"_bounded",side_effect=rate) as request:
+                a=self.advisor()
+                self.assertIs(a.review("economics",self.outcome),self.outcome)
+                self.assertEqual(request.call_count,1)
+                self.assertEqual(a.trace["category"],"free_window")
+                self.assertEqual(a.trace["retry_after"],2403)
+                self.assertFalse(specialist.Specialist(True,monotonic()+40,cooldown=a.cooldown).enabled)
+        self.assertNotIn(self.private,str(logs.output))
+        self.assertEqual(specialist._rate_limit(refusal("err_free_access_denied",retryable=False).response),
+                         ("free_access_denied",None))
+
+    def test_free_saturation_retries_once_only_with_time_and_call_budget(self):
+        response=httpx.Response(429,request=httpx.Request("POST",specialist.BASE),
+            json={"error":{"code":"free_rate_limited","metadata":{"reason":"err_free_rate"}}})
+        err=httpx.HTTPStatusError("limit",request=response.request,response=response)
+        with (patch.object(specialist,"_bounded",side_effect=[err,json.dumps(NOTES)]) as request,
+              patch.object(specialist,"sleep") as pause):
+            a=self.advisor()
+            self.assertIn("specialist_review",a.review("economics",self.outcome))
+            self.assertEqual(request.call_count,2)
+            pause.assert_called_once_with(1)
+            a.attempts["strategy"]="accepted"
+            self.assertFalse(a.can_attempt("ranking"))
 
     def test_research_cannot_consume_critique_or_final_answer_time(self):
         with patch.object(specialist, "monotonic", return_value=100):
@@ -137,6 +169,7 @@ class SpecialistTests(unittest.TestCase):
         with patch.object(specialist, "monotonic", return_value=100):
             for task, remaining, configured, expected in (
                 ("economics", 45, 30, 20), ("report", 45, 30, 30),
+                  ("economics", 45, 50, 35),
                 ("economics", 17, 30, 7), ("report", 45, 5, 5),
             ):
                 with self.subTest(task=task, remaining=remaining, configured=configured), patch.dict(
@@ -167,6 +200,21 @@ class SpecialistTests(unittest.TestCase):
                          {"수요와 공급":"관측", "price_scenario":True, "scope":"hour",
                           "margin_threshold_available":False})
         self.assertLessEqual(req.extensions["timeout"]["read"], 6)
+
+    def test_successful_transport_is_not_necessarily_a_valid_critique(self):
+        self.reply = "```json\n" + json.dumps(NOTES) + "\n```"
+        advisor = self.advisor()
+        self.assertEqual(advisor.review("economics",self.outcome)["specialist_review"],NOTES)
+        self.assertNotIn("paragraph_draft",json.loads(self.sent[-1].content)["messages"][0]["content"])
+        for self.finish,self.reply,status in (
+            ("length", "{", "output_limit"), ("stop","{","invalid_json"),
+            ("stop",{"unexpected":self.private},"invalid_schema"),
+            ("stop",dict(NOTES,risk="도구 호출"),"unsafe_or_invalid_review"),
+            ("stop",dict(NOTES,paragraph_draft="임의 문단"),"draft_mismatch")):
+            advisor = self.advisor()
+            self.assertIs(advisor.review("economics",self.outcome),self.outcome)
+            self.assertEqual(advisor.trace["status"],status)
+            self.assertNotIn(self.private,str(advisor.trace))
 
     def test_errors_fall_back_without_retry(self):
         for reply in (401, 429, 503, httpx.ReadTimeout("test"), "{", {"answer":"wrong"},

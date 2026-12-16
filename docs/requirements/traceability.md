@@ -456,3 +456,12 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 - C01·C02 | 고객 챗봇 매장 검색 → 더보기 → 상세·예약. discovery/store_reads와 ai/customer/store_reads가 stores, menu_items, 예약 정책에서 최대 20곳을 조회하고 모델에는 5곳만 제공한다.
 
 - C05·C06·C07 | 고객 채팅 → 내 대기 순서 → 즉시 입장 확인. ai/agent.current_queue_reply, ai/customer/waitlist_reads, booking/waitlist_reads는 로그인 계정의 waitlist_entries만 조회하고 좌석은 기존 적격성 API로 검증한다.
+
+
+**M16 매장 경영 상담 1차** — 매장 AI 상담에서 agent._finalize_decision은 모델의 판단을 보존한다. business_decision과 decision_metrics가 산출한 근거를 최종 모델 입력과 ai-decision-card에 전달한다. ai_turns 저장 계약은 유지한다.
+
+**M16 검색 실패 시 경영 상담** — 매장 상담 응답(agent, external_search, research_evidence)은 검색 실패 시에도 내부 지표의 주체·단위·기간을 구분한다. specialist는 분석 응답 거절 사유를 제한된 상태 코드로 ai_turns의 기존 분석 기록에 전달한다.
+
+**C06 고객 AI 예약 카드** — 고객 AI 내 예약 목록(ai-chat-parts.tsx)은 my_reservations 결과의 매장명·일시·인원과 예약 상태를 분리 표시한다. 취소하기는 기존 selected_booking_ref로 본인 예약 취소 확인 흐름을 연다.
+
+**M16 매장 상담의 수치와 해석 분리** — 매장 AI 경영 상담 → agent._prepare_offers → decision_metrics.answer_values → presentation.render_decision → 기존 ai_turns·카드·보고서. OpenAI는 해석과 추천을 작성하고 서버는 해당 턴 수치·단위와 외부 인용을 분리 검증한다.

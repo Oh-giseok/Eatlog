@@ -120,13 +120,15 @@ class ResearchDepth(unittest.TestCase):
              ["서빙로봇", "월 렌탈 비용"], "case", "서빙로봇")]
         for message, required, purpose, anchor in cases:
             with self.subTest(anchor=anchor):
-                result, queries, _ = MerchantResearchActivation().chat(
+                chat = MerchantResearchActivation()
+                result, queries, _ = chat.chat(
                     message, dict(required_entities=required, purpose=purpose), [[], [], []])
                 self.assertTrue(queries)
                 self.assertTrue(all(anchor in q for q in queries) if purpose != "statistics"
                                 else anchor in queries[0])
                 if purpose == "case":
-                    self.assertIn("회수 기간", result["answer"])
+                    self.assertIn("회수 기간", chat.final_instructions)
+                    self.assertNotIn("월 절감액에서", result["answer"])
                 self.assertNotIn("공개 조사 대상을 안전하게", result["answer"])
 
     def test_independent_indicator_does_not_release_unknown_target(self):

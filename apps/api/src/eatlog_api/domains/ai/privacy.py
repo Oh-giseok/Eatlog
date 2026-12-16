@@ -91,6 +91,12 @@ def _advice_context(match, labels):
         return False
     before = match.string[:match.start()]
     following = match.string[match.end():]
+    # Parallel subordinate clauses or coordinated capacity and demand.
+    # Require both the preceding verb form and a following generic subject.
+    if name.endswith(("는지와","은지와","는지나")) and re.search(r"(?:돼|되어|고|어|아)\s+$",before):
+        return bool(re.match(r"\s+(?:고객|직원|회원|예약자)[이가]\s+",following))
+    if re.search(r"[을를]\s+\S*을\s+$",before) and re.fullmatch(r"여유[나와]",name):
+        return bool(re.match(r"\s+(?:고객|직원|회원)\s+(?:반응|수요|부담|만족도)",following))
     if re.match(r"\s+고객을\s+\S+", following):
         if name=="민감" and before.rstrip().endswith("가격"):
             return True

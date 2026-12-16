@@ -18,7 +18,8 @@ type Decision = {
   reference_stress?:{baseline_units:string;minimum_units:string;basis:string};
   growth_goal?:{target:string;difference:string;percent:string;period:{start_date:string;end_date:string};
     execution?:{calendar_days:number;daily_gap_krw:number;paid_orders?:number;
-      extra_krw_per_order_if_count_fixed?:number;extra_orders_if_net_per_order_fixed?:number}};
+      extra_krw_per_order_if_count_fixed?:number;extra_orders_if_net_per_order_fixed?:number;
+      combined_case?:{extra_orders:number;extra_krw_per_order:number}}};
   menu?:string;scenario?:{scenarios:Point[];required_units:string|null;cost_assumption?:string};
   price_change?:{effective_price:string;price_change_pct:string|null};
   options:Option[];recommendation?:string;reason:string;basis:string;
@@ -45,6 +46,15 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
   const average=catalog?.own_to_mean!=null;
   const basis=average?'평균 가격':'중앙값';
   const item=data.item_scope;
+  const sales=item && <>
+    {catalog && <strong>우리 매장 판매 현황</strong>}
+    <div className="eatlog-ai-figures">
+      {!catalog && data.registered_price!=null && <div>등록가<b>{amount(data.registered_price,'원')}</b></div>}
+      <div>판매 수량<b>{amount(item.units,'개')}</b></div>
+      <div>메뉴 주문<b>{amount(item.orders,'건')}</b></div>
+    </div>
+    <small>{item.period && item.period.start_date+' ~ '+item.period.end_date+' · '}POS 기준 · 환불 미반영</small>
+  </>;
   const goal=data.growth_goal;
   const hurdles=goal?.execution;
   const selected=options.findIndex((o,i)=>!o.blocked && (data.selected_index==null ? o.action===data.recommendation : data.selected_index===i+1));
@@ -59,9 +69,10 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
     </div>
     <small>{goal.period.start_date} ~ {goal.period.end_date} · 같은 기간 {hurdles.calendar_days}일 기준</small>
     {hurdles.paid_orders != null && <>
-      <strong>목표를 달성하는 두 가지 가정</strong>
+      <strong>목표 달성 조건 비교</strong>
       <div>결제 완료 주문 {amount(hurdles.paid_orders,'건')} 유지 시 건당 <b>{amount(hurdles.extra_krw_per_order_if_count_fixed,'원')} 추가</b></div>
       <div>건당 순액 유지 시 주문 <b>최소 {amount(hurdles.extra_orders_if_net_per_order_fixed,'건')} 추가</b></div>
+      {hurdles.combined_case && <div>주문 {amount(hurdles.combined_case.extra_orders,'건')} 추가 시 전체 주문에 건당 <b>{amount(hurdles.combined_case.extra_krw_per_order,'원')} 추가</b></div>}
       <small>주문과 결제·환불 대상이 같다고 가정한 별도 계산입니다.</small>
     </>}
   </section>}
@@ -73,23 +84,17 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
         <div>{catalog.stores}곳 {basis} <b>{amount(average?catalog.mean:catalog.median,'원')}</b></div>
         <strong>{basis}의 {amount(catalog.own_to_mean??catalog.own_to_median,'배')}</strong>
       </div>
-      <small>{catalog.product} · {catalog.match==='same_spec'?'등록 조건 일치':catalog.match==='same_name'?'같은 이름':'유사한 이름'}
-        {catalog.test_stores>0 ? ' · 가상 비교 자료 (테스트 '+catalog.test_stores+'곳 포함)' : ' · 등록가 표본'} · 지역 시세 아님</small>
+      <small>잇로그에 등록된 다른 매장의 {catalog.product} 시세</small>
     </>}
-    {item && <div className="eatlog-ai-figures">
-      {!catalog && data.registered_price!=null && <div>등록가<b>{amount(data.registered_price,'원')}</b></div>}
-      <div>판매 수량<b>{amount(item.units,'개')}</b></div>
-      <div>메뉴 주문<b>{amount(item.orders,'건')}</b></div>
-    </div>}
-    {item && <small>{item.period && item.period.start_date+' ~ '+item.period.end_date+' · '}POS 기준 · 환불 미반영</small>}
-    {catalog && <>
+    {catalog ?
       <details><summary>가격 범위와 매출 유지 조건</summary>
         <div>등록가 {amount(catalog.low,'원')} ~ {amount(catalog.high,'원')}{!average && ' · 평균 '+amount(catalog.mean,'원')}</div>
+        {sales}
         {data.reference_stress && <div>같은 구성으로 {basis}에 팔 때 매출 유지에 필요한 수량
           <b> {amount(data.reference_stress.baseline_units,'개')} → 최소 {amount(data.reference_stress.minimum_units,'개')}</b>
           <small>등록가 기준 가정이며 권장 가격은 아닙니다.</small></div>}
       </details>
-    </>}
+    : sales}
   </section>}
   <section className="eatlog-ai-read-card eatlog-ai-options">
     <strong>{price?data.menu+' · 가격별 가정':'대안 비교'}</strong>

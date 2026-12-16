@@ -192,14 +192,6 @@ class PromotionAnalysis:
         ranked = sorted((o for o in viable if o.get("contribution_scenario")), key=lambda o:o["contribution_scenario"]["required"])
         def label(option):
             return f"{option['rate']*100:g}% 할인" if "rate" in option else option["option"]
-        if len(ranked)>1 and ranked[0]["contribution_scenario"]["required"]==ranked[1]["contribution_scenario"]["required"]:
-            recommendation = "공헌이익 유지 인원이 같은 대안은 혜택 비용과 운영 부담을 추가 비교하세요."
-        elif ranked:
-            recommendation = f"사용자 가정에서 기존 총공헌이익 유지 문턱이 가장 낮은 계산 가능 대안은 {label(ranked[0])}입니다. 실제 수요는 별도 검증하세요."
-        elif not viable:
-            recommendation = "계산 조건상 실행안을 보류하고 현행 유지와 혜택 범위 축소안을 비교하세요."
-        else:
-            recommendation = "전면 적용의 수익성은 미확인입니다. 동일 요일의 현행 유지와 대상·기간 한정 시험을 비교하세요."
         risks = ["원가·추가 수요·기간 수용력 확인 전 수익 우위 확정 불가", "기존 고객에게도 지급되는 혜택 비용"]
         if demand["weekday"] and demand["weekday"]["visits"] == 0:
             risks.append("관측 기간 평일 방문 기록 0건. 방문당 매출이나 변화율을 추정할 기준 없음")
@@ -216,7 +208,6 @@ class PromotionAnalysis:
                 "elasticity":"비교 가능한 가격 변경 전후 판매량 미확보. 관측 탄력성 산출 불가",
                 "opportunity_cost":"현행 유지와 한정 시험을 같은 기간의 추가 공헌이익·운영 부담으로 비교",
                 "budget_ceiling":self.budget,"missing":missing,"risks":risks,
-                "validation":recommendation,
                 "revisions":self.revisions}
         if any(value is not None for value in (price,cost,base,fixed,gift,capacity)):
             result["user_assumptions"] = {k:v for k,v in {"객단가":price,"고객당 변동비":cost,

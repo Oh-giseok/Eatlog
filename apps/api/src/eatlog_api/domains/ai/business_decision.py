@@ -55,6 +55,7 @@ class DecisionPlan(BaseModel):
         description="Exact available aggregate READ function names only. Never put investigation goals, arguments or prose here.")
     alternatives: list[Alternative] = Field(min_length=1, max_length=4)
     menu_name: Text | None = None
+    sales_growth: Text | None = Field(default=None, description="Exact percentage quoted by the user for a desired revenue increase only. Not price, discount or observed change. Set menu_name only for a product goal; use dimension and buckets for a selected time window.")
     price_question: Literal["raise","lower","compare","assess"] | None = Field(default=None,
         description="Meaning of a menu valuation request, including implicit follow-ups. Omit for factual lookups and unrelated decisions.")
     proposed_price: Text | None = Field(default=None, description="Exact quoted NEW amount with 원 or 만원 from user. Never copy the current price as a proposal.")
@@ -273,6 +274,7 @@ class Decision:
         self.catalog = None
         self.plan = plan
         self.text = message
+        self.sales_rate = quoted_amount(plan.sales_growth, message, percent=True)
         self.prior = ""
         self.prior_offer = None
         previous = trusted_history[-1] if trusted_history and trusted_history[-1].get("role")=="assistant" else {}
@@ -348,7 +350,10 @@ class Decision:
                     yield name,args
 
         # Same schema and authorization as regular reads. Do not infer IDs or private filters.
-        for tool in dict.fromkeys(self.plan.evidence_tools):
+        required = []
+        if self.sales_rate and not (self.plan.menu_name or self.plan.pos_dimension):
+            required = ["store_recorded_payments", POS]
+        for tool in dict.fromkeys([*required, *self.plan.evidence_tools]):
             if tool not in allowed:
                 continue
             if tool in {"store_coupon_totals","store_customer_overview"}:
@@ -400,7 +405,7 @@ class Decision:
                     "min_price","max_price","item_amount","item_discount")}
                 for row in pos["popular_menu"][:20]]
         if not (plan.menu_name or plan.pos_dimension):
-            goal = metrics.payment_goal(self.text, facts["operations"])
+            goal = metrics.payment_goal(self.text, facts["operations"], self.sales_rate)
             if goal:
                 facts["growth_goal"] = goal
         segment=metrics.matched_segment(self.observations.get("store_pos_segments"),plan,pos.get("period"))
@@ -427,6 +432,9 @@ class Decision:
 
         elif facts.get("item_record"):
             facts["item_comparison"] = item_comparison(facts)
+        sales_target = metrics.sales_goal(self.text, facts, plan, self.sales_rate)
+        if sales_target:
+            facts["sales_goal"] = sales_target
 
         # Historical assumptions must never replace a newly stated amount.
         def user_value(field, percent=False):
@@ -539,9 +547,6 @@ class Decision:
                     if ((alternative.incremental_period_cost and expense is None)
                             or (expense is None and plan.additional_fixed_cost and extra is None)):
                         row["trial_basis"]["contribution_required_units"]=None
-                    row["stop_condition"] = f"같은 기간 실효가 {trial['effective_price']}원에서 판매량 {trial['required_units']}개 미만이면 기준 매출 미달" if trial["required_units"] else "매출 유지 조건 확인 필요"
-                else:
-                    row["stop_condition"] = "시험 실효가 확정 후 해당 가격의 매출 유지 수량을 다시 계산하고 같은 기간 실적과 비교"
             if row.get("trial_basis") and trial.get("new_unit_contribution") is not None:
                 row["trial_basis"]["new_unit_contribution"]=trial["new_unit_contribution"]
             alternatives.append(row)
@@ -587,9 +592,12 @@ class Decision:
         if reference:
             facts["catalog_comparison"] = reference
         discount_test = facts.get("discount_test")
-        demand = step("수요와 공급","관측" if sales or aggregates or reference else "조건부 문턱" if discount_test or facts.get("growth_goal") else "자료 부족",
+        growth = (facts.get("growth_goal") or {}).get("execution") or {}
+        demand = step("수요와 공급","관측" if sales or aggregates or reference else "조건부 문턱" if discount_test or facts.get("growth_goal") or sales_target else "자료 부족",
                       {"units":facts.get("pos_units_before_refunds"),"market_context":market["source_count"],
                        "comparison":reference,
+                       "extra_orders_at_current_net_per_order":growth.get("extra_orders_if_net_per_order_fixed"),
+                       "additional_item_units":(sales_target or {}).get("additional_units"),
                        "volume_multiple_needed":discount_test["required_multiple"] if discount_test else None,
                        "test_without_growth":market["market_uncertain"] or bool(change or reference or discount_test),
                        "observed_scopes":list(dict.fromkeys((*aggregates, *facts["operations"]))),
@@ -599,14 +607,16 @@ class Decision:
             {"option":a["action"], "control":a["scope"]=="baseline",
              "value_gap":demand["comparison"]["gap_per_unit"] if demand["comparison"] else None,
              "test_units":demand["units"] if demand["test_without_growth"] or a.get("trial_basis") else None,
-             "substitution":reviews_price(plan) or bool(discount_test) or (a["scope"]!="baseline" and bool(change or a.get("trial_basis") or self.needs_market()))}
+             "substitution":reviews_price(plan) or bool(discount_test or growth) or (a["scope"]!="baseline" and bool(change or a.get("trial_basis") or self.needs_market()))}
             for a in alternatives])
         choices = [option["option"] for option in options]
         risks = step("행동경제학","검증할 가설",[
             {**option,"hypothesis":a["benefit_hypothesis"],"risk":a["cost_or_risk"],
              "counter_test":("할인으로 늘어난 판매와 정상가 주문 잠식·구매 시점 이동을 분리" if discount_test
                              else "같은 용도에서 추가 지출을 정당화할 구성·재구매 근거" if (option["value_gap"] or 0)>0
-                             else "표본 이하라도 제공 가치와 단위 이익을 충족하는지" if option["value_gap"] is not None else None),
+                             else "표본 이하라도 제공 가치와 단위 이익을 충족하는지" if option["value_gap"] is not None
+                             else "추가 구매가 기존 주문을 대체하는지, 주문 증가가 처리 능력을 넘는지" if growth
+                             else None),
              "check":a["stop_condition"] if option["substitution"] else a["measure"]}
             for option,a in zip(options,alternatives,strict=True)])
         tests = []
@@ -660,8 +670,8 @@ class Decision:
             facts["reference_stress"] = threshold["reference_stress"]
             if status=="산출 불가":
                 stages[-1]["status"]="조건부 문턱"
-        competitive=bool(self.needs_market() or threshold["conditional_tests"] or reference or discount_test)
-        comparable_market = bool(self.benchmark and "own" in self.benchmark and len(self.benchmark["rows"])>=2)
+        competitive=bool(self.needs_market() or threshold["conditional_tests"] or reference or discount_test or growth)
+        comparable_market = bool(self.benchmark and self.benchmark.get("own") is not None and len(self.benchmark["rows"])>=2)
         stress = {t["option"]:t for t in threshold["conditional_tests"]}
         competition=step("게임이론","반응 가설" if competitive else "해당 없음",
              {"alternatives":choices,"competitor_response_verified":False,"observed_offers":self.benchmark,
@@ -723,6 +733,14 @@ class Decision:
             if buffer is not None and 0 <= buffer < proposal["units"]:
                 gap["lost_units_to_miss_revenue"] = buffer+1
             tradeoffs.append(gap)
+        if growth:
+            # Contrast capacity pressure vs buyer acceptance. None is unknown,
+            # not evidence that no additional orders are required.
+            tradeoffs.append(dict(scope="growth", additional_orders=demand["extra_orders_at_current_net_per_order"],
+                                  uplift_per_order_krw=growth.get("extra_krw_per_order_if_count_fixed"),
+                                  mixed=growth.get("combined_case"),
+                                  demand_test=competition["substitution_test"],
+                                  capacity_verified=demand["capacity_verified"]))
         for i, risk in enumerate(risks, 1):
             name = risk["option"]
             test = stress.get(name)
@@ -750,42 +768,30 @@ class Decision:
         baseline = next((row for row in alternatives if row["scope"]=="baseline"),None)
         comparable = [row for row in pilots if "incremental_units_to_cover_cost" in row]
         # Only compare thresholds when periods and margin per incremental unit agree.
-        ranked = len(comparable)==len(pilots)>1 and len({(r["comparison_period"],r["net_unit_margin"]) for r in comparable})==1
-        selected = min(comparable,key=lambda r:r["incremental_units_to_cover_cost"]) if ranked else None
-        if selected and sum(r["incremental_units_to_cover_cost"]==selected["incremental_units_to_cover_cost"] for r in comparable)>1:
-            selected=None
-        if selected:
-            rationale = "같은 기간과 단위 공헌이익 가정에서 추가비용 회수에 필요한 판매량이 가장 적음"
-        elif len(pilots)==1:
-            selected = pilots[0]
-            rationale = "제안된 제한 시험으로 수요 반응을 측정할 수 있음. 확대 전 비용과 수용력 확인 필요"
-        else:
-            rationale = "효과와 비용의 공통 비교 기준이 부족해 대안의 경제적 우위는 미확정"
-        if not pilots and any(r.get("blocked") for r in alternatives):
-            rationale="실행 보류 · "+next(r["blocked"] for r in alternatives if r.get("blocked"))
-        elif selected and review:
-            rationale += " · 다른 안은 " + next(iter(review.values()))
+        like_for_like = (len(comparable) == len(pilots) > 1 and
+                         len({(r["comparison_period"], r["net_unit_margin"]) for r in comparable}) == 1)
+        if like_for_like:
+            floor = min(r["incremental_units_to_cover_cost"] for r in comparable)
+            for i, row in enumerate(alternatives, 1):
+                if row in comparable:
+                    tradeoffs.append(dict(option_index=i, comparison_period=row["comparison_period"],
+                                          extra_units_above_lowest_floor=row["incremental_units_to_cover_cost"] - floor))
+        # Evidence quality limits the claims we can substantiate, not the owner's choice.
         guard = None
-        if plan.market_basis=="local_offer" and (not self.benchmark or "own" not in self.benchmark
-                or len(self.benchmark["rows"])<2):
-            guard = "전면 가격 변경을 보류하세요. 같은 지역·시점·단위·구성의 비교 근거가 부족합니다."
-        elif self.benchmark and self.benchmark.get("own") is not None and Decimal(str(self.benchmark["own"])) > self.benchmark["high"] and (not change or change["price_delta"]>0):
-            guard = "추가 인상은 보류하세요. 등록가가 확인한 표본 상한을 넘어 대체 상품을 선택할 위험이 있습니다."
-        elif self.benchmark and change and change["price_delta"]>0 and change["effective_price"] > self.benchmark["high"]:
-            guard = "제안한 실효가가 확인한 표본 상한을 넘습니다. 고객이 추가 금액을 지불할 이유를 검증하기 전에는 인상을 보류하세요."
-        if guard and not pilots and any(r.get("blocked") for r in alternatives):
-            guard += " " + rationale
-        if guard and selected and selected.get("trial_basis") and selected["trial_basis"]["effective_price"] <= number(facts["registered_price"]):
-            rationale = "인상 없는 별도 대안만 제한적으로 비교할 수 있습니다. " + rationale
-            guard = None
-        if guard:
-            selected = None
-            rationale = guard + " 현행 유지와 구성 재설계, 가격 인하의 판매량·공헌이익을 비교하세요."
-        experiment = _experiment(selected, baseline["action"] if baseline else None, competition["stress_test"], stress)
+        if plan.market_basis == "local_offer" and not comparable_market:
+            guard = "insufficient_comparable_offers"
+        elif comparable_market and (not change or change["price_delta"] > 0):
+            if number(self.benchmark["own"]) > self.benchmark["high"]:
+                guard = "registered_above_sample"
+            elif change and change["effective_price"] > self.benchmark["high"]:
+                guard = "proposal_above_sample"
         # A comparator is needed even when the model offers no status-quo card.
         # Link effects by option index rather than assigning a preferred direction.
         current = {
             "value_test":competition["substitution_test"],
+            "gap_if_unchanged_krw":(sales_target or facts.get("growth_goal") or {}).get("difference"),
+            "unit_price_gap":reference["gap_per_unit"] if reference else None,
+            "capacity_verified":demand["capacity_verified"],
             "volume_delta_at_reference":margin.get("reference_volume_delta"),
             "margin_at_reference":margin.get("reference_unit_margin"),
             "cost_ceiling_exclusive_pct":margin.get("max_variable_cost_pct_for_positive_margin"),
@@ -797,15 +803,15 @@ class Decision:
             ],
         }
         decision = step("기회비용","조건부 판단",{"compare":choices,"status_quo":current,"margin_floor":margin["contribution_floor_units"], "tradeoffs":margin["tradeoffs"],
-            "baseline":baseline["action"] if baseline else None,"recommended_trial":selected["action"] if selected else None,
+            "baseline":baseline["action"] if baseline else None,"recommended_trial":None,
             "reconsidered":margin["reconsidered"], "conflicting_metrics":market["conflicts"],
-            "rationale":rationale,"opportunity_costs":[r["opportunity_cost"] for r in alternatives if "opportunity_cost" in r]})
+            "rationale":"","opportunity_costs":[r["opportunity_cost"] for r in alternatives if "opportunity_cost" in r]})
         return {"analysis_goal":plan.goal, "proposal":plan.proposal, "menu_name":plan.menu_name,
             "review_price":reviews_price(plan), "price_question":plan.price_question,
             "one_unit_loss":loss,
             "changed_conditions":plan.changed_conditions,"constraints":plan.constraints,
             "market_comparison_requested":plan.market_comparison,"economic_analysis":stages, "validation":decision,
-            "action_plan":experiment, "inputs":inputs, "market_sample":self.benchmark,
+            "action_plan":None, "inputs":inputs, "market_sample":self.benchmark,
             "market_basis":plan.market_basis, "public_scope":self.scope,"guard":guard,
             "scope":dict(period_days=plan.period_days,dimension=plan.pos_dimension,buckets=plan.buckets),
             "external_sources":[r.get("url") for r in sources],
@@ -856,23 +862,6 @@ def selectable(outcome):
     return indices
 
 
-def show_goal(answer, goal):
-    """Keep the verified calculation visible when optional search filtering drops numeric text."""
-    if not goal:
-        return answer
-    amounts = {Decimal(n.replace(",", "")) * (10000 if scale else 1)
-               for n, scale in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(만)?\s*원", answer)
-               if len(n) < 32}
-    if Decimal(goal["target"]) in amounts and Decimal(goal["difference"]) in amounts:
-        return answer
-    values = [f"{Decimal(goal[k]):,.0f}원" for k in ("baseline", "target", "difference")]
-    direction = "추가" if goal["direction"] == "성장" else "감축"
-    summary = (f'{goal["label"]} {goal["percent"]}% {goal["direction"]} 목표 · '
-               f'{values[0]} → {values[1]} (같은 기간 {values[2]} {direction})')
-    lead, _, body = answer.strip().partition("\n")
-    return "\n\n".join(filter(None, (lead, summary, body.lstrip())))
-
-
 def answer_focus(outcome):
     """Describe the narrative task without putting store data in the schema."""
     facts = outcome["verified_facts"]
@@ -884,6 +873,10 @@ def answer_focus(outcome):
         "condition that would change it. Evaluate the cost of keeping current terms too. "
         "Use short paragraphs separated by blank lines. Explain what drives the decision and "
         "give a concrete next action. Do not repeat the card list or internal tool errors."]
+    if facts.get("growth_goal"):
+        parts.append("Compare the no-change gap with feasible order volume and spend per order. "
+                     "If combined_case exists, it is one hypothetical split, not a forecast. "
+                     "Choose the relevant hurdle and test it against capacity and buyer response.")
     if facts.get("catalog_reference"):
         field, label = catalog_basis(facts["catalog_reference"])
         parts.append(f"Include the catalog {field} ({label}) in won and own_to_{field} in 배 in a separate short "
@@ -893,7 +886,9 @@ def answer_focus(outcome):
         if facts["catalog_reference"]["test_stores"]:
             parts.append("Explicitly label it 가상 표본. Do not call it a market quote.")
     if outcome.get("price_scenario"):
-        parts.append("Use the proposed effective price and minimum sales to maintain revenue.")
+        parts.append("Use the proposed effective price and minimum sales to maintain revenue. "
+                     "Each pilot has a separate trial_basis. Its stop_condition is a hypothesis, "
+                     "never a verified break-even point. Do not transfer thresholds between offers.")
     elif facts.get("discount_test"):
         parts.append("Use the volume hurdle for discounted sales and check margin feasibility.")
     elif facts.get("reference_stress"):
@@ -906,7 +901,8 @@ def metric_mentions(text, facts):
     facts=facts or {}
     sample=facts.get("catalog_reference") or {}
     field, _ = catalog_basis(sample)
-    metrics={field:(sample.get(field),"원"),"multiple":(sample.get("own_to_"+field),"배"),
+    goal=facts.get("growth_goal") or {}
+    metrics={"target":(goal.get("target"),"원"),"difference":(goal.get("difference"),"원"),field:(sample.get(field),"원"),"multiple":(sample.get("own_to_"+field),"배"),
              "reference_units":((facts.get("reference_stress") or {}).get("minimum_units"),"개"),
              "proposal_units":((facts.get("price_scenario") or {}).get("required_units"),"개"),
              "discount_multiple":((facts.get("discount_test") or {}).get("required_multiple"),"배")}
@@ -926,37 +922,6 @@ def owner_options(view):
     return sorted(ordered, key=lambda pair: not pair[0])
 
 
-def restore_catalog_metrics(answer, original, facts):
-    """Recover dropped internal measurements from the card, never unfiltered model prose."""
-    sample = facts.get("catalog_reference")
-    field, label = catalog_basis(sample)
-    if not sample or not answer.strip() or not sample.get(field) or not sample.get("stores"):
-        return answer
-    visible = set(metric_mentions(answer, facts))
-    lost = set(metric_mentions(original, facts)) - visible
-    if not lost.intersection({field, "multiple", "reference_units"}) and (
-            visible or sample.get("source") != "eatlog_public_listings"):
-        return answer
-    def fmt(value):
-        raw = format(Decimal(str(value)), ",f")
-        return raw.rstrip("0").rstrip(".") if "." in raw else raw
-    lines = []
-    if not {field, "multiple"} <= visible and sample.get("own_to_"+field) is not None:
-        kind = {"similar_name":"이름이 비슷한 메뉴", "same_name":"같은 이름의 메뉴",
-                "same_spec":"등록 조건이 같은 메뉴"}.get(sample.get("match"), "메뉴")
-        source = "가상 표본" if sample.get("test_stores") else "등록가 표본"
-        lines.append(f"{kind}를 파는 {sample['stores']}곳의 {source} {label}은 "
-                     f"{fmt(sample[field])}원이고, 우리 등록가는 그 {fmt(sample['own_to_'+field])}배입니다.")
-    stress = facts.get("reference_stress")
-    if stress and "reference_units" in lost and not facts.get("price_scenario"):
-        lines.append(f"같은 구성으로 표본 {label}에 팔 경우 기존 {fmt(stress['baseline_units'])}개와 같은 "
-                     f"매출을 내려면 최소 {fmt(stress['minimum_units'])}개가 필요합니다.")
-    if not lines:
-        return answer
-    lead, _, rest = answer.partition("\n")
-    return "\n\n".join(filter(None, (lead, " ".join(lines), rest.lstrip())))
-
-
 def reasoning_input(outcome):
     """Expose constraints and calculations, not the legacy adapter's preferred action."""
     state={k:v for k,v in outcome.items() if k not in ("action_plan","validation","economic_analysis")}
@@ -964,6 +929,8 @@ def reasoning_input(outcome):
     state["validation"]={k:validation[k] for k in ("reconsidered","conflicting_metrics","margin_floor","baseline")}
     state["selectable_options"]=selectable(outcome)
     state["guard"]=bool(outcome["guard"])
+    if outcome["guard"]:
+        state["market_limit"] = outcome["guard"]
     stages=[]
     for row in outcome["economic_analysis"]:
         stage,status,result=row["stage"],row["status"],row["result"]
@@ -979,6 +946,9 @@ def reasoning_input(outcome):
         elif stage=="소비자 선택":
             result=[{k:r[k] for k in ("option","control","test_units","value_gap")} for r in result if r["substitution"]]
         relevant = status not in ("해당 없음","자료 없음","자료 부족","산출 불가") and bool(result)
+        if stage == "소비자 선택" and not result:
+            result = [dict(option=r["option"], control=r["control"]) for r in row["result"]]
+            relevant = bool(result)
         if stage == "거시경제학" and result["market_uncertain"]:
             relevant = True
         stages.append(dict(stage=stage,status=status,**({"result":result} if relevant else {})))
@@ -1045,56 +1015,6 @@ def resolve_choice(outcome, index, rationale):
         validation["baseline"], stages["게임이론"]["stress_test"], stress)
 
 
-def verdict(answer, outcome, failed):
-    """Preserve independently verified conditions when synthesis loses external claims."""
-    lines = []
-    guard = outcome["guard"]
-    sample = outcome["market_sample"]
-    review=outcome["validation"]
-    if review.get("reconsidered") and not guard and not sample:
-        lines.append(review["rationale"])
-    if review.get("conflicting_metrics"):
-        lines.append("서로 다른 수치가 보고된 외부 지표는 판단에서 제외하고 동일 기준의 원자료를 확인하세요.")
-    if guard:
-        lines.append(outcome["validation"]["rationale"])
-        price = outcome["verified_facts"].get("registered_price")
-        if price is not None:
-            lines.append(f"현재 등록가는 {Decimal(str(price)):,}원입니다. 실제 결제 단가와 고객의 지불 의사는 별도로 확인해야 합니다.")
-    if sample:
-        rows = sample["rows"]
-        if not guard:
-            lines.append(outcome["validation"]["rationale"])
-        lines.append(f"{sample['area']} {rows[0]['month']} 공개 가격 {len(rows)}곳의 중앙값은 {sample['median']:,}원입니다. "
-                     "지역 전체 시세나 도보권 경쟁 관계를 뜻하지 않습니다.")
-    if failed and not guard and "external_public_search" in outcome["missing_data"]:
-        lines.append("전면 실행은 보류하세요. 시장 반응과 추가비용 회수 가능성이 확인되지 않았습니다.")
-        trial=outcome.get("action_plan")
-        if trial:
-            index=next(i for i,r in enumerate(outcome["alternatives_as_hypotheses"],1) if r["action"]==trial["trial"])
-            lines.append(f"{index}안을 현행과 같은 요일·시간대에 한정해 비교하세요. 수요 증가 시 처리 능력과 추가비용을 함께 확인하세요.")
-        else:
-            lines.append("다른 대안을 검토할 때는 처리 능력과 추가비용 회수 조건을 먼저 확인하세요.")
-    if guard:
-        lines.append("검증할 가설은 조건 변경으로 기존 고객이 다른 상품으로 이동할 수 있다는 점입니다. "
-                     "같은 기간의 판매량과 추가비용을 비교하고, 현행보다 공헌이익이 줄면 변경안을 철회하세요.")
-    return "\n".join(lines+[answer]) if lines else answer
-
-
-def align_trial(answer, outcome):
-    """A rollout threshold cannot justify stopping a different pilot."""
-    trial = outcome.get("action_plan")
-    if not trial or not outcome.get("price_change"):
-        return answer
-    parts = re.split(r"(?<=[.!?])\s+|\n",answer)
-    for i,part in enumerate(parts):
-        if trial["stop"] in part:
-            continue
-        if (re.search(r"\d+\s*(?:개|그릇|건|인분)",part)
-                and re.search("중단|철회|재검토|원복|되돌|복귀",part)):
-            if not any(token in part for token in ("가능성","위험")):
-                parts[i] = "시험 운영 검토 기준 · " + trial["stop"]
-    return "\n".join(dict.fromkeys(parts)) if any(v.startswith("시험 운영 검토 기준 · ") for v in parts) else answer
-
 def choice_view(outcome):
     """Bounded, public portion of a proposal, independent of selected READ cards."""
     options=[]
@@ -1109,6 +1029,7 @@ def choice_view(outcome):
         sample={**sample,"rows":[{k:v for k,v in row.items() if k!="url"} for row in sample["rows"]]}
     return dict(kind="decision_options", options=options, market_sample=sample,
                 growth_goal=outcome["verified_facts"].get("growth_goal"),
+                sales_goal=outcome["verified_facts"].get("sales_goal"),
                 registered_price=outcome["verified_facts"].get("registered_price"),
                 item_scope=outcome["verified_facts"].get("item_scope"),
                 catalog_reference=outcome["verified_facts"].get("catalog_reference"),
@@ -1120,74 +1041,3 @@ def choice_view(outcome):
                 scenario=outcome["price_scenario"], price_change=outcome["price_change"],
                 menu=outcome["menu_name"], basis=outcome["basis"],period=outcome["verified_facts"]["period"],
                 scope=outcome["scope"], goal=outcome["analysis_goal"])
-
-
-def check_baseline(answer, outcome):
-    """Explain the risk behind a guarded hold without changing the selected action."""
-    validation = outcome["validation"]
-    index = validation.get("selected_index")
-    if (index is None or not outcome["guard"] or outcome["market_basis"] != "local_offer"
-            or (index == 0 and "유지" not in validation["rationale"])
-            or (index and outcome["alternatives_as_hypotheses"][index-1]["scope"] != "baseline")
-            or not outcome["verified_facts"].get("registered_price")):
-        return answer
-    change = outcome.get("price_change")
-    if change and change["price_delta"] <= 0:
-        return answer
-    text = validation["rationale"] + " " + answer
-    if re.search(r"대체|지불 의사|지불할|다른 (?:메뉴|상품|선택)|가격 대비|추가 가치", text):
-        return answer
-    if not (change or re.search(r"인상|올리|올릴|높이", outcome["proposal"] + " " + outcome["analysis_goal"])):
-        return answer
-    return (
-        "고객이 체감할 가치가 그대로라면 추가 인상에 반대합니다. "
-        "같은 예산으로 다른 메뉴를 선택할 수 있어 재구매가 줄 수 있습니다. "
-        "현행가는 비교 기준일 뿐 적정가로 검증된 것은 아닙니다.\n\n"
-        + answer.strip() +
-        "\n\n기본 구성과 차별화한 별도 구성의 구매율을 비교하고, 각 구성의 판매량에 "
-        "단위당 판매가에서 변동비를 뺀 금액을 곱해 총공헌이익을 비교하세요.")
-
-
-def ensure_price_basis(answer,price):
-    """Retain verified list price when the sentence containing it failed grounding."""
-    price=number(price)
-    amounts=re.finditer(r"[\d,]+(?:\.\d+)?\s*(?:만|천)?\s*원",answer)
-    if any(quoted_amount(m[0],m[0])==price for m in amounts):
-        return answer
-    amount=format(price,",f")
-    if "." in amount:
-        amount=amount.rstrip("0").rstrip(".")
-    return answer.rstrip()+f"\n\n판단 기준은 메뉴 등록가 {amount}원입니다. 실제 결제 단가와는 다를 수 있습니다."
-
-
-def supplement(answer, outcome):
-    """Ensure essential thresholds survive incomplete synthesis, without changing a trial's scope."""
-    s=outcome["price_scenario"]
-    if not s:
-        loss = outcome.get("one_unit_loss")
-        if loss and not answer.strip():
-            answer = answer.rstrip() + (
-                f"\n\n등록가로 {loss['units']:,}개를 팔았다고 가정하면 매출은 {loss['list_revenue']:,f}원입니다. "
-                f"같은 기간에 {loss['remaining']:,}개만 팔리면 개당 최소 {loss['minimum_krw']:,f}원을 받아야 "
-                "같은 매출이 됩니다. 권장 가격이나 이익 예측은 아닙니다.")
-        if outcome["scope"]["dimension"] and outcome["price_change"] and "pos_units_before_refunds" in outcome["missing_data"]:
-            return answer.rstrip()+"\n\n선택 구간의 기준 판매량이 확인되지 않아 전체 기간 수량을 적용하지 않았습니다. 해당 구간의 실제 판매량으로 유지 조건을 확인하세요."
-        return answer
-    def fmt(v):
-        return format(v.to_integral_value() if v==v.to_integral_value() else v,",f")
-    extra=[]
-    floor=s["required_units"]
-    if floor and s["baseline_revenue"]>0:
-        below=next((row for row in s["scenarios"] if row["units"]==floor-1),None)
-        mentioned={quoted_amount(m[0],answer) for m in re.finditer(r"[0-9][0-9,.]*\s*(?:억|천만|백만|십만|만|천|백)?\s*원",answer)}
-        units={int(v.replace(",","")) for v in re.findall(r"(\d+(?:,\d{3})*)\s*(?:개|그릇|인분)",answer)}
-        if below and not (floor in units and s["effective_price"] in mentioned):
-            extra.append(f"등록가 기준 가정 매출 {fmt(s['baseline_revenue'])}원을 유지하려면 실효가 {fmt(s['effective_price'])}원에서 최소 {fmt(floor)}개가 필요합니다. "
-                         f"{fmt(floor-1)}개라면 {fmt(below['revenue'])}원입니다. 실제 수요나 순이익 예측은 아닙니다.")
-    if s["new_unit_contribution"] is not None and s["new_unit_contribution"]<=0:
-        extra.append("판매 한 단위로 변동비를 초과해 남는 금액이 없어 확대를 보류하세요.")
-    if s["cost_assumption"] and "동일" not in answer:
-        extra.append("변경 후에도 단위 변동비가 같다고 가정했습니다.")
-    if extra:
-        return answer.rstrip()+"\n\n"+" ".join(extra)
-    return answer

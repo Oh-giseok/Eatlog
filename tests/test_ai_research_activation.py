@@ -64,6 +64,7 @@ class MerchantResearchActivation(unittest.TestCase):
              patch.object(harness,"dispatch",side_effect=call), \
              patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(provider))):
             result = agent.respond(message, [], "merchant", uuid4(), uuid4(), answer_mode=mode)
+        self.final_instructions = models[-1]["instructions"]
         auth.assert_called_once()
         self.assertEqual(reads.count(search.TOOL), 1)
         self.assertEqual(len(models), 2+int(decision))

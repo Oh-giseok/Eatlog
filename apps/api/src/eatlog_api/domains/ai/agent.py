@@ -969,10 +969,16 @@ def _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_at
             payload["text"] = presentation.decision_format(card_tools,business_decision.selectable(synthesis),
                                                            review_price=synthesis.get("review_price",False))
             facts = synthesis["verified_facts"]
+            if facts.get("sales_goal"):
+                payload["instructions"] += (
+                    " Use verified_facts.sales_goal for the selected menu or time window. Explain the target, "
+                    "gap and feasibility in your own words. Distinguish total units from added units and "
+                    "line amounts from store net payments. Do not extrapolate from whole-store orders.")
             if facts.get("growth_goal"):
                 payload["instructions"] += (
                     " Give growth_goal's period, baseline, target and gap immediately after the decision. "
-                    "Use one verified execution hurdle to judge feasibility. State its assumption separately. "
+                    "Use one verified execution hurdle to judge feasibility. With extra orders hold only net per order fixed; with higher spend hold only order count fixed. "
+                    "Store-wide order targets are not item-specific targets. "
                     "Never add alternative hurdles together or present them as observed ticket size, a forecast or profit. "
                     "Name one concrete trial, who does what and the stop rule. Ground it in verified_facts.operations "
                     "when relevant. If the bottleneck is uncertain give contrasting actions by driver instead of "
@@ -987,6 +993,7 @@ def _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_at
                     "Consider what buyers could choose instead and which realistic change would reverse your judgment.")
             props=payload["text"]["format"]["schema"]["properties"]
             props["answer"]["description"]=business_decision.answer_focus(synthesis)
+            presentation.bind_decision_format(payload["text"], business_decision.metrics.answer_values(synthesis))
             if synthesis.get("alternatives_as_hypotheses"):
                 choices=synthesis["alternatives_as_hypotheses"]
                 roles={i:choices[i-1]["scope"] for i in props["option"]["enum"] if i}
@@ -1004,7 +1011,10 @@ def _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_at
                     props["next_step"]["enum"]=sorted({*props["next_step"]["enum"],"review"})
                     payload["text"]["format"]["schema"]["required"].append("redesign")
             payload["instructions"] += (
-                " Give each material caveat once. Do not repeat the same check as a recommendation and a conclusion. "
+                " Judge the current operation and the proposal independently. Weigh a contrary direction or redesign "
+                "when justified. Connect the decisive observation to a buyer or operator response, then to the "
+                "economic consequence and the evidence that would reverse it. No stage checklist. "
+                "A failed web search limits external claims only. Keep verified store numbers in the answer. Do not repeat the same check as a recommendation and a conclusion. "
                 "Reassess the proposed "
                 "options after seeing the evidence. Use item_scope.orders for item orders, never store totals. "
                 "Treat matching registered and observed unit prices as established for that period. "
@@ -1028,74 +1038,42 @@ def _prepare_offers(payload, slot_turn, advisor, decision, card_tools, search_at
     return offered, synthesis
 
 
-def _finalize_decision(outcome, choice, answer, search_failed, slot_turn, merchant_views, boundary, *, assessment=None):
+def _finalize_decision(outcome, choice, answer, search_failed, slot_turn, merchant_views, boundary, *, assessment=None, bound=False):
     """Bind one validated choice to the answer, comparison card and persisted report evidence."""
     from . import business_decision
     slot_turn.current["decision"]=json.loads(json.dumps(
         dict(menu_name=outcome["menu_name"],price_question=outcome.get("price_question"),
              inputs=outcome["inputs"],**outcome["scope"]),default=str))
     # Earlier adapters returned separate prose fields. Current answers are self-contained.
-    complete = False
-    if choice is not None:
-        index,reason=choice
-        complete = reason is None
-        if type(index) is not int or index not in business_decision.selectable(outcome):
-            complete = False
-            index,reason=0,"선택한 대안의 타당성을 확인할 수 없어 판단을 보류합니다."
-            answer = answer or "확인된 조건과 대안별 제약을 다시 비교해 주세요."
-            if search_failed:
-                answer += " 요청한 외부 근거를 확인하지 못했습니다."
-        elif complete:
-            reason = ""
-        elif (not isinstance(reason,str) or not reason.strip() or len(reason)>240
-              or re.search(r"[0-9]|https?://|인물_",reason) or boundary.display(reason)!=reason):
-            # Reject an unverifiable headline independently of the already filtered body.
-            reason = presentation.price_appraisal(
-                reason,boundary,outcome["verified_facts"].get("registered_price")
-            ) if outcome.get("review_price") else ""
-            if not reason:
-                if index:
-                    selected=outcome["alternatives_as_hypotheses"][index-1]
-                    action=presentation.decision_prose(boundary.display(selected["action"]))
-                    reason=f"우선 검토할 대안은 ‘{action}’입니다."
-                else:
-                    reason="현재는 결정을 보류합니다."
-        # Keep qualitative appraisal separate from factual ranking and execution eligibility.
-        appraisal = presentation.price_appraisal(
-            assessment,boundary,outcome["verified_facts"].get("registered_price")
-        ) if outcome.get("review_price") else ""
-        if appraisal and not reason.strip().startswith(appraisal):
-            reason = appraisal + "\n" + reason.strip()
-        business_decision.resolve_choice(outcome,index,reason.strip())
-        if not complete and not appraisal and not outcome.get("price_question"):
-            answer = business_decision.check_baseline(answer, outcome)
-    if complete and not search_failed and not outcome.get("external_sources"):
-        answer = "\n".join(research_evidence.correct_observations(line, outcome["verified_facts"])
+    # The model owns the narrative. A missing or invalid selection cannot
+    # authorize a fallback recommendation, even if the simulator ranked a pilot.
+    index, headline = choice if choice is not None else (0, None)
+    if type(index) is not int or index not in business_decision.selectable(outcome):
+        index, headline = 0, None
+    facts = outcome["verified_facts"]
+    if not bound and not search_failed and not outcome.get("external_sources"):
+        answer = "\n".join(research_evidence.correct_observations(line, facts)
                            for line in answer.split("\n"))
-    answer = presentation.decision_display(answer, boundary, outcome)
-    answer = business_decision.align_trial(answer, outcome)
-    if complete:
-        # Use the validated text, never a discarded part of the model output.
-        reason = re.split(r"(?<=[.!?])\s+|\n",answer.strip(),maxsplit=1)[0]
-        outcome["validation"]["rationale"] = reason
-    else:
-        answer = business_decision.supplement(answer,outcome)
-    if choice is not None:
-        if not complete and not answer.startswith(reason.strip()):
-            answer=reason.strip()+"\n"+answer
-        price=outcome["verified_facts"].get("registered_price")
-        if not complete and search_failed and outcome.get("review_price") and price is not None and not outcome["verified_facts"].get("item_comparison"):
-            answer=business_decision.ensure_price_basis(answer,price)
-    else:
-        answer = business_decision.verdict(answer,outcome,search_failed)
+    answer = presentation.decision_prose(presentation.decision_display(answer, boundary, outcome))
+    # Older adapters split the model's answer across fields. Accept only safe,
+    # non-duplicate model text. Never fabricate a headline to fill a missing one.
+    parts = []
+    if isinstance(headline, str):
+        if outcome.get("review_price"):
+            parts.append(presentation.price_appraisal(assessment, boundary, facts.get("registered_price")))
+        if (len(headline) <= 240 and not re.search(r"[0-9]|https?://|인물_", headline)
+                and boundary.display(headline) == headline):
+            parts.append(headline.strip())
+        elif outcome.get("review_price"):
+            parts.append(presentation.price_appraisal(headline, boundary, facts.get("registered_price")))
+    prefix = [part for part in dict.fromkeys(parts) if part and part not in answer]
+    answer = "\n".join([*prefix, answer]).strip()
+    reason = "\n".join(prefix) or re.split(r"(?<=[.!?])\s+|\n", answer, maxsplit=1)[0]
+    business_decision.resolve_choice(outcome, index, reason)
     comparison = presentation.decision_display(business_decision.choice_view(outcome), boundary, outcome)
     comparison_view = json.loads(json.dumps(comparison, default=str, ensure_ascii=False))
-    answer=presentation.decision_prose(answer)
-    answer=business_decision.show_goal(answer,outcome["verified_facts"].get("growth_goal"))
-    # A card may only quote an actual passage in the validated narrative.
-    if choice is not None and comparison_view["reason"] not in answer:
-        comparison_view["reason"] = next(
-            (s for s in re.split(r"(?<=[.!?])\s+|\n", comparison_view["reason"]) if s and s in answer), "")
+    if comparison_view["reason"] not in answer:
+        comparison_view["reason"] = ""
     merchant_views.insert(0,comparison_view)
     for view in merchant_views:
         if view["kind"] == business_decision.POS:
@@ -1281,7 +1259,6 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
     mixed_research = not research or prior_internal or external_search.store_research_reads(message)
     research_reads = external_search.RESEARCH_READS if mixed_research else frozenset()
     research_run = None
-    needs_cost_review = False
     search_attempted = False
     search_result = None
     search_failed = bool(research)
@@ -1663,6 +1640,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     choice = None
                     redesign = None
                     assessment = None
+                    public_claims = None
                     if 'text' in payload:
                         try:
                             if decision and answer.lstrip().startswith("{"):
@@ -1674,10 +1652,16 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     if synthesis and "next_step" in value:
                                         matched=business_decision.match_step(synthesis,index,value["next_step"])
                                         # Never silently switch a complete narrative to a different card.
-                                        index=matched if "judgment" in value or matched == index else 0
+                                        index=matched if matched == index else 0
                                     choice=(index,value.get("judgment"))
                                     assessment=value.get("price_assessment")
                             answer, selected_cards = presentation.unpack(answer)
+                            if synthesis and choice is not None and "public_claims" in value:
+                                claims = value["public_claims"]
+                                if not isinstance(claims,list) or len(claims)>5 or not all(isinstance(c,str) for c in claims):
+                                    raise ValueError("Invalid citation list")
+                                public_claims = claims
+                                answer = presentation.render_decision(answer,business_decision.metrics.answer_values(synthesis))
                         except (KeyError,TypeError,ValueError):
                             choice = None
                             if mode!="merchant" or not merchant_views:
@@ -1762,9 +1746,17 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         facts = {**synthesis["verified_facts"], "price_scenario": synthesis.get("price_scenario")}
                     if mode == "merchant" and search_result and not search_failed:
                         mixed = research_db_verified or bool(decision) or bool(set(used) & harness.tools.MERCHANT_SPECS.keys())
-                        answer, references = external_search.grounded_answer(
-                            search_result, answer, mixed=mixed, views=merchant_views,
-                            facts=facts)
+                        if public_claims is not None:
+                            # The citation verifier never receives the model's internal analysis.
+                            references = None
+                            if public_claims:
+                                cited_text, references = external_search.grounded_answer(
+                                    search_result, "\n".join(public_claims), citations_only=True)
+                                if references:
+                                    answer += "\n\n" + cited_text
+                        else:
+                            answer, references = external_search.grounded_answer(
+                                search_result, answer, mixed=mixed, views=merchant_views, facts=facts)
                         if research_run:
                             research_run.record("answer", decision=bool(decision), sources=[
                                 external_search.research_loop.fingerprint(row["url"])
@@ -1800,17 +1792,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     if required_search and not search_attempted and not search_result:
                         search_failed = True
                         search_result = {"cause":"budget" if iteration == rounds-1 or budget.calls >= budget.max_calls else "not_run"}
-                    if search_failed and (search_attempted or required_search):
+                    if public_claims is None and search_failed and (search_attempted or required_search):
                         answer = external_search.unavailable_answer(search_result,answer,
                             research_db_verified or bool(decision) or bool((set(used)-{market_comparison.PROFILE}) & harness.tools.MERCHANT_SPECS.keys()),merchant_views,
-                            facts=facts, optional=bool(decision and optional_search and not research_evidence.explicit(message)))
-                    if needs_cost_review and not (choice and choice[1] is None) and (search_failed or (search_result or {}).get("missing_tasks")):
-                        if (decision or mixed_research or re.search("경제성|도입|비교", message)) and not re.search(r"회수\s*기간", answer):
-                            answer = answer.rstrip() + (
-                                "\n\n비용 비교는 현재 방식과 시험 도입을 같은 기간으로 맞춰 진행하세요. "
-                                "견적에서 초기 설치비와 월 이용·유지비를 구분하고 실제로 절약되는 작업 시간과 비용을 기록하세요. "
-                                "월 절감액에서 추가 운영비를 뺀 값이 양수일 때만 초기비를 그 값으로 나눠 회수 기간을 비교할 수 있습니다. "
-                                "기존 방식보다 순절감이 없으면 확대를 보류하세요.")
+                            facts=facts, optional=bool(decision and optional_search and not decision.plan.requires_research
+                                                       and not research_evidence.explicit(message)))
                     if mode=="merchant" and failed_reads and not search_failed and "synthesis" not in failed_reads:
                         answer += "\n\n일부 요청을 처리하지 못했습니다. 실패한 작업은 완료되지 않았습니다."
                     if scheduled_report and (not merchant_views or (search_failed and report_requires_search)
@@ -1820,17 +1806,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         scheduled_report = None
                         answer += "\n\n요청한 분석 근거를 모두 확인하지 못해 보고서를 저장하지 못했습니다."
                     if decision:
-                        if synthesis and choice and choice[1] is None and facts:
-                            answer = business_decision.restore_catalog_metrics(answer, model_answer, facts)
                         if synthesis and redesign and choice==(0,None):
                             choice=(business_decision.add_review(synthesis,redesign,answer,boundary),None)
                         answer = _finalize_decision(synthesis or decision.evaluate(), choice, answer, search_failed,
-                                                    slot_turn, merchant_views, boundary, assessment=assessment)
+                                                    slot_turn, merchant_views, boundary, assessment=assessment, bound=public_claims is not None)
                     if promotion:
-                        assessment = promotion.evaluate()
-                        if not decision and any(o.get("decision") for o in assessment["choice_and_behavior"]):
-                            limits = list(dict.fromkeys(o["decision"] for o in assessment["choice_and_behavior"] if o.get("decision")))
-                            answer = assessment["validation"]+"\n"+" · ".join(limits)+"\n"+answer
                         for view in merchant_views:
                             if view["kind"] == economic_analysis.DAILY:
                                 view["weekday_promotion_metrics"] = promotion.report_metrics()
@@ -1843,6 +1823,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         merchant_views.append(fields)
                     if decision:
                         slot_turn.current["analysis_trace"] = {
+                            "bound_answer":public_claims is not None,
                             "text_changed":model_answer!=answer,
                             "model_metrics":business_decision.metric_mentions(model_answer,facts),
                             "display_metrics":business_decision.metric_mentions(answer,facts),
@@ -2262,7 +2243,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                             decision.compare_offers([s for s in result.get("public_evidence",[])
                                                                      if external_search.reference_view({"status":"ok","public_evidence":[s]})],
                                                                     dt.datetime.now(dt.timezone.utc).date())
-                                        needs_cost_review = research_run.needs_cost_review
+                                        if research_run.needs_cost_review and (result.get("status") != "ok" or result.get("missing_tasks")):
+                                            payload["instructions"] += (
+                                                " For an investment comparison without quotes, separate one-time "
+                                                "and recurring costs on a common period. Evaluate 회수 기간 only "
+                                                "with positive net savings, and distinguish assumptions from data.")
                                         research_run.record("result", searches=research_run.calls,
                                                             extracts=research_run.extracts, credits=research_run.credits,
                                                             status=result.get("cause", result.get("status")),

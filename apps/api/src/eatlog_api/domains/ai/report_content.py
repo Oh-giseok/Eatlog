@@ -475,7 +475,7 @@ def apply_growth_goal(report, turns):
         report["limitations"].append(limitation)
 
 
-def growth_goal(turns, metrics):
+def growth_goal(turns, metrics, *, item_sales=False, sales_rate=None):
     """Shared user target calculation for the chat and saved report."""
     fields = {
         "매출": ("net_amount", "순결제액"), "순매출": ("net_amount", "순결제액"),
@@ -484,6 +484,8 @@ def growth_goal(turns, metrics):
         "재방문 고객": ("returning_customers", "재방문 고객 수"),
         "환불액": ("refund_amount", "환불액"), "평균 대기시간": ("average_wait_minutes", "평균 대기시간"),
     }
+    if item_sales:
+        fields = {"매출": ("item_amount", "POS 항목 금액"), "판매금액": ("item_amount", "POS 항목 금액")}
     for message, request, _ in reversed(turns):
         if request.count("%") != 1:
             continue
@@ -491,11 +493,14 @@ def growth_goal(turns, metrics):
                           r")(?:\s*건수)?(?:을|를|이|가)?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(?:만큼\s*)?"
                           r"(증가|성장|확대|늘리|늘릴|높이|올리|감소|절감|줄이|줄일|낮추)", request)
         if (match and re.search(r"목표|전략|방법|려면|고 싶|계획|방안|하려|어떻게|시킬|할까", request)
-                and not re.search(r"했|됐|작년|지난해|전년|전월|전주", request)):
+              and not re.search(r"했|됐|작년|지난해|전년|전월|전주", request)):
+            subject, raw, action = match.groups()
             break
     else:
-        return
-    subject, raw, action = match.groups()
+        if not sales_rate:
+            return
+        message = turns[-1][0]
+        subject, raw, action = "매출", str(sales_rate), "성장"
     field, label = fields[subject]
     decrease = action in ("감소","절감","줄이","줄일","낮추")
     rate = Decimal(raw)

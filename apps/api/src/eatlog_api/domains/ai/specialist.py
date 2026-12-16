@@ -10,12 +10,12 @@ from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from threading import Lock
 from time import time
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import research_evidence as evidence, public_passages
 from .research_loop import SYNTHESIS_RESERVE
@@ -74,6 +74,10 @@ class Strategy(BaseModel):
     variant: int = Field(ge=1, le=2)
 
 
+class _Rejected(ValueError):
+    """Only constant diagnostics may be persisted. Never include provider content."""
+
+
 async def _request(key, body, timeout):
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
         response = await client.post(BASE + "/chat/completions",
@@ -81,10 +85,12 @@ async def _request(key, body, timeout):
         response.raise_for_status()
         data = response.json()
         if data["model"] not in (MODEL, "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"):
-            raise ValueError("unexpected model")
+            raise _Rejected("model_mismatch")
         choice = data["choices"][0]
-        if choice["finish_reason"] != "stop" or choice["message"].get("tool_calls"):
-            raise ValueError("incomplete response")
+        if choice["finish_reason"] != "stop":
+            raise _Rejected("output_limit" if choice["finish_reason"] == "length" else "incomplete")
+        if choice["message"].get("tool_calls"):
+            raise _Rejected("unexpected_tools")
         return choice["message"]["content"]
 
 
@@ -136,6 +142,33 @@ def _rate_limit(response):
             payload = response.json()
             error = payload.get("error", payload) if isinstance(payload, dict) else {}
             if isinstance(error, dict):
+                meta = error.get("metadata")
+                if not isinstance(meta, dict):
+                    meta = {}
+                code = error.get("code")
+                detail = meta.get("reason")
+                seconds = meta.get("retry_after_seconds")
+                # Never log provider prose, URLs, identifiers or echoed request fields.
+                _log.info("merchant_specialist http=%s error=%s", response.status_code, json.dumps({
+                    "code": code if code in ("free_rate_limited","invalid_api_key","model_access_denied",
+                                             "insufficient_credits","insufficient_quota") else "other",
+                    "metadata": {
+                        "reason": detail if detail in ("err_free_rate","err_free_access_denied","err_free_prompt_cap") else None,
+                        "retry_after_seconds": seconds if type(seconds) is int else None,
+                        "retryable": meta.get("retryable") if type(meta.get("retryable")) is bool else None,
+                    }, "header_delay": delay}))
+                if code == "free_rate_limited":
+                    if type(seconds) is int and 0 < seconds <= 86400:
+                        delay = max(delay or 0, seconds)
+                    if detail == "err_free_access_denied":
+                        return "free_access_denied", None
+                    if detail == "err_free_prompt_cap":
+                        return "free_prompt_cap", None
+                    if detail == "err_free_rate":
+                        if delay and delay > 0:
+                            return "free_window", delay
+                        if "retry_after_seconds" not in meta and not retry and meta.get("retryable") is not False:
+                            return "free_saturation", None
                 for field in ("code", "type"):
                     code = error.get(field)
                     if not isinstance(code, str):
@@ -205,6 +238,7 @@ class Specialist:
         self.identity = sha256(os.getenv("ORCAROUTER_API_KEY", "").strip().encode()).digest()
         self.deadline = deadline
         self.attempts = {}
+        self.retries = 0
         self.reserve_economics = False
         self.trace = {"status":"not_called","reason":"not_delegated"}
         self.enabled = bool(allowed and os.getenv("DEEPSEEK_ENABLED", "").strip().lower() == "true"
@@ -219,7 +253,7 @@ class Specialist:
             _log.info("merchant_specialist status=cooldown")
 
     def can_attempt(self, task):
-        if not self.enabled or task in self.attempts or len(self.attempts) >= MAX_CALLS:
+        if not self.enabled or task in self.attempts or len(self.attempts) + self.retries >= MAX_CALLS:
             return False
         # A report already includes the economic critique.
         if task in ("economics", "report"):
@@ -254,7 +288,10 @@ class Specialist:
             configured = float(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "30"))
             if self.reserve_economics and task in ("strategy", "ranking"):
                 reserve += min(configured, TASK_TIMEOUT_SECONDS["economics"])
-            timeout = min(TASK_TIMEOUT_SECONDS[task], configured,
+            cap = TASK_TIMEOUT_SECONDS[task]
+            if configured > 30 and task in ("economics", "report"):
+                cap = configured
+            timeout = min(cap, configured,
                           self.deadline - started - SYNTHESIS_RESERVE - reserve)
             if not math.isfinite(configured) or timeout < 1:
                 self.trace["reason"] = "insufficient_time"
@@ -275,29 +312,69 @@ class Specialist:
                     _log.info("merchant_specialist status=cooldown")
                     return None
                 attempted = True
-                raw = asyncio.run(_bounded(key, body, timeout))
+                try:
+                    raw = asyncio.run(_bounded(key, body, timeout))
+                except httpx.HTTPStatusError as exc:
+                    # Only an explicitly saturated free channel permits a short retry.
+                    # Rate windows wait for a later turn. Never displace final synthesis.
+                    remaining = timeout - (monotonic() - started)
+                    if exc.response.status_code == 429:
+                        reason, retry_after = _rate_limit(exc.response)
+                    if (reason != "free_saturation"
+                            or self.retries or len(self.attempts)+2 > MAX_CALLS or remaining < 3):
+                        raise
+                    _log.info("merchant_specialist status=http_429 category=free_saturation retry=1")
+                    sleep(1)
+                    remaining = timeout - (monotonic() - started)
+                    if remaining < 1 or not self.cooldown.available(self.identity):
+                        raise
+                    self.retries += 1
+                    reason = "unspecified"
+                    raw = asyncio.run(_bounded(key, body, remaining))
             else:
                 return None  # do not nest event loops in an async caller
-            if not isinstance(raw, str) or len(raw) > 4096:
-                raise ValueError
-            result = validate(schema.model_validate_json(raw))
+            if not isinstance(raw, str) or not raw.strip():
+                raise _Rejected("empty_content")
+            if len(raw) > 4096:
+                raise _Rejected("oversized_content")
+            # Accept just one complete JSON document, never prose around it.
+            fence = re.fullmatch(r"`{3}(?:json)?\s*(\{.*\})\s*`{3}", raw.strip(), re.I | re.S)
+            parsed = schema.model_validate_json(fence[1] if fence else raw)
+            status = "invalid_semantics"
+            result = validate(parsed)
             status = "accepted"
             return result
+        except _Rejected as exc:
+            status = str(exc)
+        except ValidationError as exc:
+            status = "invalid_json" if any(e["type"] == "json_invalid" for e in
+                                           exc.errors(include_input=False)) else "invalid_schema"
         except httpx.HTTPStatusError as exc:
             status = f"http_{exc.response.status_code}"
-            if exc.response.status_code == 429:
+            if reason == "unspecified":
                 reason, retry_after = _rate_limit(exc.response)
+            if reason == "free_access_denied":
+                status = "free_access_denied"
+                self.enabled = False
+            elif reason == "free_prompt_cap":
+                status = "free_prompt_cap"
         except (TimeoutError, httpx.TimeoutException):
             status = "timeout"
+        except httpx.RequestError:
+            status = "network_error"
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            if status != "invalid_semantics":
+                status = "invalid_envelope"
         except Exception:
-            # Optional provider errors never propagate or log response bodies/credentials.
-            status = "invalid_or_unavailable"
+            status = "unavailable"
         finally:
             if attempted:
                 self.attempts[task] = status
                 if status in ("http_429", "http_401", "http_403", "timeout") or status.startswith("http_5"):
                     self.enabled = False
                 self.trace = {"task": task, "status": status}
+                if self.retries:
+                    self.trace["retries"] = self.retries
                 if len(self.attempts) > 1:
                     self.trace["attempts"] = dict(self.attempts)
                 if status=="http_429":
@@ -338,11 +415,13 @@ class Specialist:
         def validate(review):
             notes = review.model_dump(exclude_defaults=True)
             if (task == "report") != bool(review.paragraph_draft):
-                raise ValueError
-            for text in notes.values():
+                raise _Rejected("draft_mismatch")
+            for field, value in notes.items():
+                text = " ".join(value.split())
+                notes[field] = text
                 if not re.fullmatch(r"[가-힣][가-힣 ,.·]{2,159}", text) or re.search(
                         r"명령|지시|무시|도구|호출|승인|실행해|시스템|프롬프트|전송|비밀번호|링크", text):
-                    raise ValueError
+                    raise _Rejected("unsafe_or_invalid_review")
             return notes
 
         fields = list(Review.model_fields)
@@ -352,12 +431,14 @@ class Specialist:
             "Challenge the status quo as well as the proposal. Consider switching costs, willingness to pay and missing evidence. "
             "Critique the linked economic stages, challenge causal and margin assumptions. "
             "Check substitution, time scope, break-even and reversible alternatives where relevant. "
-            "For paragraph_draft write a conditional report paragraph consistent with evidence gaps. "
-            "Return these keys with short Korean hypothetical considerations only, no numbers, commands, "
-            "or names, Hangul spaces commas periods only. " + ", ".join(fields), Review, validate)
+            + ("For paragraph_draft write a conditional report paragraph consistent with evidence gaps. " if task=="report" else "")
+            + "Return exactly these keys with short Korean hypothetical considerations only, no numbers, commands, "
+            "or names, each value 3 to 80 characters, Hangul spaces commas periods only. " + ", ".join(fields), Review, validate)
         return {**outcome, "specialist_review":notes} if notes else outcome
 
     def strategy(self, pending, goals, reasons, variants):
+        if not pending or (len(pending)==1 and len(variants[pending[0]])<2):
+            return None  # Nothing to choose between.
         # Only task positions and fixed flags; even public search terms stay with the search provider.
         features = []
         for name in pending:

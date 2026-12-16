@@ -1,7 +1,7 @@
 """Counterfactual tests for the decision path. No network or live data."""
 import unittest
 
-from test_ai_decision_support import BASE, PILOT, evaluate
+from test_ai_decision_support import BASE, PILOT, evaluate, finalize
 from eatlog_api.domains.ai import business_decision as b, economic_analysis as economy
 
 
@@ -67,18 +67,35 @@ class Reassessment(unittest.TestCase):
         self.assertTrue(presentation.price_appraisal("등록가가 1인분 기준이라면 부담이 큽니다.",boundary,8000))
         self.assertFalse(presentation.price_appraisal("등록가가 전국 평균보다 높습니다.",boundary,8000))
 
-    def test_weak_hold_explains_substitution_only_for_an_increase(self):
+    def test_direction_and_hold_are_model_choices(self):
         for proposal in ("단가 인상", "단가 인하"):
-            result=evaluate(proposal,proposal=proposal,market_basis="local_offer")
-            b.resolve_choice(result,1,"일단 유지합니다.")
-            answer=b.check_baseline("원가를 확인하세요.",result)
-            self.assertEqual("반대" in answer,proposal=="단가 인상")
-            self.assertEqual(b.check_baseline(answer,result),answer)
-            self.assertEqual(b.check_baseline("다른 메뉴로 옮겨갈 수 있습니다.",result),"다른 메뉴로 옮겨갈 수 있습니다.")
-            b.resolve_choice(result,0,"보류합니다.")
-            self.assertEqual(b.check_baseline("재검토",result),"재검토")
-            b.resolve_choice(result,0,"우선 현행 가격을 유지하세요.")
-            self.assertEqual("반대" in b.check_baseline("재검토",result),proposal=="단가 인상")
+            for index in (0, 1):
+                result=evaluate(proposal,proposal=proposal,market_basis="local_offer")
+                answer="현행 가격 유지를 검토합니다. 다른 메뉴로 옮겨갈 수 있습니다."
+                text, card = finalize(result, answer, (index,None), failed=True)
+                self.assertEqual(text,answer)
+                self.assertEqual(card["selected_index"],index)
+                self.assertIn(card["reason"],text)
+                self.assertIn("status_quo", b.reasoning_input(result)["economic_analysis"][-1]["result"])
+
+    def test_observation_is_not_a_trial_stop_or_a_server_recommendation(self):
+        for choice in (None, (0,None), (99,None), (True,None)):
+            result=evaluate("20만원",proposed_price="20만원")
+            self.assertTrue(result["price_change"])
+            line="인상에 반대합니다. 12개 판매만으로는 수요가 검증되지 않아 현재 가격부터 재검토하세요."
+            text,card=finalize(result,line,choice)
+            self.assertEqual(text,line)
+            self.assertIsNone(card["recommendation"])
+            self.assertIsNone(card["experiment"])
+            self.assertEqual(card["selected_index"],0)
+
+    def test_selected_trial_preserves_observation_and_model_judgment(self):
+        result=evaluate("20만원",proposed_price="20만원")
+        line="전면 인상에 반대합니다. 12개 판매만으로는 수요가 검증되지 않아 일부 구간만 시험하세요."
+        text,card=finalize(result,line,(2,None))
+        self.assertEqual(text,line)
+        self.assertEqual(card["selected_index"],2)
+        self.assertIsNotNone(card["experiment"])
 
     def test_unspecified_price_stresses_volume_without_predicting_demand(self):
         result=evaluate("가격을 조정할까요?",market_basis="local_offer")
@@ -87,9 +104,8 @@ class Reassessment(unittest.TestCase):
         stage=b.reasoning_input(result)["economic_analysis"][4]["result"]
         self.assertEqual(stage["one_unit_loss"],loss)
         self.assertIsNone(stage["observed_elasticity"])
-        answer=b.supplement("",result)
-        self.assertIn("163,637원",answer)
-        self.assertEqual(b.supplement(answer,result),answer)
+        answer="판매 수량만으로 인상 후 수요를 예측할 수 없습니다."
+        self.assertEqual(finalize(result,answer)[0], answer)
         self.assertIsNone(result["price_scenario"])
 
     def test_stress_does_not_invent_units_or_override_quoted_price(self):
@@ -105,25 +121,29 @@ class Reassessment(unittest.TestCase):
             return evaluate("20만원 8만원 "+cost, proposed_price="20만원",
                             unit_cost="8만원",new_unit_cost=cost)
         cheap, expensive = run("6만원"),run("19만원")
+        self.assertIsNone(cheap["validation"]["recommended_trial"])
+        self.assertNotIn(2, b.selectable(expensive))
+        b.resolve_choice(cheap,2,"제한 시험")
         self.assertEqual(cheap["validation"]["recommended_trial"],PILOT["action"])
         self.assertEqual(cheap["action_plan"]["volume_buffer"],3)
         self.assertIn("6개",cheap["action_plan"]["success"])
         self.assertIsNone(expensive["validation"]["recommended_trial"])
         self.assertIsNone(expensive["action_plan"])
-        self.assertIn("84개",b.verdict("",expensive,False))
+        self.assertEqual(b.reasoning_input(expensive)["price_scenario"]["contribution_required_units"],84)
         self.assertEqual(cheap["price_scenario"]["required_units"],expensive["price_scenario"]["required_units"])
 
     def test_serialized_units_preserve_original(self):
         result=evaluate("20만원",units="12.000",proposed_price="20만원")
+        b.resolve_choice(result,2,"한정 시험")
         self.assertEqual(result["action_plan"]["volume_buffer"],3)
         self.assertEqual(result["verified_facts"]["pos_units_before_refunds"],"12.000")
 
     def test_selected_pilot_retains_its_thresholds_and_can_be_deferred(self):
         result=evaluate("20만원",units="12.000",proposed_price="20만원")
-        previous=result["action_plan"]
+        self.assertIsNone(result["action_plan"])
         index=next(i for i,r in enumerate(result["alternatives_as_hypotheses"],1) if r["scope"]=="pilot")
         b.resolve_choice(result,index,"한정 시험")
-        self.assertEqual(result["action_plan"],previous)
+        self.assertEqual(result["action_plan"]["trial"],PILOT["action"])
         b.resolve_choice(result,0,"판단 보류")
         self.assertIsNone(result["action_plan"])
         self.assertIsNone(result["validation"]["recommended_trial"])
@@ -137,11 +157,13 @@ class Reassessment(unittest.TestCase):
         d.observe(b.POS,dict(status="ok",popular_menu=[dict(name="제품",quantity=30,currency="KRW")]))
         d.observe("external_public_search",dict(status="ok",conflicting_metrics=["지표"],public_evidence=[]))
         out=d.evaluate()
+        self.assertIsNone(out["validation"]["recommended_trial"])
+        b.resolve_choice(out,3,"둘째 시험")
         self.assertEqual(out["validation"]["recommended_trial"],"둘째 시험")
         self.assertIn("첫 시험",out["validation"]["reconsidered"])
         with self.assertRaises(ValueError):
             b.resolve_choice(out,2,"차단된 대안")
-        self.assertIn("지표",b.verdict("",out,False))
+        self.assertEqual(b.reasoning_input(out)["validation"]["conflicting_metrics"],["지표"])
         stages=[s["result"] for s in out["economic_analysis"]]
         self.assertTrue(stages[0]["market_uncertain"])
         self.assertTrue(stages[1]["test_without_growth"])
@@ -164,11 +186,16 @@ class Reassessment(unittest.TestCase):
         option=dict(PILOT,investment="120만원",periodic_cash="10만원",comparison_period="월")
         for months in (8,12):
             out=evaluate(f"120만원 10만원 {months}개월",alternatives=[dict(option,target_periods=months)])
-            self.assertEqual(bool(out["action_plan"]),months==12)
+            self.assertIsNone(out["action_plan"])
+            self.assertEqual(1 in b.selectable(out),months==12)
+            if months==12:
+                b.resolve_choice(out,1,"한정 시험")
+                self.assertIsNotNone(out["action_plan"])
 
     def test_no_general_veto_for_non_increase(self):
         result=evaluate("14만원",market_basis="local_offer",
             alternatives=[BASE,dict(PILOT,trial_price="14만원")])
+        b.resolve_choice(result,2,"가격 조정 시험")
         self.assertEqual(result["validation"]["recommended_trial"],PILOT["action"])
         self.assertIn("comparable_local_offers",result["missing_data"])
         self.assertIsNone(result["market_sample"])

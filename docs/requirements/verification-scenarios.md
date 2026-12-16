@@ -376,3 +376,12 @@ C02 검색·C04 매장 상세(프론트만, `customer-recent-stores.tsx`). 실�
 - C01·C02 | tests/test_ai_discovery.py 및 tests/ai-gallery-browser.test.mjs에서 20곳 상한, 모델 미리보기 5곳, 5곳씩 펼치기·접기, 테스트 주소 꼬리표와 매장 선택을 확인한다.
 
 - C05·C06·C07 | tests/test_ai_waitlist_live.py에서 계정별 순번·종료 기록 제외·좌석 차단·입장 가능을 검사하고 tests/ai-gallery-browser.test.mjs에서 고객 카드와 두 메뉴를 네 화면 너비로 검사한다.
+
+
+**M16 매장 경영 상담 1차** — test_ai_decision_reassessment에서 선택 유무에 따른 본문 보존과 추천 표시를 검증한다. test_ai_merchant_routing에서 기간이 일치하는 순액·주문 기준 목표 격차와 복합 가정의 전달을 검증한다.
+
+**M16 검색 실패 시 경영 상담** — test_ai_advice_synthesis와 test_ai_research_specialist에서 외부 조회 실패 시 표본·목표·기간 오기, 정상 문장 및 이름 보호, 빈 응답·잘린 JSON·계약 불일치와 429 대기를 점검한다.
+
+**C06 고객 AI 예약 카드** — 확정·취소 예약을 함께 조회해 왼쪽 매장명 아래 일시·인원, 오른쪽 상태와 취소 가능 건의 취소하기 버튼을 확인한다. 선택한 예약의 확인 전에는 취소하지 않는다.
+
+**M16 매장 상담의 수치와 해석 분리** — test_ai_merchant_routing, test_ai_advice_synthesis, test_ai_research_evidence로 복합 성장 계산, 매장·메뉴별 참조, 잘못된 참조, 인용 탈락 시 본문과 추천안 보존을 확인한다. 실모델의 참조 선택 정확도는 별도 확인한다.
