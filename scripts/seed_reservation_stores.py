@@ -805,6 +805,12 @@ def run(args, *, specs=None, allow_unowned=False):
                         added += 1
                     else:
                         print(f"{key}: would add")
+                    if args.apply and allow_unowned:
+                        conn.execute(
+                            """INSERT INTO demo_reservation_stores(id)
+                               SELECT %s::uuid WHERE NOT EXISTS (SELECT FROM store_staff WHERE store_id=%s)
+                               ON CONFLICT DO NOTHING""", (stable_id(key), stable_id(key)),
+                        )
             if args.apply and (folders or cleanup_folders or catalog_changed):
                 MANIFEST_DIR.mkdir(exist_ok=True)
                 with pending.open("x", encoding="utf-8") as handle:

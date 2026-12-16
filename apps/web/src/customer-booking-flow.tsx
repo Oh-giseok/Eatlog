@@ -36,7 +36,8 @@ import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 import { ReservationSchedulePicker } from './customer-reservation-picker';
 import { CustomerCallAlert } from './customer-home-upcoming';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
-type Reservation = { id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; can_dismiss?: boolean; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
+const reservationPath = (demo?: boolean) => demo ? '/customer/me/demo-reservations' : '/customer/me/reservations';
+type Reservation = { is_demo?: boolean; id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; can_dismiss?: boolean; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
 export type WaitlistEligibility = { store_id: string; party_size: number; can_join: boolean; guidance?: string; reason: 'AVAILABLE' | 'WAITLIST_DISABLED' | 'ALREADY_WAITING' | 'NOT_ELIGIBLE' | 'SETUP_UNAVAILABLE' };
 const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
@@ -343,10 +344,13 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     if (!store || !tableId) return;
     setError(''); setBusy(true);
     try {
+      const currentDetail = changing || detail?.id === store.id
+        ? detail
+        : await call<StoreDetail>(`/customer/stores/${encodeURIComponent(store.id)}`);
       const selection = { table_id: tableId, scheduled_start: new Date(start).toISOString(), party_size: party };
       const result = changing
-        ? await call<Reservation>(`/customer/me/reservations/${encodeURIComponent(changing.id)}`, { method: 'PATCH', body: JSON.stringify(selection) })
-        : await call<Reservation>('/customer/me/reservations', { method: 'POST', body: JSON.stringify({ store_id: store.id, ...selection }) });
+        ? await call<Reservation>(`${reservationPath(changing.is_demo)}/${encodeURIComponent(changing.id)}`, { method: 'PATCH', body: JSON.stringify(selection) })
+        : await call<Reservation>(reservationPath(currentDetail?.is_demo), { method: 'POST', body: JSON.stringify({ store_id: store.id, ...selection }) });
       setChangedFrom(changing); setChanging(null);
       setConfirmed(result); go('reservation-done');
     } catch (e) { setError(bookingErrorText(e, changing ? '예약을 변경하지 못했어요. 기존 예약은 그대로 유지돼요.' : '예약하지 못했어요. 잠시 후 다시 시도해 주세요.')); }
@@ -380,7 +384,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     setCancellingId(target.item.id);
     setError('');
     try {
-      const path = target.kind === 'reservation' ? `/customer/me/reservations/${encodeURIComponent(target.item.id)}/cancel` : `/customer/me/waitlist/${encodeURIComponent(target.item.id)}/cancel`;
+      const path = target.kind === 'reservation' ? `${reservationPath(target.item.is_demo)}/${encodeURIComponent(target.item.id)}/cancel` : `/customer/me/waitlist/${encodeURIComponent(target.item.id)}/cancel`;
       const result = await call<Reservation | WaitlistStatus>(path, { method: 'POST' });
       if (target.kind === 'reservation') {
         const reservation = result as Reservation;

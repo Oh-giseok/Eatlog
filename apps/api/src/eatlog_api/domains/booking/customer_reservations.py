@@ -11,6 +11,7 @@ from ..floor_plan_elements import FloorElement
 
 
 class ReservationSummary(BaseModel):
+    is_demo: bool = False
     id: UUID
     store_id: UUID
     store_name: str
@@ -99,6 +100,7 @@ def create_reservation_request_router(
     get_create: Callable[..., CreateReservation],
     get_change: Callable[..., ChangeReservation],
     get_cancel: Callable[..., CancelReservation],
+    *, prefix: str = "/customer/me/reservations",
 ) -> APIRouter:
     """Connect customer writes to atomic reservation operations.
 
@@ -107,7 +109,7 @@ def create_reservation_request_router(
     ownership and availability with the original policy and preserves the old
     booking on failure. Cancel checks ownership and admission before writing.
     """
-    router = APIRouter(prefix="/customer/me/reservations", tags=["customer-reservations"])
+    router = APIRouter(prefix=prefix, tags=["customer-reservations"])
 
     @router.post("", status_code=201)
     def create_reservation(

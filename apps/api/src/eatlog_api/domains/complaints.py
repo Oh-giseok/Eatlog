@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from eatlog_api import auth
+from .demo_feedback import reply_to_complaint
 from eatlog_api.domains.store_crm import can_read_customer_profiles, customer_profiles
 from eatlog_api.domains.store_visit_writes import authorize
 
@@ -121,6 +122,7 @@ def create_complaint(
                VALUES (%s,%s,%s,'created','open')""",
             (uuid4(), complaint_id, account["id"]),
         )
+        reply_to_complaint(conn, request.store_id, complaint_id, subject, body)
         return customer_detail(conn, complaint_id, account["id"])
 
 

@@ -39,6 +39,7 @@ class HoursException(BaseModel):
 
 
 class StoreDetail(BaseModel):
+    is_demo: bool = False
     id: UUID
     name: str
     introduction: str | None

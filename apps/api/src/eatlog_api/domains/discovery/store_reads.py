@@ -170,7 +170,7 @@ def get_discover_stores() -> DiscoverStores:
 def load_store_detail(store_id: UUID) -> StoreDetail | None:
     with auth.connection() as conn:
         store = conn.execute(
-            """SELECT s.id,s.name,s.introduction,s.address,s.latitude,s.longitude,s.timezone,
+            """SELECT s.id,s.name,s.introduction,s.address,s.latitude,s.longitude,s.timezone,is_demo_store(s.id) AS is_demo,
                       coalesce(p.reservation_enabled,false) AS reservation_enabled,
                       coalesce(p.waitlist_enabled,false) AS waitlist_enabled
                FROM stores s LEFT JOIN LATERAL (

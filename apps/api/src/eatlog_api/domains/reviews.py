@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from eatlog_api import auth
+from .demo_feedback import reply_to_review
 from eatlog_api.domains.review_media import owns_visit
 from eatlog_api.domains.store_crm import can_read_customer_profiles, customer_profiles
 from eatlog_api.domains.store_visit_writes import authorize
@@ -123,6 +124,7 @@ def create_review(visit_id: UUID, data: ReviewWrite,
         )
         attach_media(conn, review_id, visit["store_id"], data)
         revision(conn, review_id, account["id"], "created", data)
+        reply_to_review(conn, visit["store_id"], review_id, data.rating)
         return detail(conn, review_id, include_receipt=True)
 
 

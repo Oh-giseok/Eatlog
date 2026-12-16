@@ -16,6 +16,10 @@
 
 ## 합의한 발표 환경 방향
 
+환경변수 예시는 로컬 개발용 [`.env.example`](../../.env.example), 개인 배포용 [`.env.personal.example`](../../.env.personal.example), 팀 발표용 [`.env.team.example`](../../.env.team.example)으로 나눈다. 개인 배포는 각자 프론트 주소·백엔드 호스트·DB·OAuth 앱·AI 키를 사용한다. 발표 환경은 팀 Vercel 주소, 동규가 운영할 FastAPI 호스트와 팀 Neon DB 한 세트를 공유한다. 두 배포용 예시는 **FastAPI 환경변수**이며 실제 자격증명이나 배포 완료 기록이 아니다.
+
+각 Vercel 프로젝트는 `/api/:path*`와 `/auth/:provider/callback` 요청을 자신의 FastAPI 호스트로 rewrite해야 한다. 로컬 Vite의 `EATLOG_API_PROXY_TARGET`은 배포용 rewrite 설정이 아니다. OrcaRouter를 사용할 경우 키는 해당 FastAPI 호스트에만 두고 `ORCAROUTER_BASE_URL`은 제공자 주소로 유지한다. IP 허용 목록에는 그 호스트의 외부 송신 IP를 등록한다.
+
 | 항목 | 방향 |
 | --- | --- |
 | 발표 주소 | 오기석이 연결한 Vercel 프로젝트의 **고정 HTTPS 주소 하나**를 고객·매장 화면의 공통 진입점으로 사용한다. |
@@ -61,6 +65,17 @@ Vercel에서 다음 두 경로를 **rewrite**해 브라우저 주소가 발표�
 2. **오기석 → 김동규:** 확정한 발표 주소 전달. 주소가 정해진 뒤 인증 설정을 진행한다.
 3. **김동규:** FastAPI Docker 배포, 발표용 Neon 연결과 마이그레이션·가상 데이터 적용, OAuth 콜백 설정·검증, 팀 배포 안내 작성.
 4. **오기석·김동규:** 같은 발표 주소에서 최종 리허설.
+
+### 발표 배포 실행 명세
+
+| 순서 | 담당 | 수행·인계할 내용 | 확인 기준 |
+| --- | --- | --- | --- |
+| 1 | 오기석 | 팀 Vercel 프로젝트에 React/Vite 저장소를 연결하고 발표용 고정 HTTPS 주소를 확정해 김동규에게 전달한다. `/api/:path*`와 `/auth/:provider/callback`의 rewrite 대상을 김동규의 백엔드 주소로 설정한다. | 발표 주소에서 웹 화면이 열리고 API·콜백 요청의 브라우저 주소가 발표 주소로 유지된다. |
+| 2 | 김동규 | FastAPI 실행 호스트를 결정하고 Docker 이미지·실행 설정을 준비한다. 팀 Neon DB를 연결한 뒤 저장소의 마이그레이션과 동일한 가상 데이터 시드를 적용한다. `.env.team.example`의 변수 이름을 기준으로 호스트의 비공개 환경변수를 설정한다. | API가 팀 Neon DB를 사용하고 최신 스키마와 시드 매장이 조회된다. 실제 키·DB 암호는 저장소에 남지 않는다. |
+| 3 | 김동규 | 전달받은 Vercel 주소를 `EATLOG_API_PUBLIC_URL`(기본 주소, `/api` 제외), `EATLOG_WEB_AUTH_URL`, `EATLOG_WEB_ORIGINS`에 반영하고 소셜 제공자의 콜백 URI를 등록한다. 배포 환경에서 Secure 세션 쿠키를 유지한다. | 카카오 로그인 왕복과 `/api/auth/me`의 동일 계정 조회가 된다. |
+| 4 | 오기석·김동규 | 발표 주소 하나로 고객 예약·웨이팅부터 CRM 조회까지 함께 시연한다. 시드 매장 예약은 전용 API, CRM 등록 매장 예약은 기존 API로 각각 확인한다. | 고객 기록과 CRM 기록이 매장 유형에 맞게 표시되고 배포 후 새로고침에도 로그인 상태가 유지된다. |
+
+위 표는 **앞으로 수행할 작업**이다. FastAPI 호스트 선정, Dockerfile, Vercel rewrite, 실제 OAuth 콜백 등록과 발표 환경의 연속 검증은 아직 완료되지 않았다. 팀원별 개인 배포 절차는 [개인 배포 사양서](individual-deployment-spec.md)를 따른다.
 
 ## 완료 검증
 

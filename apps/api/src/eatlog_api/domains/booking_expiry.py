@@ -1,6 +1,8 @@
 """Poll due booking deadlines without requiring a staff button or browser request."""
 
 import asyncio
+
+from .demo_visits import advance_demo, due_demo_reservations
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
@@ -34,7 +36,7 @@ def due_candidates(conn, kind: str) -> list[tuple[UUID, UUID]]:
         rows = conn.execute(
             """SELECT r.store_id,r.id FROM reservations r
                JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
-               WHERE r.status IN ('confirmed','called') AND p.no_show_grace_minutes IS NOT NULL
+               WHERE NOT is_demo_store(r.store_id) AND r.status IN ('confirmed','called') AND p.no_show_grace_minutes IS NOT NULL
                  AND r.scheduled_start + p.no_show_grace_minutes * interval '1 minute' <= statement_timestamp()
                  AND NOT EXISTS (SELECT 1 FROM pos_arrivals a
                    WHERE a.store_id=r.store_id AND a.reservation_id=r.id
@@ -62,6 +64,8 @@ def expire_one(kind: str, store_id: UUID, item_id: UUID) -> bool:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))", (store_id,))
         now = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]
         if kind == "reservation":
+            if conn.execute("SELECT is_demo_store(%s) AS demo", (store_id,)).fetchone()["demo"]:
+                return False
             row = lock_reservation(conn, store_id, item_id)
             if (row["status"] not in ("confirmed", "called") or row["grace_deadline"] is None
                     or now < row["grace_deadline"] or reservation_pos_call(conn, store_id, item_id)):
@@ -98,7 +102,7 @@ def due_start_reminders(conn) -> list[tuple[UUID, UUID]]:
     rows = conn.execute(
         """SELECT r.store_id,r.id FROM reservations r
            JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
-           WHERE r.status='confirmed'
+           WHERE NOT is_demo_store(r.store_id) AND r.status='confirmed'
              AND r.scheduled_start<=statement_timestamp()
              AND r.scheduled_start + p.no_show_grace_minutes * interval '1 minute' > statement_timestamp()
              AND NOT EXISTS (SELECT 1 FROM reservation_events e
@@ -115,7 +119,7 @@ def remind_reservation(store_id: UUID, reservation_id: UUID) -> bool:
         row = conn.execute(
             """SELECT r.status,r.scheduled_start,p.no_show_grace_minutes
                FROM reservations r JOIN operating_policies p ON (p.id,p.store_id)=(r.policy_id,r.store_id)
-               WHERE r.store_id=%s AND r.id=%s FOR UPDATE OF r""", (store_id, reservation_id),
+               WHERE r.store_id=%s AND r.id=%s AND NOT is_demo_store(r.store_id) FOR UPDATE OF r""", (store_id, reservation_id),
         ).fetchone()
         if (row is None or row["status"] != "confirmed"
                 or not row["scheduled_start"] <= now < row["scheduled_start"] + timedelta(minutes=row["no_show_grace_minutes"])):
@@ -215,6 +219,17 @@ def call_due_batch() -> dict[str, int]:
     return counts
 
 
+def process_demo_batch():
+    with background_connection() as conn:
+        rows = due_demo_reservations(conn, BATCH_SIZE)
+        conn.commit()
+        for row in rows:
+            try:
+                advance_demo(conn, row["store_id"], row["id"])
+            except Exception:
+                log.exception("Demo visit failed: id=%s", row["id"])
+
+
 async def poll_expiry() -> None:
     try:
         interval = max(1, int(os.environ.get("EATLOG_EXPIRY_POLL_SECONDS", "10")))
@@ -224,6 +239,7 @@ async def poll_expiry() -> None:
         try:
             calls = await asyncio.to_thread(call_due_batch)
             counts = await asyncio.to_thread(expire_due_batch)
+            await asyncio.to_thread(process_demo_batch)
             if any(calls.values()):
                 log.info("Booking calls: %s", calls)
             if any(counts.values()):

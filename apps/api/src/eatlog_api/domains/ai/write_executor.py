@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from fastapi import HTTPException
 
 from ..booking import booking_writes as booking
@@ -9,7 +11,7 @@ def _invoke_shared_service(account_id, mode, store_id, arguments, preview):
     if preview.get('action') != proposal.action:
         raise HTTPException(409, detail={'code': 'AI_WRITE_PREVIEW_MISMATCH'})
     if mode == 'customer' and store_id is None:
-        contract = booking.get_booking_write_contract()
+        contract = replace(booking.get_booking_write_contract(), demo_only=None)
         if proposal.action == 'create_reservation':
             return booking.get_create_reservation(contract)(account_id, proposal.request)
         if proposal.action == 'change_reservation':

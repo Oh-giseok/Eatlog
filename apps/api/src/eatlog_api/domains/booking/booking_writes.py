@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Annotated
 from uuid import UUID
@@ -30,6 +30,7 @@ class ReservationTarget:
 
 @dataclass(frozen=True)
 class BookingWriteContract:
+    demo_only: bool | None = False
     reservation_created_event: str | None = None
     reservation_changed_event: str | None = None
     reservation_cancelled_event: str | None = None
@@ -109,7 +110,7 @@ def get_create_reservation(contract: WriteContract):
         target = contract.resolve_target(request, None)
         reservation_id = storage.store_reservation_application(
             account_id=account_id, request=request, policy_id=target.policy_id, floor_plan_id=target.floor_plan_id,
-            confirmed_status="confirmed", allocation_status=contract.allocated_status,
+            demo_only=contract.demo_only, confirmed_status="confirmed", allocation_status=contract.allocated_status,
             event_type=contract.reservation_created_event, validate_slot=target.validate_slot,
         )
         return ReservationSummary.model_validate(reservation_row(account_id, reservation_id))
@@ -129,7 +130,7 @@ def get_change_reservation(contract: WriteContract):
             raise HTTPException(409, detail="Reservation policy changed")
         storage.store_reservation_change(
             store_id=request.store_id, account_id=account_id, reservation_id=reservation_id,
-            floor_plan_id=target.floor_plan_id, selection=selection, allowed_statuses=frozenset({"confirmed"}),
+            demo_only=contract.demo_only, floor_plan_id=target.floor_plan_id, selection=selection, allowed_statuses=frozenset({"confirmed"}),
             released_status=contract.released_status, event_type=contract.reservation_changed_event,
             validate_slot=target.validate_slot,
         )
@@ -145,7 +146,7 @@ def get_cancel_reservation(contract: WriteContract):
                          released_status=contract.released_status)
         storage.store_reservation_cancellation(
             store_id=reservation["store_id"], account_id=account_id, reservation_id=reservation_id,
-            allowed_statuses=frozenset({"confirmed", "called", "grace_expired"}), cancelled_status="cancelled",
+            demo_only=contract.demo_only, allowed_statuses=frozenset({"confirmed", "called", "grace_expired"}), cancelled_status="cancelled",
             released_status=contract.released_status, event_type=contract.reservation_cancelled_event,
         )
         return ReservationSummary.model_validate(reservation_row(account_id, reservation_id))
@@ -183,7 +184,27 @@ def get_cancel_waitlist(contract: WriteContract):
     return cancel
 
 
+def demo_contract():
+    return replace(get_booking_write_contract(), demo_only=True)
+
+
+def demo_create():
+    return get_create_reservation(demo_contract())
+
+
+def demo_change():
+    return get_change_reservation(demo_contract())
+
+
+def demo_cancel():
+    return get_cancel_reservation(demo_contract())
+
+
 router = APIRouter()
+router.include_router(create_reservation_request_router(
+    require_customer_account_id, demo_create, demo_change, demo_cancel,
+    prefix="/customer/me/demo-reservations",
+))
 router.include_router(create_reservation_request_router(
     require_customer_account_id, get_create_reservation, get_change_reservation, get_cancel_reservation,
 ))

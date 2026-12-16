@@ -26,7 +26,7 @@ DISMISSIBLE_RESERVATION = """(r.status IN ('cancelled','no_show') OR
         AND v.completed_at IS NOT NULL)))"""
 
 RESERVATIONS_FOR_ACCOUNT = f"""
-    SELECT r.id, r.store_id, s.name AS store_name, r.scheduled_start,
+    SELECT r.id, r.store_id, s.name AS store_name, is_demo_store(s.id) AS is_demo, r.scheduled_start,
            r.scheduled_end, r.party_size, r.status, seat.table_label,
            r.contact_name_snapshot AS contact_name, r.contact_phone_snapshot AS contact_phone,
            {DISMISSIBLE_RESERVATION} AS can_dismiss

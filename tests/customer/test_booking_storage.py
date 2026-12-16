@@ -160,6 +160,83 @@ class BookingStorageTests(unittest.TestCase):
             self.assertEqual(view["tables"][0]["shape_code"], "round")
             self.assertTrue(view["tables"][0]["is_available"])
 
+    def test_demo_booking_visit_and_replies(self):
+        from eatlog_api.domains.demo_visits import advance_demo, due_demo_reservations
+        from eatlog_api.domains.booking_expiry import due_start_reminders, due_candidates
+
+        sql_run = self.conn.execute
+        table = self.add_table("Demo", 1, 4)
+        sql_run("UPDATE floor_plan_versions SET status='published',effective_from=now() WHERE id=%s", (self.plan,))
+        sql_run("UPDATE operating_policies SET slot_minutes=30,no_show_grace_minutes=10 WHERE id=%s", (self.policy,))
+        sql_run("""INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                   VALUES (%s,%s,4,'open','18:00','22:00',false)""", (uuid4(), self.store))
+        token = uuid4().hex
+        sql_run("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval '1 hour')",
+                (auth.digest(token), self.owner))
+        client = TestClient(app)
+        client.cookies.set(auth.COOKIE, token)
+        url = "/customer/me/demo-reservations"
+        payload = dict(store_id=str(self.store), table_id=str(table), scheduled_start=self.start.isoformat(), party_size=2)
+        self.assertEqual(client.post(url, json=payload).status_code, 409)
+        sql_run("INSERT INTO demo_reservation_stores VALUES (%s)", (self.store,))
+        self.assertEqual(client.post("/customer/me/reservations", json=payload).status_code, 409)
+        first = client.post(url, json=payload)
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertTrue(first.json()["is_demo"])
+        self.assertEqual(client.post(url, json=payload).status_code, 409)
+        self.assertEqual(client.post(url + "/" + first.json()["id"] + "/cancel").status_code, 200)
+        rid = client.post(url, json=payload).json()["id"]
+        selection = dict(table_id=str(table), scheduled_start=(self.start + timedelta(hours=1)).isoformat(), party_size=2)
+        self.assertEqual(client.patch(url + "/" + rid, json=selection).status_code, 200)
+        self.assertIsNone(sql_run("SELECT 1 FROM pos_arrivals WHERE store_id=%s", (self.store,)).fetchone())
+        self.assertTrue(client.get("/customer/me/reservations").json()[0]["is_demo"])
+        sql_run("""UPDATE reservations SET scheduled_start=now()-interval '20 min',
+                   scheduled_end=now()+interval '40 min' WHERE id=%s""", (rid,))
+        self.assertEqual(client.post(url + "/" + rid + "/cancel").status_code, 409)
+        self.assertTrue(any(str(r["id"]) == rid for r in due_demo_reservations(self.conn, 100)))
+        for candidates in (due_candidates(self.conn, "reservation"), due_start_reminders(self.conn)):
+            self.assertFalse(any(str(item) == rid for _, item in candidates))
+        for _ in range(2):
+            advance_demo(self.conn, self.store, rid)
+        visits = client.get("/customer/me/visits").json()
+        self.assertEqual(len(visits), 1)
+        visit = visits[0]["id"]
+        assets = [str(uuid4()), str(uuid4())]
+        for asset in assets:
+            sql_run("""INSERT INTO media_assets(id,owner_account_id,store_id,storage_key,mime_type,
+                       byte_size,original_name,status) VALUES (%s,%s,%s,%s,'image/webp',10,'test.webp','ready')""",
+                    (asset, self.owner, self.store, asset))
+            sql_run("INSERT INTO review_uploads(asset_id,store_id,visit_id,account_id) VALUES (%s,%s,%s,%s)",
+                    (asset, self.store, visit, self.owner))
+        review = dict(request_key=str(uuid4()), rating=5, body="좋아요", receipt_asset_id=assets[0], photo_asset_ids=assets[1:])
+        complaint = dict(request_key=str(uuid4()), store_id=str(self.store), subject="위생", body="테이블")
+        for _ in range(2):
+            result = client.post(f"/customer/me/visits/{visit}/review", json=review)
+            self.assertEqual(result.status_code, 201, result.text)
+            self.assertIn("감사", result.json()["store_reply"]["body"])
+            replies = client.post("/customer/me/complaints", json=complaint).json()["public_replies"]
+            self.assertEqual(len(replies), 1)
+            self.assertIn("청결", replies[0]["body"])
+        events = sql_run("SELECT event_type FROM notifications WHERE account_id=%s AND source_type IN ('review','complaint')",
+                         (self.owner,)).fetchall()
+        self.assertCountEqual([e["event_type"] for e in events], ["review_replied", "complaint_replied"])
+        sql_run("UPDATE reservations SET scheduled_end=now() WHERE id=%s", (rid,))
+        advance_demo(self.conn, self.store, rid)
+        self.assertFalse(sql_run("SELECT 1 FROM seat_allocations WHERE visit_id=%s AND is_blocking", (visit,)).fetchone())
+        self.assertEqual(sql_run("SELECT status FROM visits WHERE id=%s", (visit,)).fetchone()["status"], "completed")
+
+        # A store with a CRM owner must stay on the normal path even if registered as demo.
+        sql_run("""INSERT INTO store_staff(id,store_id,account_id,role_code,status)
+                   VALUES (%s,%s,%s,'owner','active')""", (uuid4(), self.store, self.other))
+        self.assertEqual(client.post(url, json=payload).status_code, 409)
+        normal = client.post("/customer/me/reservations", json=payload)
+        self.assertEqual(normal.status_code, 201, normal.text)
+        self.assertFalse(normal.json()["is_demo"])
+        self.assertIsNotNone(sql_run("SELECT 1 FROM pos_arrivals WHERE reservation_id=%s",
+                                     (normal.json()["id"],)).fetchone())
+        complaint["request_key"] = str(uuid4())
+        self.assertEqual(client.post("/customer/me/complaints", json=complaint).json()["public_replies"], [])
+
     def test_production_schedule_uses_published_plan_and_overnight_service_date(self):
         table = self.add_table("A", 1, 4)
         self.conn.execute("UPDATE floor_plan_versions SET status='published', effective_from=%s WHERE id=%s",

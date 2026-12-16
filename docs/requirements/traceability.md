@@ -413,3 +413,6 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 **2026-12-15 고객 예약·알림함·메뉴:** C04 매장 상세 메뉴는 동일한 `menu_items`의 대표 메뉴를 상단과 원래 카테고리에서 표시한다. C05·C06 예약 확인 및 예약·웨이팅 취소는 기존 예약 API를 유지하고 공통 확인창을 사용한다. C11 알림함은 `notifications.dismissed_at`과 고객 본인 범위의 단건·전체 삭제 API를 사용하며 원본 이벤트를 유지한다. 검증은 `tests/test_customer_store_interests.py`와 `scripts/verify_demo_reservation_stores.py`를 사용한다.
 
 **2026-12-15 M16 경영 상담의 등록가 비교와 판단 보존.** 매장 AI 채팅 → 권한이 확인된 store_menu_settings → business_decision.Decision.observe → market_comparison.catalog_reference → 모델 종합 → 대안 카드와 EatLog 비교 카드. stores, menu_items의 다른 공개 영업 매장 활성 메뉴만 집계하며 등록 설명·단위 일치, 동명, 유사명을 구분한다. 테스트 주소 표기가 있는 표본은 가상 자료로 표시하고 실제 시장 근거에 넣지 않는다. 미확보 시에도 현재 가격과 대체재를 검토한다. test_ai_store_isolated_integration과 test_ai_advice_synthesis에서 비공개 제외, 비교 대상 부재, 판단 보존과 수치 검증을 확인한다.
+
+
+**2026-12-16 C05·C06·C08·C11·C12·CX02 시드 예약과 응대** — 고객 매장 상세 → 예약·변경·취소 → 예약 내역 → 이용기록·리뷰, 불편 접수 → 공개 답변·알림. customer-booking-flow가 is_demo로 경로를 선택한다. booking_writes와 booking_storage에서 매장·본인·시간·좌석을 재검사한다. 0049 demo_reservation_stores, reservations, seat_allocations, visits, visit_customers, review_replies, review_reply_revisions, complaint_messages, notifications를 사용한다. booking_expiry와 demo_visits가 시각을 처리하고 demo_feedback이 등록 트랜잭션에서 답변을 저장한다. [V98](verification-scenarios.md).

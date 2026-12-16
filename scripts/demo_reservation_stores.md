@@ -86,3 +86,8 @@ uv run --project apps/api python scripts/seed_reservation_stores.py --cleanup su
 `--refresh-photos-and-layout`을 추가한다. 소유권 기록과 현재 데이터가 일치해야
 하며, 기존 활동 기록이나 수정이 발견되면 중단한다. 테이블의 기존 ID와
 수용 인원은 유지한다. CRM 세션에 보관되는 도면 장식은 시드 대상에 포함되지 않는다.
+
+
+## 0049 이후 시드 예약
+
+기존 100곳도 마이그레이션 후 자동 등록 단계를 실행해야 한다. 자동 등록을 끈 경우 RegisterDemoStores.cmd를 실행한다. 매장 상세와 예약 목록의 is_demo가 true이면 POST /customer/me/demo-reservations, PATCH /customer/me/demo-reservations/{id}, POST /customer/me/demo-reservations/{id}/cancel을 사용한다. 조회는 공통 API를 사용한다. API 서버가 기본 10초 간격으로 시작·종료 시각을 확인한다. 기존 confirmed·called 앱 예약도 대상이며 취소·노쇼·유예 만료는 제외한다. 신규 시드 예약에는 POS 접수나 매출이 생성되지 않는다.

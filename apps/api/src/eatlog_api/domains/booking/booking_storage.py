@@ -138,13 +138,25 @@ def load_application_policy(conn: Connection, store_id: UUID, policy_id: UUID):
     return policy
 
 
+def reservation_mode(conn, store_id, demo_only, existing=None):
+    row = conn.execute(
+        "SELECT is_demo_store(%s) AS demo, statement_timestamp() AS at", (store_id,),
+    ).fetchone()
+    if demo_only is not None and row["demo"] != demo_only:
+        raise HTTPException(409, detail={"code": "RESERVATION_STORE_TYPE_MISMATCH"})
+    if row["demo"] and existing and existing["scheduled_start"] <= row["at"]:
+        raise HTTPException(409, detail={"code": "DEMO_RESERVATION_STARTED"})
+    return row["demo"]
+
+
 def store_reservation_application(
     *, account_id: UUID, request: ReservationRequest, policy_id: UUID, floor_plan_id: UUID,
-    confirmed_status: str, allocation_status: str, event_type: str,
+    demo_only: bool | None = None, confirmed_status: str, allocation_status: str, event_type: str,
     validate_slot: Callable[[Connection, ReservationRequest, datetime], None],
 ) -> UUID:
     """Persist a confirmed reservation after the supplied slot validator accepts it under the store lock."""
     with customer_booking_transaction(request.store_id) as conn:
+        demo = reservation_mode(conn, request.store_id, demo_only)
         policy = load_application_policy(conn, request.store_id, policy_id)
         if request.scheduled_start <= policy["requested_at"]:
             raise HTTPException(409, detail="Reservation time has passed")
@@ -182,8 +194,9 @@ def store_reservation_application(
                VALUES (gen_random_uuid(),%s,%s,%s,%s,%s)""",
             (reservation_id, account_id, event_type, confirmed_status, policy["requested_at"]),
         )
-        register_pos_arrival(conn, request.store_id, "reservation", request.party_size,
-                             policy["requested_at"], reservation_id=reservation_id)
+        if not demo:
+            register_pos_arrival(conn, request.store_id, "reservation", request.party_size,
+                                 policy["requested_at"], reservation_id=reservation_id)
     return reservation_id
 
 
@@ -251,7 +264,7 @@ def lock_owned_waitlist_entry(conn: Connection, store_id: UUID, account_id: UUID
 
 def store_reservation_change(
     *, store_id: UUID, account_id: UUID, reservation_id: UUID, floor_plan_id: UUID,
-    selection: TableSelection, allowed_statuses: frozenset[str], released_status: str, event_type: str,
+    demo_only: bool | None = None, selection: TableSelection, allowed_statuses: frozenset[str], released_status: str, event_type: str,
     validate_slot: Callable[[Connection, TableSelection, datetime], None] | None = None,
 ) -> None:
     """Replace a blocking reservation allocation using a caller-validated plan and slot."""
@@ -259,6 +272,7 @@ def store_reservation_change(
         reservation = lock_owned_reservation(conn, store_id, account_id, reservation_id)
         if reservation is None:
             raise HTTPException(404, detail="Reservation not found")
+        reservation_mode(conn, store_id, demo_only, reservation)
         if (reservation["admitted"] or reservation["no_show_assessed_at"] is not None
                 or reservation["cancelled_at"] is not None or reservation["status"] not in allowed_statuses):
             raise HTTPException(409, detail="Reservation cannot be changed")
@@ -328,7 +342,7 @@ def store_reservation_change(
 def store_reservation_cancellation(
     *, store_id: UUID, account_id: UUID, reservation_id: UUID,
     allowed_statuses: frozenset[str], cancelled_status: str,
-    released_status: str, event_type: str,
+    released_status: str, event_type: str, demo_only: bool | None = None,
 ) -> None:
     """Save a cancellation and release its blocking allocations atomically."""
     with customer_booking_transaction(store_id) as conn:
@@ -337,6 +351,7 @@ def store_reservation_cancellation(
             raise HTTPException(404, detail="Reservation not found")
         if reservation["cancelled_at"] is not None and reservation["status"] == cancelled_status:
             return
+        reservation_mode(conn, store_id, demo_only, reservation)
         if (reservation["admitted"] or reservation["no_show_assessed_at"] is not None
                 or reservation["cancelled_at"] is not None or reservation["status"] not in allowed_statuses):
             raise HTTPException(409, detail="Reservation cannot be cancelled")

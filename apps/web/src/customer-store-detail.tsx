@@ -12,6 +12,7 @@ import { StoreInterestHeart, StoreInterestToast, useStoreInterest } from './cust
 
 type Period = { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean };
 export type CustomerStoreDetailData = {
+  is_demo?: boolean;
   id: string; name: string; address: string; introduction?: string | null; timezone: string; image_urls?: string[];
   // 백엔드 요청 중인 필드. false일 때만 막고, 아직 오지 않으면(undefined) 기존처럼 열어 둔다.
   reservation_enabled?: boolean; waitlist_enabled?: boolean;
