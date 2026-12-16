@@ -17,6 +17,11 @@ try {
     const view={kind,data:kind==='store_customer'?row:[row],display_labels:{'private-ref':'가상고객','other':'다른고객'}};
     const html=render(MerchantReadView,{view});
     assert.match(html,/CRM 등록명.*가상고객.*5/s);
+    if(kind==='store_customers') {
+      const selectable=render(MerchantReadView,{view,onSelectCustomer:()=>{}});
+      assert.match(selectable,/가상고객.*방문 5회.*<button[^>]*>선택<\/button>/s);
+      assert.doesNotMatch(selectable,/private-ref|다른고객/);
+    }
     assert.doesNotMatch(html,/private-ref|다른고객/);
     assert.doesNotMatch(render(MerchantReadView,{view:{...view,display_labels:{}}}),/가상고객|private-ref/);
   }
@@ -24,7 +29,17 @@ try {
     product:'가상 상품',stores:3,test_stores:3,mean:4200,median:4000,low:3500,high:5100,
     match:'similar_name',own_to_median:2.25}};
   const sample=render(MerchantReadView,{view:catalogView});
-  for(const label of ['유사한 이름','가상 비교 자료','중앙값 4,000원','2.25배']) assert.ok(sample.includes(label),label);
+  const meanCard=render(MerchantReadView,{view:{...catalogView,registered_price:9000,
+    catalog_reference:{...catalogView.catalog_reference,own_to_mean:2.14},
+    reference_stress:{baseline_units:'10',minimum_units:'22'}}}).replace(/<[^>]+>/g,'');
+  assert.match(meanCard,/3곳 평균 가격 4,200원.*평균 가격의 2.14배.*최소 22개/s);
+  assert.doesNotMatch(meanCard,/중앙값|2\.25배/);
+  const growth=render(MerchantReadView,{view:{kind:'decision_options',options:[],growth_goal:{
+    target:'2340000',difference:'540000',percent:'30',period:{start_date:'2026-11-01',end_date:'2026-11-30'},
+    execution:{calendar_days:30,daily_gap_krw:18000,paid_orders:8,extra_krw_per_order_if_count_fixed:67500,
+      extra_orders_if_net_per_order_fixed:3}}}}).replace(/<[^>]+>/g,'');
+  assert.match(growth,/30% 성장 목표.*2,340,000원.*540,000원.*18,000원.*8건.*67,500원.*최소 3건/s);
+  for(const label of ['유사한 이름','가상 비교 자료','3곳 중앙값 4,000원','중앙값의 2.25배']) assert.ok(sample.replace(/<[^>]+>/g,'' ).includes(label),label);
   assert.doesNotMatch(render(MerchantReadView,{view:{kind:'decision_options',options:[]}}),/EatLog 등록가 비교/);
   const {matchesPlace}=await vite.ssrLoadModule('/src/ai-chat-parts.tsx');
   const lookup={query:'가람역 한식',regions:['가람역'],categories:['한식']};

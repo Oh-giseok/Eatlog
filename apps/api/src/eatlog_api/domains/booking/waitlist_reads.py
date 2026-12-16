@@ -57,16 +57,22 @@ router.include_router(create_waitlist_status_router(require_customer_account_id,
 
 
 def list_own_waitlist(
-    account_id: UUID, *, hide_dismissed: bool = False,
+    account_id: UUID, *, hide_dismissed: bool = False, current_only: bool = False, store_id: UUID | None = None,
 ) -> list[WaitlistStatus]:
     visibility = (
         f" AND (w.customer_history_dismissed_at IS NULL OR w.called_at > w.customer_history_dismissed_at"
         f" OR NOT {DISMISSIBLE_WAITLIST})" if hide_dismissed else ""
     )
+    params = [account_id]
+    if current_only:
+        visibility += " AND w.is_active AND w.admitted_at IS NULL AND w.cancelled_at IS NULL"
+    if store_id is not None:
+        visibility += " AND w.store_id = %s"
+        params.append(store_id)
     with auth.connection() as conn:
         rows = conn.execute(
             WAITLIST_FOR_ACCOUNT + visibility + " ORDER BY w.registered_at DESC, w.id",
-            (account_id,),
+            tuple(params),
         ).fetchall()
     return [WaitlistStatus.model_validate(row) for row in rows]
 

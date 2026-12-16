@@ -7,6 +7,28 @@ from eatlog_api.domains.ai import agent, business_decision as b, presentation, p
 
 
 class JudgmentFlow(unittest.TestCase):
+    def test_mean_drives_economic_stages_evidence_and_report(self):
+        from test_ai_decision_support import BASE, PILOT
+        from eatlog_api.domains.ai import external_search, conversation_reports
+        plan = b.DecisionPlan(goal="매출",proposal="가격 검토",menu_name="세탁권",price_question="raise",
+                              proposed_price="16000원", alternatives=[BASE,PILOT])
+        d = b.Decision(plan,"16000원으로 바꿀까?",[],[])
+        d.observe(b.MENU,dict(status="ok",menus=[dict(name="세탁권",price=12000,is_active=True,currency="KRW")]))
+        d.observe(b.POS,dict(status="ok",popular_menu=[dict(name="세탁권",quantity=12,orders=7,currency="KRW")]))
+        d.catalog=dict(product="세탁권", match="same_name", stores=4, test_stores=4,
+                       mean=5000, own_to_mean=2.4, median=4000, own_to_median=3)
+        result=d.evaluate()
+        facts=result["verified_facts"]
+        self.assertEqual(facts["reference_stress"]["minimum_units"],29)
+        self.assertEqual(str(facts["catalog_comparison"]["proposed_to_mean"]),"3.20")
+        text="가상 표본 평균 가격 5,000원의 2.4배입니다."
+        self.assertIn(text,external_search.unavailable_answer({},text,True,facts=facts))
+        self.assertNotIn("3배",external_search.unavailable_answer({},text.replace("2.4배","3배"),True,facts=facts))
+        report=conversation_reports.evidence([dict(role="assistant",created_at="2026-12-16T00:00:00+09:00",
+            content=text,read_views=[b.choice_view(result)])])
+        self.assertIn("catalog:mean",[m["field"] for m in report["metrics"]])
+        self.assertNotIn("중앙값",str(report["conversation"]))
+
     def test_peer_does_not_become_own_product_and_proposal_is_not_every_trial(self):
         from test_ai_decision_support import BASE, PILOT
         from eatlog_api.domains.ai import external_search, conversation_reports
@@ -230,8 +252,8 @@ class JudgmentFlow(unittest.TestCase):
             evidence=conversation_reports.evidence([dict(role="assistant",created_at="2026-12-14T10:00:00+09:00",
                                                          content=result,read_views=views)])
             text=evidence["conversation"][-1]["text"]
-            self.assertIn("추천안 2",text)
-            self.assertNotIn("추천안 1",text)
+            self.assertIn("추천안 1",text)
+            self.assertNotIn("추천안 2",text)
             self.assertIn(judgment,text)
 
     def test_tool_alias_does_not_destroy_final_judgment(self):

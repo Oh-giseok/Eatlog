@@ -16,6 +16,20 @@ MAX_HOURS_EXCEPTIONS = 14
 EXCEPTION_DAYS = 30
 
 
+def _page(rows, **metadata):
+    """Separate five model candidates from the rest of the same public card list."""
+    cards = rows[:discovery.CATALOG_CARD_LIMIT]
+    preview = cards[:MAX_STORES]
+    return dict(status="ok" if preview else "no_results", stores=preview,
+                shown=len(preview), more_results=len(cards)>len(preview),
+                card_count=len(cards), _card_tail=cards[MAX_STORES:], **metadata)
+
+
+def _catalog_page(rows, **metadata):
+    return _page([row.model_dump(mode="json") for row in rows[:discovery.CATALOG_CARD_LIMIT]],
+                       **metadata)
+
+
 def catalog_terms(query: str) -> list[str]:
     phrase = re.sub(r"(?:에|에서)?\s*예약(?:하고\s*싶(?:어|어요)|해\s*(?:줘|주세요))?[.!?]*$", "", query.strip())
     terms = []
@@ -144,14 +158,7 @@ def search_public_stores(query: str) -> dict:
         rows = discovery.search_stores_terms(terms)
     else:
         rows = []
-    return {
-        "status": "ok" if rows else "no_results",
-        "source": "public_store_catalog",
-        "query": query,
-        "stores": [row.model_dump(mode="json") for row in rows[:MAX_STORES]],
-        "shown": min(len(rows), MAX_STORES),
-        "more_results": len(rows) > MAX_STORES,
-    }
+    return _catalog_page(rows, source="public_store_catalog", query=query)
 
 
 def _located_stores(location: StoreDiscoveryQuery):
@@ -170,10 +177,8 @@ def _located_stores(location: StoreDiscoveryQuery):
 def discover_public_stores(location: StoreDiscoveryQuery) -> dict:
     """Reuse C01 published-store location/category rules, with a bounded AI result."""
     rows = _located_stores(location)
-    return {"status": "ok" if rows else "no_results", "source": "public_store_discovery",
-            "distance_order": location.latitude is not None, "price_band": location.price_band,
-            "stores": [row.model_dump(mode="json") for row in rows[:MAX_STORES]],
-            "shown": min(len(rows), MAX_STORES), "more_results": len(rows) > MAX_STORES}
+    return _catalog_page(rows, source="public_store_discovery",
+                         distance_order=location.latitude is not None, price_band=location.price_band)
 
 
 def search_public_menus_by_price(max_price: int, inclusive: bool, query: str | None = None,
@@ -195,7 +200,8 @@ def search_public_menus_by_price(max_price: int, inclusive: bool, query: str | N
     with auth.connection() as conn:
         rows = conn.execute(
             f"""WITH {discovery.catalog_matches(priced=True)}, matching AS (
-                SELECT s.id,s.name,s.address,{discovery.representative_category_sql('s.id')},
+                SELECT s.id,s.name,{discovery.public_address_sql('s')},{discovery.representative_category_sql('s.id')},
+                       {discovery.representative_image_sql('s.id')},
                        m.name AS dish,m.current_price AS price,m.currency,m.menu_kind,m.menu_group,
                        m.is_best,m.is_representative,
                        bool_or(m.is_representative) OVER (PARTITION BY s.id) AS has_signature,
@@ -212,21 +218,52 @@ def search_public_menus_by_price(max_price: int, inclusive: bool, query: str | N
             ), ranked AS (
                 SELECT *, dense_rank() OVER (ORDER BY {rank_order} name,id) AS store_rank FROM matching WHERE position<=11
             ) SELECT * FROM ranked WHERE store_rank<=%s ORDER BY store_rank,position""",
-            (terms, max_price, store_id, store_id, eligible, eligible, query, query, MAX_STORES+1),
+            (terms, max_price, store_id, store_id, eligible, eligible, query, query, discovery.CATALOG_CARD_LIMIT),
         ).fetchall()
     stores = {}
     for row in rows:
         store = stores.setdefault(row['id'], dict(id=str(row['id']), name=row['name'], address=row['address'],
-                                  category=row['category'], menu=[], menu_more_results=False))
+                                  category=row['category'], thumbnail_url=row.get('thumbnail_url'), menu=[], menu_more_results=False))
         if row['position'] > MAX_MENU_ITEMS:
             store['menu_more_results'] = True
             continue
         store['menu'].append(dict(name=row['dish'], price=str(row['price']), currency=row['currency'],
                                   **{k:row[k] for k in ('menu_kind','menu_group','is_best','is_representative')}))
-    visible = list(stores.values())[:MAX_STORES]
-    return {"status": "ok" if visible else "no_results", "source": "public_store_catalog",
-            "max_price": max_price, "inclusive": inclusive, "currency": "KRW",
-            "stores": visible, "shown": len(visible), "more_results": len(stores) > MAX_STORES}
+    return _page(list(stores.values()),source="public_store_catalog",
+                       max_price=max_price,inclusive=inclusive,currency="KRW")
+
+
+def catalog_cards(page):
+    """Resolve only the two menu labels and booking flag needed by each public card."""
+    from ...booking.reservation_reads import bookable_store_ids
+    items = page["stores"]
+    ids = [UUID(str(row["id"])) for row in items]
+    menus = {}
+    with auth.connection() as conn:
+        bookable = bookable_store_ids(conn, ids)
+        if "max_price" not in page:
+            rows = conn.execute("""
+                SELECT s.id, m.name, m.current_price::text AS price, m.currency,
+                       m.menu_kind, m.menu_group, m.is_best, m.is_representative
+                FROM stores s CROSS JOIN LATERAL (
+                    SELECT * FROM menu_items mi WHERE mi.store_id=s.id AND mi.is_active
+                      AND mi.menu_kind IN ('food','side')
+                    ORDER BY EXISTS (SELECT FROM unnest(%s::text[]) term
+                                     WHERE strpos(lower(mi.name),lower(term))>0) DESC,
+                             mi.is_representative DESC,mi.is_best DESC,mi.menu_kind='food' DESC,mi.name,mi.id
+                    LIMIT 2
+                ) m WHERE s.id=ANY(%s::uuid[]) AND s.status='active' AND s.is_published
+            """, (catalog_terms(page.get("query") or ""),ids)).fetchall()
+            for row in rows:
+                menus.setdefault(row["id"],[]).append({k:v for k,v in row.items() if k!="id"})
+    cards = [dict(id=item["id"],name=item["name"],address=item["address"],category=item.get("category"),
+                  image_url=item.get("thumbnail_url"),source="eatlog",booking_supported=key in bookable,
+                  menu=item["menu"][:2] if "max_price" in page else menus.get(key,[]))
+             for key,item in zip(ids,items)]
+    # Preserve the initial model preview; never move unseen results ahead of it.
+    if not page.get("distance_order"):
+        cards[:MAX_STORES] = sorted(cards[:MAX_STORES],key=lambda card:not card["booking_supported"])
+    return cards
 
 
 def get_public_store_detail(store_id: UUID, *, menu_query: str = "") -> dict:

@@ -27,19 +27,21 @@ const suggestions = {
 } satisfies Record<AiMode, string[][]>;
 
 const merchantModes = {
-  auto: ['자동 모드', '질문에 맞는 답변'],
-  data: ['데이터 모드', '정확한 수치와 사실'],
-  analysis: ['분석 모드', '비교와 데이터 해석'],
-  strategy: ['전략 모드', '현실적인 운영 개선'],
-  realistic: ['현실 모드', '비용과 실행 가능성'],
-  balanced: ['균형 모드', '현실성과 창의성'],
-  creative: ['창의 모드', '새로운 아이디어와 기획'],
+  auto: ['자동 모드', '질문에 맞는 방식으로 답해요'],
+  analysis: ['분석 모드', '매장 수치와 차이의 원인을 짚어요'],
+  strategy: ['전략 모드', '비용과 인력을 고려해 실행 순서를 정해요'],
+  creative: ['창의 모드', '새로운 아이디어와 시험 방법을 제안해요'],
 } as const;
-const modeIcons = { auto: 'sparkle', realistic:'target', balanced:'chart', data: 'database', analysis: 'chart', strategy: 'target', creative: 'bulb' } as const;
+const modeIcons = { auto: 'sparkle', analysis: 'chart', strategy: 'target', creative: 'bulb' } as const;
 type MerchantMode = keyof typeof merchantModes;
 
 type BookingSelection = { kind: 'reservation' | 'waitlist'; id: string };
 type Attempt = { reportChoiceMessageId?: string; form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
+function customerSelection(view: {kind: string}) {
+  const record = view as {selected?: boolean; data?: {customer_ref?: unknown}; customer_ref?: unknown};
+  const ref = view.kind === 'store_customer' && record.selected ? record.data?.customer_ref : record.customer_ref;
+  return typeof ref === 'string' ? ref : null;
+}
 const changesCustomer = (message: string) => {
   if (/다른\s*고객/.test(message)) return true;
   if (/^[가-힣]{2,5}$/.test(message.trim()) && !/^(언제야|몇번이야|얼마야|다시해줘|그고객)$/.test(message.trim())) return true;
@@ -90,6 +92,23 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<AiApiError | null>(null);
   const [panelOpen, setPanelOpen] = React.useState(false);
+  const suggestionsRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!panelOpen || mode !== 'customer') return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.eatlog-ai-plus')) return;
+      if (suggestionsRef.current && !event.composedPath().includes(suggestionsRef.current)) setPanelOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setPanelOpen(false); };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', outside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [mode, panelOpen]);
   const [progress, setProgress] = React.useState<AiProgress[]>([]);
   const [selectedStore, setSelectedStore] = React.useState<StoreCard | null>(null);
   const [booking, setBooking] = React.useState<BookingSelection>();
@@ -147,8 +166,9 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             sessionStorage.setItem(storageKey, selected.id);
             setSession(history.session); setMessages(history.messages);
             const prior = [...history.messages].reverse().flatMap(item => item.read_views ?? []).find(view =>
-              ['store_customer_visit_analysis', 'store_customer_booking_analysis', 'store_customer_payment_menu_analysis'].includes(view.kind) && typeof (view as unknown as { customer_ref?: unknown }).customer_ref === 'string');
-            if (prior) setSelectedCustomerRef(String((prior as unknown as { customer_ref: string }).customer_ref));
+              ['store_customers','store_customer_name_candidates','store_customer','store_customer_visit_analysis',
+               'store_customer_booking_analysis','store_customer_payment_menu_analysis'].includes(view.kind));
+            if (prior) setSelectedCustomerRef(customerSelection(prior));
           } else {
             sessionStorage.removeItem(storageKey);
           }
@@ -193,6 +213,8 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       if (generation.current !== currentGeneration) return;
       if (result.session_id !== current.id || history.session.id !== current.id ||
         history.session.mode !== mode || history.session.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
+      const latest = history.messages[history.messages.length - 1]?.read_views ?? [];
+      if (latest.some(view => ['store_customers','store_customer_name_candidates'].includes(view.kind))) setSelectedCustomerRef(null);
       setMessages(history.messages); setAttempt(null); setProgress([]); onTurnComplete?.();
       if (history.messages[history.messages.length-1]?.report_card?.kind === "saved") {
         window.dispatchEvent(new CustomEvent("eatlog:report-saved", {detail:current.id}));
@@ -277,7 +299,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
               }
             }} />)}
           {mode === 'customer' && item.role === 'assistant' && (Boolean(item.store_cards?.length) || item.read_views?.some(v => ['place_search', 'search_external_places'].includes(v.kind))) && <StoreResults
-            local={item.store_cards ?? []} limited={item.store_cards?.length === 5}
+            local={item.store_cards ?? []} limited={item.store_cards?.length === 20}
             lookup={item.read_views?.find(v => v.kind === 'place_search') as { query?: string; regions?: string[]; categories?: string[] } | undefined}
             legacy={item.read_views?.flatMap(v => v.kind === 'search_external_places' ? ((v as { places?: StoreCard[] }).places ?? []).map(p => ({ ...p, source: 'kakao' as const, menu: [], image_url: null })) : []) ?? []}
             onNavigate={onStoreNavigate} onAsk={askStore} />}
@@ -293,12 +315,12 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             if (busyRef.current || loading || externalBusy) return;
             setSelectedCustomerRef(null); setBooking({ kind, id });
             void send({ message: view.kind==='store_recall_candidates' ? '선택한 웨이팅 팀의 재호출을 준비해 주세요.' : `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
-          }} />{onMerchantNavigate && merchantCardPage[view.kind] && !views.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>} />}
+          }} />{onMerchantNavigate && merchantCardPage[view.kind] && !views.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link eatlog-ai-open-screen" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>} />}
           {mode === 'merchant' && item.role === 'assistant' && item.ui_actions?.filter((action, i, actions) =>
             action.action === 'open_page' && !action.store_id && merchantPages.includes(action.page as MerchantPage) &&
             !item.read_views?.some(view => merchantCardPage[view.kind] === action.page) &&
             actions.findIndex(other => other.action === 'open_page' && other.page === action.page) === i
-          ).map(action => onMerchantNavigate && <button type="button" className="eatlog-ai-read-link" key={action.page} onClick={() => onMerchantNavigate(action.page as MerchantPage)}>{merchantPageLabels[action.page as MerchantPage]} 화면 열기</button>)}
+          ).map(action => onMerchantNavigate && <button type="button" className="eatlog-ai-read-link eatlog-ai-open-screen" key={action.page} onClick={() => onMerchantNavigate(action.page as MerchantPage)}>{merchantPageLabels[action.page as MerchantPage]} 화면 열기</button>)}
       </ChatMessage>)}
       {attempt && <ChatMessage role="user" content={attempt.message} displayAt={attempt.sentAt}/>}
       {busy && progress.length > 0 && <ChatProgress progress={progress}/>}
@@ -311,7 +333,6 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     </div>
 
     <div className="eatlog-ai-composer-area">
-      {mode === 'merchant' && selectedCustomerRef && <div className="eatlog-ai-reservation-note">선택한 고객 참조로 후속 질문을 이어갑니다. <button type="button" onClick={() => setSelectedCustomerRef(null)}>고객 선택 해제</button></div>}
       {!workspace && !panelOpen && <div className={mode === 'merchant' ? 'eatlog-ai-mode-row' : undefined}><button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
         {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <ChevronIcon size={13} />
       </button>
@@ -327,7 +348,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
           </Menu>
         </>}
       </div>}
-      {panelOpen && <div id="eatlog-ai-suggestions" className="eatlog-ai-panel">
+      {panelOpen && <div ref={suggestionsRef} id="eatlog-ai-suggestions" className="eatlog-ai-panel">
         <div className="eatlog-ai-panel-heading"><strong>{mode === 'customer' ? '무엇을 도와드릴까요?' : '어떤 업무가 필요하신가요?'}</strong><button type="button" aria-label="질문 예시 닫기" onClick={() => setPanelOpen(false)}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button><small>아래 예시 외에도 자유롭게 질문하실 수 있어요.</small></div>
         <div className="eatlog-ai-panel-list">{suggestions[mode].map(([category, example]) => <button type="button" key={category} className="eatlog-ai-example-row" onClick={() => chooseExample(example)}><SuggestionIcon category={category} /><span><strong>{category}</strong><small>{example}</small></span><span aria-hidden="true">↗</span></button>)}</div>
       </div>}

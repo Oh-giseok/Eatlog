@@ -1159,7 +1159,7 @@
 
 
 /* Keep short summaries compact and give longer records a readable line length. */
-.eatlog-ai-read-card:has(> .eatlog-ai-facts:last-child):not(:has(.eatlog-ai-fact:nth-child(3))) { max-width: 300px; }
+.eatlog-ai-read-card:where(:has(> .eatlog-ai-facts:last-child):not(:has(.eatlog-ai-fact:nth-child(3)))) { max-width: 300px; }
 .eatlog-ai-read-card > :last-child { margin-bottom: 0; }
 .eatlog-ai-read-card > .eatlog-ai-read-link { margin-top: 8px; }
 .eatlog-ai-read-card > small:empty, .eatlog-ai-paged-list:empty, .eatlog-ai-list-footer > :empty { display: none; }
@@ -1284,6 +1284,35 @@
 .eatlog-ai-preview-field > span { font-size: 14px; }
 .eatlog-ai-preview-field > div > strong { font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
 .eatlog-ai-results { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+/* Merchant cards share the space left by the avatar, including nested details. */
+:is(.eatlog-ai-chat[data-ai-mode="merchant"], .eatlog-ai-history-cards) .eatlog-ai-row-assistant > .eatlog-ai-response {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+}
+:is(.eatlog-ai-chat[data-ai-mode="merchant"], .eatlog-ai-history-cards) :is(.eatlog-ai-results, .eatlog-ai-read-card, .eatlog-ai-more-result, .eatlog-ai-open-screen),
+.eatlog-ai-chat[data-ai-mode="merchant"] .eatlog-ai-response > :is(.MuiCard-root, .MuiStack-root),
+.eatlog-ai-chat[data-ai-mode="merchant"] .eatlog-ai-response:has(.eatlog-ai-read-card, .MuiCard-root) > .eatlog-ai-bubble {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.eatlog-ai-chat .eatlog-ai-open-screen {
+    justify-content: center;
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 14px;
+    font-weight: 600;
+}
+.eatlog-ai-open-screen::after { content: '›'; margin-left: 8px; font-size: 18px; }
+.eatlog-ai-crm-name { display: flex; align-items: baseline; gap: 10px; margin: 8px 0; }
+.eatlog-ai-crm-name span { color: #526881; }
+.eatlog-ai-crm-name strong { font-size: 16px; }
+.eatlog-ai-chat[data-ai-mode="merchant"] .eatlog-ai-bubble + :is(.eatlog-ai-results:not(:empty), .MuiCard-root, .MuiStack-root) {
+    margin-top: 8px;
+}
 .eatlog-ai-results summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
 .eatlog-ai-campaign input { min-width: 0; }
 
@@ -1329,7 +1358,9 @@
     border-radius: 9px;
     background: #eef4fa;
 }
-.eatlog-ai-benchmark > b { font-size: 21px; color: #164c7d; }
+.eatlog-ai-benchmark > div { flex: 1 1 90px; color: var(--ai-muted); font-size: 12px; }
+.eatlog-ai-benchmark b { display: block; color: var(--ai-navy); font-size: 16px; font-variant-numeric: tabular-nums; }
+.eatlog-ai-benchmark > strong { color: #164c7d; font-size: 16px; }
 .eatlog-ai-option {
     margin-top: 7px;
     padding: 0 10px;
@@ -1365,3 +1396,32 @@
 .eatlog-ai-sensitivity th, .eatlog-ai-sensitivity td { padding: 8px; text-align: right; border-bottom: 1px solid #dae4ec; }
 .eatlog-ai-sensitivity th { background-color: #112940; color: #fff; }
 .eatlog-ai-sensitivity .floor { background-color: #e9f2fa; font-weight: 700; }
+
+/* Customer records always use a title, a detail line and optional actions. */
+.eatlog-ai-chat[data-ai-mode="customer"] .eatlog-ai-read-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.eatlog-ai-chat[data-ai-mode="customer"] .eatlog-ai-read-card .eatlog-ai-compact-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  padding: 10px 12px;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.eatlog-ai-chat[data-ai-mode="customer"] .eatlog-ai-compact-entry > button {
+  justify-self: start;
+  padding: 4px 0;
+}
+.eatlog-ai-chat[data-ai-mode="customer"] .eatlog-ai-read-card > .eatlog-ai-read-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  border-radius: 12px;
+  font-weight: 600;
+}

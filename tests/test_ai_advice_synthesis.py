@@ -15,6 +15,74 @@ from test_ai_decision_support import evaluate
 
 
 class Advice(unittest.TestCase):
+    def test_pos_counts_and_dates_are_checked_before_preserving_the_observation(self):
+        facts = dict(period=dict(start_date="2026-01-29", end_date="2026-02-04"),
+                     item_scope=dict(own_menu="구움과자", orders=3),
+                     item_record=dict(orders=3), pos_units_before_refunds=7, registered_price=4000)
+        def checked(text):
+            return search.unavailable_answer({"cause":"missing_public_subject"}, text, True,
+                                             facts=facts, optional=True)
+        text = "최근 7일(2026년 1월 29일~2월 4일) POS에는 구움과자 7개가 3건의 주문에 기록됐습니다."
+        self.assertEqual(checked(text), text)
+        for old, new in (("29일","28일"),("7개","8개"),("3건","7건"),("구움과자","커피")):
+            bad = text.replace(old, new)
+            self.assertNotIn(bad, checked(bad))
+        caveat = "최근 7일 POS에는 3건의 주문에서 7개가 기록됐지만, 다른 매장보다 비싼지는 알 수 없습니다."
+        self.assertEqual(checked(caveat), caveat)
+        self.assertNotIn("비쌉니다", checked(caveat.replace("비싼지는 알 수 없습니다", "비쌉니다")))
+        self.assertEqual(checked("등록가는 2개입 4,000원입니다."), "등록가 4,000원입니다.")
+        self.assertNotIn("5,000원", checked("등록가는 2개입 5,000원입니다."))
+
+    def test_verified_price_topic_does_not_swallow_the_model_opinion(self):
+        for topic in ("현재 24,000원은", "현재 등록가 24,000원은", "지금 2.4만원은"):
+            text = topic + " 기본 배송료로는 부담이 크므로 추가 인상에 반대합니다."
+            facts = dict(registered_price=Decimal("24000.00"))
+            for cause in ("empty", "insufficient", "missing_public_subject", "timeout"):
+                result = search.unavailable_answer({"cause":cause}, text, True, facts=facts, optional=True)
+                self.assertIn(text, result)
+            for bad in (text.replace(topic, "현재 29,000원은"),
+                        "현재 24,000원은 인근 업체의 평균 가격입니다.",
+                        "현재 24,000원은 다른 매장보다 3배 높습니다."):
+                result = search.unavailable_answer({"cause":"empty"}, bad, True, facts=facts)
+                self.assertNotIn(bad, result)
+
+    def test_partial_pos_record_keeps_independent_assessment(self):
+        facts = dict(item_record=dict(item_amount=32000))
+        opinion = "기본 이용료로 보기에는 부담이 큽니다."
+        text = "항목 금액은 32,000원이고 건당·개당 가격은 8,000원으로 나와, " + opinion
+        result = search.unavailable_answer({"cause":"empty"}, text, True, facts=facts)
+        self.assertIn(opinion, result)
+        self.assertIn("32,000원", result)
+        self.assertNotIn("8,000원", result)
+
+    def test_owner_order_matches_followup_without_mutating_plan(self):
+        from eatlog_api.domains.ai import workflow
+        card = dict(selected_index=3, options=[dict(action=name) for name in ("유지","분리","재설계")])
+        for number, name in enumerate(("재설계","유지","분리"),1):
+            self.assertEqual(workflow.selected_offer(f"{number}안으로 해줘",card)["action"], name)
+        self.assertEqual(card["options"][2]["action"],"재설계")
+        self.assertEqual(workflow.selected_offer("1안과 2안",card),{})
+        self.assertEqual(workflow.selected_offer("1번으로",dict(card,selected_index=0))["action"],"유지")
+
+    def test_lost_sample_numbers_restore_only_trusted_measurements(self):
+        facts=dict(registered_price=150000, catalog_reference=dict(stores=4,test_stores=4,
+            match="similar_name",median=10500,own_to_median=14.29,source="eatlog_public_listings"),
+            reference_stress=dict(minimum_units=172,baseline_units=12))
+        lead="**인상에 반대합니다.**"
+        original=lead+"\n\n가상 표본 중앙값 10,500원과 비교하면 14.29배 높습니다.\n172개가 필요합니다. https://untrusted.invalid"
+        filtered=search.unavailable_answer({"cause":"missing_public_subject"},original,True,facts=facts,optional=True)
+        self.assertNotIn("14.29배",filtered)
+        fixed=b.restore_catalog_metrics(filtered,original,facts)
+        self.assertTrue(fixed.startswith(lead))
+        self.assertIn("가상 표본",fixed)
+        self.assertEqual(b.metric_mentions(fixed,facts),["median","multiple","reference_units"])
+        self.assertNotIn("https",fixed)
+        self.assertEqual(b.restore_catalog_metrics(fixed,original,facts),fixed)
+        line="우리 등록가 150,000원은 가상 표본 중앙값 10,500원의 14.29배입니다."
+        for text in (line,line.replace("150,000","160,000")):
+            result=search.unavailable_answer({"cause":"empty"},text,True,facts=facts,optional=True)
+            self.assertEqual(text in result,text==line)
+
     def test_owner_offer_and_prose_boundaries(self):
         from eatlog_api.domains.ai import harness, market_comparison as market
         for title in ("라떼 가격 인상","라떼 시세","라떼 가격대","라떼 판매 가격"):
@@ -54,6 +122,14 @@ class Advice(unittest.TestCase):
                 self.assertIn("own_to_median",props["answer"]["description"])
                 self.assertIn("counterargument",data["instructions"])
                 self.assertIn("Do not recommend rechecking",data["instructions"])
+                states = [json.loads(item["output"]) for item in data["input"]
+                          if item.get("type") == "function_call_output"]
+                analyses = [s.get("economic_decision",s) for s in states
+                            if "economic_decision" in s or "economic_analysis" in s]
+                self.assertEqual(len(analyses),1)
+                self.assertEqual(len(analyses[0]["economic_analysis"]),8)
+                self.assertEqual(analyses[0]["verified_facts"]["catalog_reference"]["own_to_median"],2)
+                self.assertIn("status_quo",analyses[0]["economic_analysis"][-1]["result"])
                 answer=dict(answer=original,option=2,next_step="review",redesign=None,price_assessment=True,display_tools=[])
                 call=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
             return httpx.Response(200,json=dict(status="completed",output=[call]))
@@ -74,6 +150,17 @@ class Advice(unittest.TestCase):
              patch.object(market,"catalog_reference",return_value=sample),patch.object(harness,"dispatch",side_effect=read), \
              patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(transport))):
             result=agent.respond("라떼 가격 올릴까?",[],"merchant",uuid4(),uuid4())
+            self.assertLessEqual(len(steps),4)
+            steps.clear()
+            saved = original
+            original = ("**추가 인상에 반대합니다.**\n\n가상 표본 중앙값 4,000원보다 2배 높습니다.\n"
+                        "같은 구성으로 매출을 유지하려면 최소 12개가 필요합니다.\n\n기본 상품을 재설계하세요.")
+            replay = agent.respond("라떼 가격 올릴까?",[],"merchant",uuid4(),uuid4())
+            original = saved
+            self.assertTrue(replay["answer"].startswith("**추가 인상에 반대합니다.**"))
+            self.assertIn("기본 상품을 재설계하세요.",replay["answer"])
+            self.assertEqual(replay["_slots"]["analysis_trace"]["display_metrics"],["median","multiple","reference_units"])
+            self.assertEqual(replay["read_views"][0]["reference_stress"]["minimum_units"],"12")
         self.assertEqual(result["answer"],original)
         trace=result["_slots"]["analysis_trace"]
         self.assertEqual(trace["searches"],0)
@@ -288,5 +375,6 @@ class Advice(unittest.TestCase):
             from eatlog_api.domains.ai import conversation_reports
             stored = conversation_reports.evidence([dict(role="assistant",created_at="2026-12-15T14:00:00+09:00",
                                                           content=result,read_views=views)])
-            self.assertIn("추천안 2",stored["conversation"][-1]["text"])
+            self.assertIn("추천안 1",stored["conversation"][-1]["text"])
+            self.assertNotIn("추천안 2",stored["conversation"][-1]["text"])
             self.assertTrue(stored["conversation"][-1]["text"].startswith(text))

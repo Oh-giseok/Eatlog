@@ -119,6 +119,38 @@ class DiscoveryToolTests(unittest.TestCase):
         self.assertEqual(json.loads(calls[1]['input'][-1]['output'])['stores'][0]['name'],'가상매장')
         self.assertNotIn(str(self.store),json.dumps(calls[1],ensure_ascii=False))
 
+    def test_twenty_catalog_cards_with_five_model_candidates(self):
+        calls = []
+
+        def model(request):
+            calls.append(json.loads(request.content))
+            output = ([dict(type="function_call", name="search_public_stores", call_id="c1",
+                            arguments=json.dumps({"query": "가상"}))] if len(calls) == 1 else
+                      [dict(type="message", content=[dict(type="output_text", text="검색 결과입니다.")])])
+            return httpx.Response(200, json=dict(status="completed", output=output))
+
+        rows = [StoreSearchResult(id=uuid4(), name=f"가상매장{i}", address="가상주소") for i in range(23)]
+        client = httpx.Client
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test-key", "EATLOG_OPENAI_MODEL": "test-model"}),
+            patch.object(agent.httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(model))),
+            patch.object(ai_stores.discovery, "search_stores", return_value=rows),
+            patch("eatlog_api.domains.booking.reservation_reads.bookable_store_ids", return_value={rows[19].id}),
+            patch.object(ai_stores, "explicit_filters", return_value=([], [], [])),
+            patch.object(auth, "connection") as connection,
+        ):
+            conn = connection.return_value.__enter__.return_value
+            conn.execute.return_value.fetchall.return_value = [dict(id=rows[19].id, name="대표메뉴")]
+            result = agent.respond("가상 매장 찾아줘", [], "customer", self.account)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(json.loads(calls[1]["input"][-1]["output"])["stores"]), 5)
+        self.assertNotIn("_card_tail", str(calls))
+        self.assertNotIn(rows[19].name, json.dumps(calls, ensure_ascii=False))
+        cards = result["store_cards"]
+        self.assertEqual([str(c["id"]) for c in cards], [str(r.id) for r in rows[:20]])
+        self.assertTrue(cards[-1]["booking_supported"])
+        self.assertEqual(cards[-1]["menu"][0]["name"], "대표메뉴")
+
     def test_sequential_search_then_detail_uses_verified_public_reference(self):
         calls, result = self._search_then_detail()
         self.assertEqual(result['tools_used'],['search_public_stores','get_public_store_detail'])

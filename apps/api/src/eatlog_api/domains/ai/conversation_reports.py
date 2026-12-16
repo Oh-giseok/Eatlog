@@ -16,6 +16,7 @@ from typing import Literal
 
 from . import report_analysis, report_content, report_fields
 from .external_search import public_source
+from .research_evidence import catalog_basis
 from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN, ModelBoundary
 
 KST = timezone(timedelta(hours=9))
@@ -23,6 +24,7 @@ KST = timezone(timedelta(hours=9))
 # Bump the contract marker for changes outside these two modules (e.g. report assets).
 REPORT_REVISION = hashlib.sha256(
     b"eatlog-report-v5" + Path(report_fields.__file__).read_bytes() + Path(__file__).with_name("report_content.py").read_bytes() + Path(report_analysis.__file__).read_bytes() + Path(__file__).read_bytes() + Path(__file__).with_name("report_files.py").read_bytes()
+    + Path(__file__).with_name("report_word_chart.py").read_bytes()
 ).hexdigest()[:16]
 CACHE = OrderedDict()
 CACHE_LOCK = Lock()
@@ -117,9 +119,55 @@ def consolidate(metrics):
     return result
 
 
-def evidence(messages, *, legacy_v2=False, legacy_v3=False):
+def edition_groups(messages, material, prefix):
+    """Partition a verified history into flat editions. Never key a topic by file title."""
+    cutoff, previous = prefix or (0,{})
+    groups = [(c["indices"],c["content"]) for c in previous.get("chapters",[])]
+    if cutoff and not groups:
+        groups.append((previous.get("active_messages",list(range(cutoff))),previous))
+    groups.append((list(range(cutoff,len(messages))),None))
+    active = {i for indices,_ in groups for i in indices}
+    latest = {}
+    for n, request, answer in report_content.analysis_turns(material):
+        i = n-1
+        if i not in active or i<1 or messages[i-1]["role"]!="user":
+            continue
+        # Strip only delivery instructions. Keep product names, dates, numbers and direction.
+        key = re.sub(r"(?:그리고\s*)?(?:분석한\s*(?:거|내용을?)\s*)?(?:pdf|docx?|word|json|워드)"
+                     r"(?:\s*(?:파일|보고서|로|으로|을|를|생성|저장|만들어|해|줘|주세요))*[.!?\s]*$", "", request, flags=re.I)
+        key = re.sub(r"[\s!?]+","",key.casefold()).rstrip(".,")
+        if len(key)<4 or "[" in key or not answer.strip():
+            continue
+        if i>=cutoff and key in latest:
+            old = latest[key][-1]
+            # A failed retry must not retire a previously observed result.
+            if messages[old].get("read_views") and not messages[i].get("read_views"):
+                continue
+            for old in latest.pop(key):
+                active.difference_update((old-1,old))
+        latest.setdefault(key,[]).append(i)
+    result=[]
+    for indices, content in groups:
+        kept=[i for i in indices if i in active]
+        if kept:
+            result.append((kept,content if kept==indices else None))
+    return result
+
+
+def with_goal_baseline(chapter, cumulative):
+    """A follow-up target may depend on a verified baseline from an earlier chapter."""
+    goal = cumulative.get("growth_goal") or {}
+    if "metric_index" not in goal or goal["field"]!=chapter["growth_goal"]["field"]:
+        return chapter
+    baseline=cumulative["metrics"][goal["metric_index"]]
+    return {**chapter, "metrics":[*chapter["metrics"],baseline],
+            "growth_goal":{**chapter["growth_goal"],**goal,"metric_index":len(chapter["metrics"])},
+            "limitations":[v for v in chapter["limitations"] if "목표 증감률만 표시" not in v]}
+
+
+def evidence(messages, *, legacy_v2=False, legacy_v3=False, privacy_context=None):
     excerpts, metrics, sources = [], [], {}
-    labels = sorted(set(private_labels(messages)), key=len, reverse=True)
+    labels = sorted(set(private_labels(privacy_context or messages)), key=len, reverse=True)
     for msg in messages:
         if msg["role"] not in {"user", "assistant"}:
             continue
@@ -171,12 +219,19 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
             if kind=="decision_options" and not (legacy_v2 or legacy_v3 or private or msg.get("confirmations")):
                 # Derived figures are assumptions, not actual sales or external quotes.
                 sample = view.get("catalog_reference")
-                if sample and all(k in sample for k in ("stores","median","own_to_median")):
+                stat, stat_label = catalog_basis(sample)
+                if sample and all(k in sample for k in ("stores",stat,"own_to_"+stat)):
                     source = "가상 표본 포함" if sample.get("test_stores") else "등록 표본"
                     match = {"same_spec":"표기 조건 일치","same_name":"동명","similar_name":"유사명"}.get(sample.get("match"),"조건 미확인")
-                    entry["text"] += clean(f"\nEatLog {source}({match}) {sample['stores']}곳 중앙값 {sample['median']}원, 자사 등록가는 그 {sample['own_to_median']}배. 시장 시세 미확인.")
+                    note = clean(f"EatLog {source}({match}) {sample['stores']}곳 {stat_label} {sample[stat]}원, 자사 등록가는 그 {sample['own_to_'+stat]}배. 시장 시세 미확인.")
+                    entry["text"] += "\n" + note
+                    if msg.get("created_at") and view.get("registered_price") is not None:
+                        entry.setdefault("catalog_notes", []).append(note)
                     if stress := view.get("reference_stress"):
-                        entry["text"] += clean(f"\n동일 제공 조건에서 표본 중앙값을 적용하는 가정 · 기준량 {stress['baseline_units']}개 대비 매출 유지 최소 {stress['minimum_units']}개. 권장가 아님.")
+                        note = clean(f"동일 제공 조건에서 표본 {stat_label}을 적용하는 가정 · 기준량 {stress['baseline_units']}개 대비 매출 유지 최소 {stress['minimum_units']}개. 권장가 아님.")
+                        entry["text"] += "\n" + note
+                        if entry.get("catalog_notes"):
+                            entry["catalog_notes"].append(note)
                 scenario = view.get("scenario") or {}
                 if scenario.get("required_units") is not None:
                     entry["text"] += clean(f"\n등록가 기준 가정 매출 유지 조건 · 실효가 {scenario['effective_price']}원에서 최소 {scenario['required_units']}개")
@@ -186,16 +241,23 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                     hurdle = f"판매량 {multiple}배" if multiple else "양의 매출 유지 불가"
                     entry["text"] += clean(f"\n동일 구성 가정 · {discount['percent']}% 할인 적용분 매출 유지 조건 · {hurdle}")
                 # Keep proposal text distinct from measured data and all sensitive detail views.
-                for pos,option in enumerate(view.get("options",[]),1):
+                from .business_decision import owner_options
+                for pos,(selected,option) in enumerate(owner_options(view),1):
                     text=" · ".join(clean(str(option[key])) for key in ("action","cost_or_risk","measure","stop_condition") if option.get(key))
                     if text and not any(label in text for label in labels if label):
-                        selected = view.get("selected_index")==pos and not option.get("blocked")
                         label = "추천안" if selected else "검토안"
                         entry["text"]+=f"\n{label} {pos} (가설) {text}"
             source = GROUPS.get(kind) or (report_fields.SOURCES.get(kind) if not (legacy_v2 or legacy_v3) else None)
+            if kind == "decision_options" and msg.get("created_at") and not (legacy_v2 or legacy_v3 or private or msg.get("confirmations")):
+                peer = view.get("catalog_reference") or {}
+                stat, stat_label = catalog_basis(peer)
+                if peer.get("stores") and peer.get(stat) and view.get("registered_price") is not None:
+                    source = "EatLog 등록가 비교"
             if not source:
                 continue
-            if kind == "store_visit_comparison":
+            if kind == "decision_options":
+                rows = [{}]  # Snapshot prices, not sales observed over the POS period.
+            elif kind == "store_visit_comparison":
                 current = view["current"]
                 if not (legacy_v2 or legacy_v3):
                     current = {**current, **{key: view[key] for key in ("guest_difference", "guest_change_percent") if key in view}}
@@ -232,6 +294,20 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                                     "period_role": ("comparison" if index == (0 if kind != "store_recorded_payments" else 1)
                                                     else "primary") if comparison else "primary", "classification": classification, "message": len(excerpts)})
                 if not (legacy_v2 or legacy_v3):
+                    if kind == "decision_options":
+                        sample_type = "가상 매장 포함" if peer.get("test_stores") else "등록 매장"
+                        match_type = {"same_spec":"표기 조건 일치","same_name":"동명 상품","similar_name":"유사 상품"}.get(peer.get("match"),"조건 미확인")
+                        basis = f"{sample_type} · {peer['stores']}곳 · {match_type} · 지역 시세 아님"
+                        menu = clean(view.get("menu")) or ""
+                        if any(label and label in menu for label in labels):
+                            menu = ""
+                        metric((menu+" 자사 등록가").strip(),view["registered_price"],"원","catalog:own",basis=basis)
+                        metric("비교 표본 "+stat_label,peer[stat],"원","catalog:"+stat,basis=basis)
+                        if stress := view.get("reference_stress"):
+                            for key,label in (("baseline_units","기준 판매량"),("minimum_units","매출 유지 최소 판매량")):
+                                metric(label,stress.get(key),"개","reference_volume:"+key,classification="scenario",
+                                       basis=f"표본 {stat_label}으로 판매한다고 가정한 매출 유지 조건 · 권장 판매량 아님")
+                        continue
                     if kind in ("store_daily_report","store_menu_settings","store_pos_menu") and index == 0:
                         for label, value, unit, category in view.get("weekday_promotion_metrics", []):
                             metric(label, value, unit, "weekday_promotion:" + label,
@@ -271,7 +347,11 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False):
                                        f"simulation:{point['units']}:{key}",classification="scenario",basis=basis)
                     context = " ".join(e["text"] for e in excerpts[-2:])
                     for item in report_fields.supplemental(kind,row,context,clean,period,FIELDS):
-                        metric(*item)
+                        if kind == "store_pos_segments":
+                            dimension = "시간대별" if row.get("dimension") == "hour" else "요일별"
+                            metric(*item, basis=f"{clean(row.get('menu_name')) or '전체 메뉴'} · {dimension} POS · 환불 미반영")
+                        else:
+                            metric(*item)
                 for key, (label, unit) in FIELDS.items():
                     metric(label, row.get(key), unit, key)
                 for status, count in ({} if legacy_v2 else row.get("reservation_by_status") or {}).items():

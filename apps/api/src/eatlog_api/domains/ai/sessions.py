@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
-from .agent import respond
+from .agent import AnswerMode, respond
 from . import workflow
 from . import audit, report_commands
 from . import staff_customer_forms as forms
@@ -41,7 +41,7 @@ class NewMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_key: UUID
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
-    answer_mode: Literal["auto", "realistic", "balanced", "data", "analysis", "strategy", "creative"] = "auto"
+    answer_mode: AnswerMode = "auto"
     screen_context: ScreenContext | None = None
     form: forms.ReviewForm | forms.PhoneForm | workflow.CampaignInput | None = None
     report_choice_message_id: UUID | None = None
@@ -182,7 +182,7 @@ def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.curren
 
 
 def _crm_display(conn, account_id, session, messages):
-    """Resolve current CRM labels only on visible cards, after storage and report generation."""
+    """Resolve current CRM labels only for the authorized display, never model or report input."""
     if session["mode"] != "merchant":
         return
     from .merchant.extra_reads import crm_display_names
@@ -191,9 +191,9 @@ def _crm_display(conn, account_id, session, messages):
     ids = set()
     for message in messages:
         for index, view in enumerate(message.get("read_views") or []):
-            if view.get("kind") not in ("store_customers", "store_customer"):
+            if view.get("kind") not in ("store_customers", "store_customer", "store_customer_name_candidates"):
                 continue
-            data = view.get("data")
+            data = view.get("candidates") if view["kind"] == "store_customer_name_candidates" else view.get("data")
             refs = set()
             for row in data if isinstance(data, list) else [data]:
                 if isinstance(row, dict) and row.get("customer_ref"):
@@ -211,6 +211,36 @@ def _crm_display(conn, account_id, session, messages):
         views = message["read_views"]
         labels = {key: names[key] or "이름 미등록" for key in refs if key in names}
         views[index] = {**views[index], "display_labels": labels}
+        view = views[index]
+        field = "answer" if "answer" in message else "content"
+        if len(refs) != 1 or not isinstance(message.get(field), str):
+            continue
+        name = names.get(next(iter(refs)))
+        if not name:
+            continue
+        if view["kind"] == "store_customer" and view.get("selected"):
+            count = view["data"].get("visit_count")
+            message[field] = (f"{name} 고객의 확인된 방문은 {count}회입니다."
+                              if isinstance(count, int) else f"{name} 고객의 상세 정보와 방문 이력입니다.")
+        elif (view["kind"] == "store_customer_name_candidates" and view.get("total") == 1
+              and "".join(name.split()).casefold() == "".join((view.get("page_query") or "").split()).casefold()
+              and message[field].startswith("해당 고객")):
+            message[field] = name + " 고객" + message[field][len("해당 고객"):]
+
+
+def _report_turn(raw, used):
+    """Match a pending analysis to the same presentation and digest on replay."""
+    from .conversation_reports import GROUPS
+    from .report_fields import SOURCES
+    display = presentation.visible(raw)
+    if used:
+        display["_report_tools"]=used
+    kept=display.get("read_views") or []
+    hidden=[v for v in raw.get("read_views") or [] if v not in kept
+            and (v["kind"] in GROUPS or v["kind"] in SOURCES or v["kind"]=="external_references")]
+    if hidden:
+        display["_report_views"]=hidden
+    return display
 
 
 def visible_history(conn, session_id, account, *, permissions=None, analysis_only=False):
@@ -275,20 +305,10 @@ def visible_history(conn, session_id, account, *, permissions=None, analysis_onl
             ).fetchone()
             result["custom_title"] = record["title"] if record else None
     report_tools = [row.pop("_report_tools",None) for row in messages]
-    visible = [presentation.visible(row) for row in messages]
+    visible = [_report_turn(row,used) if analysis_only and session["mode"]=="merchant"
+               else presentation.visible(row) for row,used in zip(messages,report_tools)]
     if not analysis_only:
         _crm_display(scope, account["id"], session, visible)
-    if analysis_only and session["mode"]=="merchant":
-        from .conversation_reports import GROUPS
-        from .report_fields import SOURCES
-        for raw,display,used in zip(messages,visible,report_tools):
-            if used:display["_report_tools"]=used
-            # Card selection is presentational. Only reportable projections from
-            # the same authorized turn are available to the private converter.
-            kept=display.get("read_views") or []
-            hidden=[v for v in raw.get("read_views") or [] if v not in kept
-                    and (v["kind"] in GROUPS or v["kind"] in SOURCES or v["kind"]=="external_references")]
-            if hidden:display["_report_views"]=hidden
     return {"session": result, "messages": visible}
 
 
@@ -567,12 +587,15 @@ def send_message(session_id: UUID, data: NewMessage,
                         observed_at = conn.execute("SELECT now() AS at").fetchone()["at"]
                         messages.extend([
                             {"sequence":next_sequence,"role":"user","content":data.message,"created_at":observed_at},
-                            {"sequence":next_sequence+1,"role":"assistant","content":response.get("analysis_text","조회 결과를 확인했습니다."),
-                             "created_at":observed_at,"read_views":result["read_views"],"_report_tools":result["tools_used"]}])
+                            _report_turn({"sequence":next_sequence+1,"role":"assistant","content":response.get("analysis_text","조회 결과를 확인했습니다."),
+                             "created_at":observed_at,"read_views":result["read_views"],
+                             "_display_tools":result.get("_display_tools")},result["tools_used"])])
                     progress.emit(report_commands.TOOL, "started")
                     card, answer = report_artifacts.save_request(conn, session_id, account["id"],
                         session["store_id"], messages, required, actions, plan)
                     file_details = {k:card.pop(k) for k in ("filename","created_at") if k in card}
+                    if response.get("report_with_reads") and response.get("analysis_text"):
+                        answer = response["analysis_text"].rstrip() + "\n\n" + answer
                     response.update(report_card=card, answer=answer)
                 response.pop("report_command",None)
             if len(captured) == 1 and len(result.get("confirmations", [])) == 1:
@@ -649,7 +672,7 @@ def stream_message(session_id: UUID, data: NewMessage,
 @router.post("/{session_id}/report/{fmt}")
 def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx", "json"],
                     account: Annotated[dict, Depends(auth.current_account)], use_saved_evidence: bool = False, metadata: bool = False):
-    from . import report_artifacts
+    from . import report_artifacts, report_commands
 
     # The shared authorization service uses PostgreSQL row locks. Keep that
     # transaction separate from the strictly read-only report data snapshot.
@@ -665,11 +688,16 @@ def download_report(session_id: UUID, store_id: UUID, fmt: Literal["pdf", "docx"
         history = visible_history(conn, session_id, account, permissions=permissions, analysis_only=True)
         if not history["messages"]:
             raise HTTPException(409,detail={"code":"AI_REPORT_EMPTY"})
-        name = conn.execute("SELECT name FROM stores WHERE id=%s",(store_id,)).fetchone()["name"]
     try:
         with auth.connection() as conn, conn.transaction():
-            return report_artifacts.save(conn, session_id, account["id"], store_id, name,
-                                         history["messages"], required, actions, fmt, use_saved_evidence,metadata=metadata)
+            plan = report_commands.SaveRequest(target="current_analysis", selection="explicit", formats=[fmt])
+            card, _ = report_artifacts.save_request(conn, session_id, account["id"], store_id,
+                history["messages"], required, actions, plan, fallback=use_saved_evidence)
+            if metadata:
+                return card
+            file = conn.execute("""SELECT filename,content FROM crm_ai_saved_report_files
+                WHERE report_id=%s AND format=%s""", (card["report_id"],fmt)).fetchone()
+            return report_artifacts.file_response(file,fmt)
     except HTTPException:
         raise
     except Exception as exc:

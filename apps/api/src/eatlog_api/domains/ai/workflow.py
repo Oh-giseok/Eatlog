@@ -264,14 +264,15 @@ def selected_offer(message, prior):
     if not prior:
         return None
     ordinals={"첫":1,"한":1,"두":2,"세":3,"네":4}
-    matches=re.findall(r"(?<!\d)([첫한두세네]|\d{1,2})\s*번(?:째|안|으로|을|의|\s|$)",message)
+    matches=re.findall(r"(?<!\d)([첫한두세네]|\d{1,2})\s*(?:번(?:째|안)?|안)(?=으로|을|의|과|와|이랑|은|도|만|[^\w]|$)",message)
     if not matches:
         return None
     if len(matches)!=1:
         return {}
     token=matches[0]
     index=(int(token) if token.isdigit() else ordinals[token])-1
-    options=prior.get("options",[])
+    from .business_decision import owner_options
+    options=owner_options(prior)
     if not 0<=index<len(options):
         return {}
-    return options[index]
+    return options[index][1]

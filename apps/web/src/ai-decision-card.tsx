@@ -10,12 +10,15 @@ type Decision = {
   registered_price?:string;
   item_scope?:{units:string;orders:number|null;period?:{start_date:string;end_date:string}};
   catalog_reference?:{product:string;match:'same_spec'|'same_name'|'similar_name';stores:number;test_stores:number;
-    low:number;high:number;mean:number;median:number;own_to_median:number};
+    low:number;high:number;mean:number;median:number;own_to_mean?:number;own_to_median:number};
   selected_index?:number|null;
   market_sample?:{area:string;mean:number;median:number;low:number;high:number;own?:string;
     difference?:number;difference_pct?:number;rows:{month:string;unit:string;seller:string;price:number;reference?:number}[]};
   discount_test?:{percent:string;required_multiple:string|null;basis:string};
   reference_stress?:{baseline_units:string;minimum_units:string;basis:string};
+  growth_goal?:{target:string;difference:string;percent:string;period:{start_date:string;end_date:string};
+    execution?:{calendar_days:number;daily_gap_krw:number;paid_orders?:number;
+      extra_krw_per_order_if_count_fixed?:number;extra_orders_if_net_per_order_fixed?:number}};
   menu?:string;scenario?:{scenarios:Point[];required_units:string|null;cost_assumption?:string};
   price_change?:{effective_price:string;price_change_pct:string|null};
   options:Option[];recommendation?:string;reason:string;basis:string;
@@ -39,31 +42,52 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
   const buckets=scope?.buckets?.map(v=>scope.dimension==='hour'?v+'시':'월화수목금토일'[v-1]).join('·');
   const sample=data.market_sample;
   const catalog=data.catalog_reference;
+  const average=catalog?.own_to_mean!=null;
+  const basis=average?'평균 가격':'중앙값';
   const item=data.item_scope;
+  const goal=data.growth_goal;
+  const hurdles=goal?.execution;
   const selected=options.findIndex((o,i)=>!o.blocked && (data.selected_index==null ? o.action===data.recommendation : data.selected_index===i+1));
   const order=options.map((_,i)=>i).sort((a,b)=>Number(b===selected)-Number(a===selected));
   return <>
+  {goal && hurdles?.calendar_days && <section className="eatlog-ai-read-card eatlog-ai-options eatlog-ai-summary">
+    <strong>순결제액 {goal.percent}% 성장 목표</strong>
+    <div className="eatlog-ai-figures">
+      <div>목표 금액<b>{amount(goal.target,'원')}</b></div>
+      <div>추가 필요액<b>{amount(goal.difference,'원')}</b></div>
+      <div>하루 평균 추가액<b>{amount(hurdles.daily_gap_krw,'원')}</b></div>
+    </div>
+    <small>{goal.period.start_date} ~ {goal.period.end_date} · 같은 기간 {hurdles.calendar_days}일 기준</small>
+    {hurdles.paid_orders != null && <>
+      <strong>목표를 달성하는 두 가지 가정</strong>
+      <div>결제 완료 주문 {amount(hurdles.paid_orders,'건')} 유지 시 건당 <b>{amount(hurdles.extra_krw_per_order_if_count_fixed,'원')} 추가</b></div>
+      <div>건당 순액 유지 시 주문 <b>최소 {amount(hurdles.extra_orders_if_net_per_order_fixed,'건')} 추가</b></div>
+      <small>주문과 결제·환불 대상이 같다고 가정한 별도 계산입니다.</small>
+    </>}
+  </section>}
   {(catalog || item) && <section className="eatlog-ai-read-card eatlog-ai-options eatlog-ai-summary">
-    <strong>{data.menu || '메뉴'} · 판단 근거</strong>
+    <strong>{data.menu || '메뉴'} · {catalog?'등록가 비교':'판매 현황'}</strong>
+    {catalog && <>
+      <div className="eatlog-ai-benchmark">
+        <div>우리 매장<b>{amount(data.registered_price,'원')}</b></div>
+        <div>{catalog.stores}곳 {basis} <b>{amount(average?catalog.mean:catalog.median,'원')}</b></div>
+        <strong>{basis}의 {amount(catalog.own_to_mean??catalog.own_to_median,'배')}</strong>
+      </div>
+      <small>{catalog.product} · {catalog.match==='same_spec'?'등록 조건 일치':catalog.match==='same_name'?'같은 이름':'유사한 이름'}
+        {catalog.test_stores>0 ? ' · 가상 비교 자료 (테스트 '+catalog.test_stores+'곳 포함)' : ' · 등록가 표본'} · 지역 시세 아님</small>
+    </>}
     {item && <div className="eatlog-ai-figures">
-      {data.registered_price!=null && <div>등록가<b>{amount(data.registered_price,'원')}</b></div>}
+      {!catalog && data.registered_price!=null && <div>등록가<b>{amount(data.registered_price,'원')}</b></div>}
       <div>판매 수량<b>{amount(item.units,'개')}</b></div>
       <div>메뉴 주문<b>{amount(item.orders,'건')}</b></div>
     </div>}
     {item && <small>{item.period && item.period.start_date+' ~ '+item.period.end_date+' · '}POS 기준 · 환불 미반영</small>}
     {catalog && <>
-      <div className="eatlog-ai-benchmark">
-        <b>{amount(catalog.own_to_median,'배')}</b>
-        <div>우리 등록가 / 표본 중앙값<br/>중앙값 {amount(catalog.median,'원')} · {catalog.stores}곳</div>
-      </div>
-      <small>{catalog.test_stores>0 && <b>테스트 매장 {catalog.test_stores}곳 포함 · 가상 비교 자료<br/></b>}
-        {catalog.product} · {catalog.match==='same_spec'?'등록 설명과 단위 일치':catalog.match==='same_name'?'같은 이름':'유사한 이름'} · 지역 시세 아님</small>
-      {data.reference_stress && <div>중앙값에 팔 경우 매출 유지에 <b>{amount(data.reference_stress.minimum_units,'개')}</b> 필요
-        <small> (기존 {amount(data.reference_stress.baseline_units,'개')}, 동일 구성 가정)</small></div>}
-      <details><summary>표본 범위와 계산 기준</summary>
-        <div>등록가 {amount(catalog.low,'원')} ~ {amount(catalog.high,'원')} · 평균 {amount(catalog.mean,'원')}</div>
-        {data.reference_stress && <div>{data.reference_stress.basis}</div>}
-        <div>실제 제공 구성과 결제 가격은 확인되지 않았습니다.</div>
+      <details><summary>가격 범위와 매출 유지 조건</summary>
+        <div>등록가 {amount(catalog.low,'원')} ~ {amount(catalog.high,'원')}{!average && ' · 평균 '+amount(catalog.mean,'원')}</div>
+        {data.reference_stress && <div>같은 구성으로 {basis}에 팔 때 매출 유지에 필요한 수량
+          <b> {amount(data.reference_stress.baseline_units,'개')} → 최소 {amount(data.reference_stress.minimum_units,'개')}</b>
+          <small>등록가 기준 가정이며 권장 가격은 아닙니다.</small></div>}
       </details>
     </>}
   </section>}
@@ -75,7 +99,6 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
         : '판매량 증가만으로 기존 양의 매출 유지 불가'}</strong>
       <small>{data.discount_test.basis}</small>
     </>}
-    {data.selected_index===0 && <small>아래 대안은 검토용이며 선택된 추천안은 없습니다.</small>}
     {price && <>
       <small>{period && period.start_date+' ~ '+period.end_date} {buckets}</small>
       <strong>실효가 {amount(price.effective_price,'원')} · {amount(price.price_change_pct,'%')}</strong>
@@ -95,10 +118,10 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
       </>}
       <small>{data.basis}</small>
     </>}
-    {order.map(i=>{
+    {order.map((i,rank)=>{
       const o=options[i];
       return <details className={'eatlog-ai-option'+(selected===i?' chosen':'')} key={i} open={selected===i}>
-      <summary><span><b>{i+1}안</b>{o.action}{selected===i && (o.scope==='pilot'?' · 조건부 시험':' · 추천')}</span></summary>
+      <summary><span><b>{rank+1}안</b>{o.action}{selected===i && (o.scope==='pilot'?' · 조건부 시험 추천':' · 추천')}</span></summary>
       <div><b>기대 효과</b>{o.benefit_hypothesis}</div>
       <div><b>비용과 위험</b>{o.cost_or_risk}</div>
       {o.opportunity_cost && <div><b>포기하는 기회</b>{o.opportunity_cost}</div>}

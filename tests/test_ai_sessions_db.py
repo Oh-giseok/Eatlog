@@ -49,6 +49,73 @@ class AISessionDBTests(unittest.TestCase):
         client.cookies.set(auth.COOKIE, self.tokens[account_id])
         return client
 
+    def test_cumulative_chat_save_updates_formats_preserves_old_link(self):
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),
+                         "request_key":str(uuid4())}).json()["id"]
+        listing = f"/stores/{self.store}/crm/ai-conversations/records/{sid}/artifacts"
+
+        def ask(message, **result):
+            if "report_command" in result:
+                result["report_request"] = {"target":"current_analysis","selection":"explicit",
+                                            "formats":[result.pop("report_command")]}
+                result["tools_used"] = ["save_conversation_report"]
+            with patch("eatlog_api.domains.ai.sessions.respond", return_value={
+                    "tools_used":[], "answer":"방문 기록과 운영 시간을 비교해 보세요.", **result}):
+                response = owner.post(f"/ai/sessions/{sid}/messages",json={
+                    "message":message,"request_key":str(uuid4())})
+                self.assertEqual(response.status_code,201,response.text)
+                return response.json().get("report_card")
+
+        ask("매출 분석", tools_used=["store_recorded_payments"], read_views=[{
+            "kind":"store_recorded_payments","period":{"start_date":"2026-11-17","end_date":"2026-12-16"},
+            "current":[{"currency":"KRW","paid_amount":"2110000","refund_amount":"160000","net_amount":"1950000"}],
+            "previous":[],"previous_start":"2026-10-18","previous_end":"2026-11-17"}])
+        old = ask("PDF 저장",report_command="pdf")
+        ask("Word",report_command="docx")
+        url = listing+"/"+old["report_id"]+"/pdf"
+        original = owner.get(url).content
+        self.assertTrue(original.startswith(b"%PDF"))
+        ask("매출을 30% 증가시키려면?", answer="메뉴 구성을 바꿔 추가 주문을 시험하세요.")
+        new = ask("PDF 저장",report_command="pdf")
+        self.assertNotEqual(new["report_id"], old["report_id"])
+        self.assertEqual(set(new["formats"]), {"pdf","docx"})
+        self.assertEqual(owner.get(url).content, original)
+        self.assertEqual(ask("PDF 저장",report_command="pdf")["report_id"],new["report_id"])
+        files = owner.get(listing).json()
+        self.assertEqual(len(files), 2)
+        self.assertEqual({row["format"] for row in files}, {"pdf","docx"})
+        self.assertEqual({row["report_id"] for row in files}, {new["report_id"]})
+        archived = owner.get(listing,params={"report_id":old["report_id"]}).json()
+        self.assertEqual(len(archived)+len(files),4)
+        self.assertNotEqual(archived[0]["report_title"],files[0]["report_title"])
+        search = f"/stores/{self.store}/crm/ai-conversations/artifacts"
+        self.assertEqual(owner.get(search,params={"q":archived[0]["filename"]}).json(),[])
+        for row in files:
+            self.assertIn("매출 30% 성장 전략 보고서",row["filename"])
+            self.assertIn(row["report_title"],row["filename"])
+        from io import BytesIO
+        from pypdf import PdfReader
+        pdf = PdfReader(BytesIO(owner.get(listing+"/"+new["report_id"]+"/pdf").content))
+        text = " ".join(p.extract_text() for p in pdf.pages)
+        self.assertIn("585,000원",text)
+        self.assertIn("메뉴 구성을",text)
+        self.assertIn("01",text)
+        self.assertIn("02",text)
+        with psycopg.connect(self.dsn) as conn:
+            def saved(card):
+                return conn.execute("SELECT report_payload FROM crm_ai_saved_reports WHERE id=%s",
+                                    (card["report_id"],)).fetchone()[0]
+            first=saved(old)
+            self.assertEqual(saved(new)["chapters"][0]["content"],first)
+            ask("매출을 30% 증가시키려면?",answer="단체 주문 사전 접수를 시험하세요.")
+            latest=ask("PDF 저장",report_command="pdf")
+            parts=saved(latest)["chapters"]
+            self.assertEqual(len(parts),2)
+            self.assertEqual(parts[0]["content"],first)
+            self.assertNotIn("메뉴 구성을",json.dumps(saved(latest),ensure_ascii=False))
+            self.assertIn("단체 주문",json.dumps(parts[1],ensure_ascii=False))
+
     def test_chat_report_formats_share_snapshot_and_open_without_regeneration(self):
         from eatlog_api.domains.ai import conversation_reports as reports
         from test_ai_conversation_reports import sample
@@ -151,27 +218,36 @@ class AISessionDBTests(unittest.TestCase):
         with patch.object(reports,"compose",return_value=sample()[1]):
             response = owner.post(f"/ai/sessions/{sid}/report/json",params={"store_id":str(self.store)})
             self.assertEqual(response.status_code,200)
-        self.assertEqual(len(owner.get(listing).json()),4)
+        latest = owner.get(listing).json()
+        self.assertEqual(len(latest),3)
+        self.assertEqual({f["format"] for f in latest},{"pdf","docx","json"})
+        self.assertEqual(len({f["report_id"] for f in latest}),1)
+        self.assertNotEqual(latest[0]["report_id"],files[0]["report_id"])
+        self.assertEqual(len({f["report_title"] for f in latest}),1)
+        self.assertIn("방문",latest[0]["report_title"])
+        self.assertEqual(owner.get(listing,params={"report_id":files[0]["report_id"]}).json(),files)
         with patch("eatlog_api.domains.ai.sessions.respond",return_value={
                 "answer":"저장 의도","tools_used":["save_conversation_report"],"report_request":{
                 "selection":"all","target":"previous_report","formats":[]}}):
             old_version = ask("새로 본 내용은 빼고 전에 묶어 놓은 거, 세 종류 한 벌로 부탁할게")
             self.assertEqual(old_version["report_card"]["report_id"], files[0]["report_id"])
-            self.assertEqual(len(owner.get(listing).json()),4)
+            self.assertEqual(owner.get(listing).json(),latest)
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={"answer":"후속 분석입니다.","tools_used":[]}):
+            ask("방문 추이도 분석해줘")
         history_before_failure = owner.get(path).json()["messages"]
         with patch("eatlog_api.domains.ai.sessions.respond",return_value={
                 "answer":"저장 요청","tools_used":["save_conversation_report"],"report_command":"pdf"}), patch(
                 "eatlog_api.domains.ai.report_files.render",side_effect=ValueError("failed render")):
             failed = owner.post(path,json={"message":"PDF로 저장해 줘.","request_key":str(uuid4())})
         self.assertGreaterEqual(failed.status_code,500)
-        self.assertEqual(len(owner.get(listing).json()),4)
+        self.assertEqual(owner.get(listing).json(),latest)
         self.assertEqual(owner.get(path).json()["messages"],history_before_failure)
         from fastapi import HTTPException
         with patch("eatlog_api.domains.ai.sessions.respond",side_effect=HTTPException(503,detail={"code":"AI_UNAVAILABLE"})):
             ambiguous = owner.post(path,json={"message":"그러면 그쪽 것도 부탁할게","request_key":str(uuid4())})
             self.assertEqual(ambiguous.status_code,503)
         self.assertEqual(owner.get(path).json()["messages"],history_before_failure)
-        self.assertEqual(len(owner.get(listing).json()),4)
+        self.assertEqual(owner.get(listing).json(),latest)
 
     def test_history_header_uses_persisted_manual_title(self):
         owner = self.client(self.owner)
@@ -336,7 +412,11 @@ class AISessionDBTests(unittest.TestCase):
                     self.assertTrue(all("content" not in row for row in files))
                     add_turn([{"action": "publish_policy", "execution_available": False}])
                     self.assertEqual(save("pdf").status_code, 200)
-                    self.assertEqual(len(owner.get(listing).json()), 4)
+                    latest = owner.get(listing).json()
+                    self.assertEqual(len(latest),3)
+                    self.assertEqual({f["format"] for f in latest},{"pdf","docx","json"})
+                    self.assertEqual(len({f["report_id"] for f in latest}),1)
+                    self.assertNotEqual(latest[0]["report_id"],report_id)
                 if removal == "manual":
                     self.assertEqual(owner.delete(source).status_code, 204)
                 else:
@@ -348,7 +428,7 @@ class AISessionDBTests(unittest.TestCase):
                     for table, column in (("ai_sessions", "id"), ("ai_messages", "session_id")):
                         self.assertEqual(conn.execute(f"SELECT count(*) FROM {table} WHERE {column}=%s", (sid,)).fetchone()[0], 0)
                 with patch.object(reports, "get_report", side_effect=AssertionError("read generated report")):
-                    self.assertEqual(len(owner.get(listing).json()), 4)
+                    self.assertEqual(owner.get(listing).json(),latest)
                     for fmt, content in originals.items():
                         path = f"{listing}/{report_id}/{fmt}"
                         self.assertEqual(owner.get(path).content, content)
@@ -625,6 +705,8 @@ class AISessionDBTests(unittest.TestCase):
         with patch.object(httpx.Client,"post",respond),patch.object(external_search,"search",return_value=evidence) as search:
             result=client.post(path,json=body)
             self.assertEqual(result.status_code,201,result.text)
+            self.assertIn("입구에 안내판",result.json()["answer"])
+            self.assertEqual(result.json()["report_card"]["kind"],"saved")
             reply=client.post(path,json={"request_key":str(uuid4()),"message":"뒤에 참고했던 곳 이름이랑 주소도 다시 볼 수 있을까?"})
             self.assertEqual(reply.status_code,201,reply.text)
             self.assertEqual(reply.json()["read_views"][-1]["data"][0]["url"],"https://example.org/event")

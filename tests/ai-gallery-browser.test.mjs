@@ -24,8 +24,13 @@ function appFixture(path,method) {
    if(path.endsWith('/messages'))return {session:{id:'customer-session',mode:'customer',store_id:null},messages:[
      {id:'u',role:'user',sequence:1,content:'검색',display_at:'2030-12-10T00:05:00Z'},
      {id:'a',role:'assistant',sequence:2,content:'현재 2인 기준 웨이팅 없이 바로 입장하실 수 있어요.',display_at:'2030-12-10T06:42:00Z',
-      read_views:[{kind:'public_waitlist_policy',detail_code:'WALK_IN',party_size:2,store_name:'검증 매장',store_id:'fixture-store'}]},
-     {id:'legacy',role:'assistant',sequence:3,content:'이전 답변'}]};
+      read_views:[{kind:'public_waitlist_policy',detail_code:'WALK_IN',party_size:2,store_name:'검증 매장',store_id:'fixture-store'},
+        {kind:'my_visits',visits:[[],[{amount:25000,currency:'KRW'}]].map((personal_payments,i)=>({visit_id:'v'+i,store_name:'검증 식당',visited_at:'2030-12-10T00:05:00Z',personal_payments}))},
+        {kind:'my_reservations',reservations:[{reservation_id:'r1',store_name:'검증 식당',scheduled_start:'2030-12-10T00:05:00Z',party_size:2,status:'confirmed'}]},
+        {kind:'my_waitlist',entries:[{entry_id:'q1',store_name:'검증 식당',status:'waiting',position:3,teams_ahead:2}]}]},
+     {id:'legacy',role:'assistant',sequence:3,content:'이전 답변',
+      store_cards:Array.from({length:20},(_,i)=>({id:'local-'+i,name:'검수 식당 '+(i+1),
+        address:'검수로 '+i+' (테스트 주소)',source:'eatlog',booking_supported:true,menu:[]}))}]};
    return [];
  }
  if(path==='/api/auth/me')return {account:{id:'staff',display_name:'검수 직원',preferred_mode:'store',status:'active'},available_stores:[store]};
@@ -142,28 +147,43 @@ const appProbe=async()=>{
  if(doc.querySelectorAll('.eatlog-ai-send').length!==1)throw Error('expected one floating composer');
  const win=frame.contentWindow, originalFetch=win.fetch.bind(win);
  const answer='공개 사례와 매장 데이터를 확인했습니다.';
- let stream, finished=false;
+ let stream, sentMode, finished=false, detailRequest;
+ const crmRows=[{customer_ref:'first',status:'active',visit_count:2},{customer_ref:'second',status:'active',visit_count:5}];
  win.fetch=async (input,options)=>{
    if(String(input).endsWith('/messages/stream')){
+     sentMode=JSON.parse(options.body).answer_mode;
+     if(finished)detailRequest=JSON.parse(options.body);
      return new win.Response(new win.ReadableStream({start(controller){stream=controller}}),
        {headers:{'Content-Type':'text/event-stream'}});
    }
    if(finished && String(input).endsWith('/messages')){
+     if(detailRequest)return win.Response.json({session:{id:'test-session',mode:'merchant',store_id:'fixture-store'},messages:[
+       {id:'detail',role:'assistant',sequence:6,content:'가상둘 고객의 상세 정보와 방문 이력입니다.',
+         read_views:[{kind:'store_customer',data:crmRows[1],selected:true,visits:['reservation','waitlist','walk_in'].map((entry_channel,i)=>({visit_id:i,entry_channel,status:'completed',arrived_at:'2030-12-10T06:42:00Z'})),display_labels:{second:'가상둘'}}]}]});
      return win.Response.json({session:{id:'test-session',mode:'merchant',store_id:'fixture-store'},messages:[
        {id:'question',role:'user',sequence:3,content:'최신 사례',display_at:'2030-12-10T00:05:00Z'},
-       {id:'research',role:'assistant',sequence:4,content:answer,display_at:'2030-12-10T06:42:00Z',
+       {id:'research',role:'assistant',sequence:4,content:answer,applied_answer_mode:sentMode,display_at:'2030-12-10T06:42:00Z',
         read_views:[{kind:'get_own_store_operations',store:{name:'검수 매장',address:'검수 주소'},weekly_hours:[
         {weekday:0,kind:'open',starts_at:'09:00',ends_at:'18:00'},{weekday:0,kind:'break',starts_at:'12:00',ends_at:'13:00'}],
         hours_exceptions:[{service_date:'2030-12-25',is_closed:true}]},
+        {kind:'store_customers',data:crmRows,display_labels:{first:'가상하나',second:'가상둘'}},
         {kind:'external_references',data:[{url:'https://example.org/article',title:'공개 사례',excerpt:'테스트 행사'}]}]}]});
    }
    return originalFetch(input,options);
  };
+ for(const name of ['분석','창의','자동','전략']){
+   (await wait(()=>doc.querySelector('.eatlog-ai-mode-button:not(:disabled)'),'mode button')).click();
+   const choices=await wait(()=>doc.querySelector('[role=menuitemradio]')&&[...doc.querySelectorAll('[role=menuitemradio] strong')],'mode choices');
+   if(choices.map(b=>b.textContent).join(',')!=='자동 모드,분석 모드,전략 모드,창의 모드')throw Error('incorrect choices');
+   (await wait(()=>[...doc.querySelectorAll('[role=menuitemradio]')].find(b=>b.textContent.includes(name+' 모드')),'choose '+name)).click();
+   await wait(()=>doc.querySelector('.eatlog-ai-mode-button').textContent.includes(name+' 모드')&&!doc.querySelector('[role=menuitemradio]'),'selected '+name);
+ }
  const textarea=doc.querySelector('.eatlog-ai-composer textarea');
  Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set.call(textarea,'최근 외식 트렌드와 우리 매장 현황을 알려줘.');
  textarea.dispatchEvent(new win.Event('input',{bubbles:true}));
  (await wait(()=>doc.querySelector('.eatlog-ai-send:not(:disabled)'),'research send')).click();
  await wait(()=>stream,'research SSE');
+ if(sentMode!=='strategy')throw Error('incorrect mode on stream '+sentMode);
  const send=(event,data)=>stream.enqueue(new TextEncoder().encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));
  for(const [tool,message] of [['external_public_search','최신 외부 정보를 확인하고 있습니다.'],['research_store_data','매장 데이터를 분석하고 있습니다.']]){
    send('progress',{stage:'started',tool,message});
@@ -173,6 +193,7 @@ const appProbe=async()=>{
  send('result',{answer,session_id:'test-session',tools_used:[],read_views:[]});
  stream.close();
  await wait(()=>doc.querySelector('.eatlog-ai-bubble') && doc.body.innerText.includes(answer),'research answer');
+ if(!doc.querySelector('.eatlog-ai-answer-mode')?.textContent.includes('전략 모드'))throw Error('restored mode');
  for(const width of [375,768,1440]){
    frame.style.width=width+'px';await delay();
    const card=doc.querySelector('.eatlog-ai-store-hours');
@@ -252,6 +273,24 @@ const appProbe=async()=>{
  doc.querySelector('[role="dialog"] button[type="submit"]').click();
  await wait(()=>!doc.querySelector('[role="dialog"]') && doc.querySelector('li')?.textContent.includes('검수 제목'),'history title saved');
  if(header()!=='EatLog 매장 AI')throw Error('history rename changed header');
+ const crmButtons=doc.querySelectorAll('.eatlog-ai-person-result .eatlog-ai-select-button');
+ if(crmButtons.length!==2)throw Error('missing CRM selection');
+ stream=null;
+ crmButtons[1].click();
+ await wait(()=>stream,'CRM detail stream');
+ if(detailRequest.screen_context.selected_customer_ref!=='second'||JSON.stringify(detailRequest).includes('가상둘'))throw Error('CRM selection scope');
+ send('result',{answer:'상세 정보',session_id:'test-session',tools_used:['store_customer'],read_views:[]});
+ stream.close();
+ await wait(()=>doc.body.innerText.includes('가상둘 고객의 상세')&&doc.body.innerText.includes('매장 고객 방문 이력'),'CRM detail');
+ const crmCard=doc.querySelector('.eatlog-ai-results .eatlog-ai-read-card');
+ if(!['예약','웨이팅','현장 입장'].every(label=>crmCard.innerText.includes(label))||/reservation|waitlist|walk_in|선택한 고객 참조|고객 선택 해제/.test(panel.innerText))throw Error('CRM translation');
+ for(const width of [375,1280]){
+   frame.style.width=width+'px';await delay();
+   const column=crmCard.closest('.eatlog-ai-response');
+   for(const node of [crmCard,column.querySelector('.eatlog-ai-open-screen'),column.querySelector('.eatlog-ai-bubble')]){
+     if(!node||Math.abs(node.getBoundingClientRect().width-column.getBoundingClientRect().width)>1)throw Error('CRM card width '+width);
+   }
+ }
  win.fetch=originalFetch;
  doc.querySelector('section[aria-label="EatLog 매장 챗봇"] [aria-label="챗봇 닫기"]').click();await delay();
  button('AI 대화 열기').click();await wait(()=>header()==='EatLog 매장 AI','reopened title');
@@ -285,6 +324,32 @@ const customerProbe=async()=>{
  for(let i=0;i<160 && !doc.querySelector('.eatlog-ai-message-time');i++)await pause();
  for(const width of [320,375,768,1440]){
    frame.style.width=width+'px';await pause();
+   for(const selector of ['[aria-label="AI 대화 메뉴"]','.eatlog-ai-plus']){
+     const button=doc.querySelector(selector);
+     button.click();await pause();
+     if(button.getAttribute('aria-expanded')!=='true')throw Error('open '+selector);
+     doc.querySelector('.eatlog-ai-message-time').click();await pause();
+     if(button.getAttribute('aria-expanded')!=='false')throw Error('close '+selector);
+   }
+   const records=[...doc.querySelectorAll('.eatlog-ai-read-card')];
+   const visits=records.find(c=>c.innerText.includes('내 방문')).querySelectorAll('.eatlog-ai-compact-entry');
+   if(visits.length!==2||visits[0].offsetHeight!==visits[1].offsetHeight)throw Error('visit height '+width);
+   if(!doc.body.innerText.includes('대기 3번째')||!doc.body.innerText.includes('내 앞 2팀'))throw Error('position');
+   for(const card of records){
+     const link=card.querySelector('.eatlog-ai-read-link');
+     if(!link||link.offsetWidth<card.clientWidth-36||link.innerText.includes('화면 열기'))throw Error('action '+width+' '+card.innerText);
+   }
+   const results=doc.querySelector('.eatlog-ai-store-results');
+   for(const count of [5,10,15,20]){
+     const cards=results.querySelectorAll('article');
+     const more=[...results.querySelectorAll('button')].find(b=>b.textContent==='더 보기');
+     if(cards.length!==count || !!more!==(count<20) || results.textContent.includes('테스트 주소')
+        || !cards[count-1].textContent.includes('검수 식당 '+count)
+        || !cards[count-1].querySelector('.eatlog-ai-store-ask'))throw Error('catalog '+width+' '+count);
+     if(more){more.click();await pause()}
+   }
+   results.querySelector('.eatlog-ai-collapse').click();await pause();
+   if(results.querySelectorAll('article').length!==5)throw Error('collapse '+width);
    const times=[...doc.querySelectorAll('.eatlog-ai-message-time')];
    const waiting=doc.querySelector('.eatlog-ai-read-card');
    if(!waiting?.innerText.includes('2인')||!waiting.innerText.includes('매장 상세보기')||waiting.innerText.includes('웨이팅 신청')||!doc.body.innerText.includes('바로 입장하실'))throw Error('walk-in card '+width);

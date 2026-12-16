@@ -2,7 +2,8 @@
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal
-from datetime import date
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 
 STATUS = {"confirmed":"확정", "admitted":"입장", "arrived":"도착", "cancelled":"취소",
@@ -154,21 +155,37 @@ def match_numbers(sentence, metrics, indices):
     return sorted(set(refs))
 
 
-def add_category_charts(report):
+def add_category_charts(report, *, include_other=True, include_menu=False):
     metrics = report["metrics"]
     groups = defaultdict(list)
     existing = {frozenset(c["indices"]) for c in report["charts"]}
     for i,m in enumerate(metrics):
         family,sep,_ = m["field"].partition(":")
-        if sep and not m["conflict"] and family not in {"reservation_share","menu_quantity","price_scenario","simulation","trial"}:
+        if family == "menu_quantity" and not include_menu:
+            continue
+        if not include_other and family not in ("segment", "catalog","reference_volume","menu_quantity"):
+            continue
+        if family == "segment":
+            # Separate sales and discounts even when both are in won.
+            family = "segment:" + m["field"].rsplit(":",1)[-1]
+        if sep and not m["conflict"] and family not in {"reservation_share","price_scenario","simulation","trial"}:
             groups[(family,m["unit"],str(m["period"]),m["source"],m["basis"],m["message"])].append(i)
-    for (family,unit,_,source,_,_),indices in groups.items():
+    for (family,unit,_,source,basis,_),indices in groups.items():
         if len(indices)<2 or frozenset(indices) in existing:continue
         if family=="reservation_status" and any(metrics[i]["field"].startswith("reservation_share:") for c in report["charts"] for i in c["indices"]):
             continue
-        indices.sort(key=lambda i:metrics[i]["field"])
-        title = {"arrival_hour":"시간대별 방문 건수","waitlist_status":"웨이팅 상태별 팀 수",
+        if family == "menu_quantity":
+            indices.sort(key=lambda i: -Decimal(metrics[i]["exact_value"]))
+        elif not family.startswith("segment:") and family != "catalog":
+            indices.sort(key=lambda i:metrics[i]["field"])
+        title = {"menu_quantity":"메뉴별 판매 수량","arrival_hour":"시간대별 방문 건수","waitlist_status":"웨이팅 상태별 팀 수",
+                 "catalog":"우리 매장과 등록 표본 비교",
+                 "reference_volume":"표본 비교 가격 적용 시 매출 유지 조건 · 동일 구성 가정",
+                 "segment:orders":"구간별 주문 건수", "segment:units":"구간별 판매 수량",
+                 "segment:item_amount":"구간별 주문 항목 금액", "segment:item_discount":"구간별 할인액",
                  "reservation_status":"예약 상태별 건수","visit_channel":"방문 유형별 건수"}.get(family,source+" 항목별 비교")
+        if family.startswith("segment:"):
+            title = title.replace("구간별","시간대별" if "시간대별 POS" in basis else "요일별")
         data = [{"label":metrics[i]["name"],"period":metrics[i]["period"],"value":metrics[i]["value"],
                  "exact_value":metrics[i]["exact_value"],"metric_index":i} for i in indices]
         report["charts"].append({"title":title,"type":"bar","labels":"name","unit":unit,"indices":indices,
@@ -219,6 +236,68 @@ def add_daily_comparisons(report, relevant):
                                  "periods":[p["period"] for p in points]})
 
 
+def comparison_insight(chart, metrics):
+    """One verifiable reading of the plotted observations, without causal inference."""
+    rows = [metrics[i] for i in chart["indices"]]
+    if [m["field"] for m in rows] == ["reference_volume:baseline_units","reference_volume:minimum_units"]:
+        return (f"기준 판매량 {Decimal(rows[0]['exact_value']):,f}개에서 최소 {Decimal(rows[1]['exact_value']):,f}개가 "
+                "필요합니다. 실제 수요 예측이나 권장 가격은 아닙니다.")
+    if len(rows) < 2 or any(m.get("classification") == "scenario" for m in rows):
+        return
+    def value(m):
+        return Decimal(m["exact_value"])
+    def amount(m):
+        n = format(value(m), ",f")
+        return (n.rstrip("0").rstrip(".") if "." in n else n) + ("원" if m["unit"]=="KRW" else m["unit"])
+    if rows[0]["field"] == "catalog:own" and rows[1]["field"] in ("catalog:median","catalog:mean") and value(rows[1]) > 0:
+        ratio = value(rows[0])/value(rows[1])
+        return f"{rows[0]['name']} {amount(rows[0])}은 표본 {'평균 가격' if rows[1]['field']=='catalog:mean' else '중앙값'} {amount(rows[1])}의 {ratio:,.2f}배입니다.\n{rows[0]['basis']}"
+    if chart["labels"] == "period" and len({m["field"] for m in rows}) == 1:
+        first,last = rows[0],rows[-1]
+        start,end = (m["period_bounds"]["start"] for m in (first,last))
+        if start and end and start < end:
+            return f"{first['name']} 비교 · {start[:10]} 기준 {amount(first)} → {end[:10]} 기준 {amount(last)}"
+    if chart["labels"] == "name" and len({m["field"].split(':')[0] for m in rows}) == 1:
+        high = max(rows,key=value)
+        if sum(value(m)==value(high) for m in rows)==1 and value(high)>0:
+            return f"표시된 항목 중 최댓값은 {high['name']} {amount(high)}입니다."
+
+
+def summarize_comparisons(report):
+    """Use the latest comparable snapshot when topic-level KPIs are missing."""
+    metrics = report["metrics"]
+    charts = report["charts"]
+    for chart in charts:
+        insight = comparison_insight(chart, metrics)
+        if insight:
+            chart["insight"] = insight
+    def priority(chart):
+        row = metrics[chart["indices"][0]]
+        field = row["field"]
+        return (-row["message"], field != "catalog:own", field.startswith("segment:") and not field.endswith(":item_amount"))
+    charts.sort(key=priority)
+    first = charts[0]
+    fields = [metrics[i]["field"] for i in first["indices"]]
+    summary = report["summary"]
+    if fields in (["catalog:own","catalog:median"],["catalog:own","catalog:mean"]) and first.get("insight"):
+        takeaway = first["insight"]
+    elif all(f.startswith("segment:") for f in fields):
+        same = [c for c in charts if metrics[c["indices"][0]]["message"] == metrics[first["indices"][0]]["message"]
+                and metrics[c["indices"][0]]["field"].startswith("segment:")]
+        takeaway = next((c["insight"] for c in same if c.get("insight")), f"기록이 있는 {len(fields)}개 구간을 비교했습니다.")
+        if any(metrics[c["indices"][0]]["field"].endswith(":item_amount") for c in same):
+            takeaway += " 주문 항목 금액은 환불과 주문 단위 혜택을 반영한 순결제액과 다를 수 있습니다."
+    elif first.get("insight") and summary.startswith("저장된 조회 결과에서"):
+        takeaway = first["insight"]
+    else:
+        return
+    if summary.startswith("저장된 조회 결과에서"):
+        report["summary"] = takeaway
+    elif fields[0]=="catalog:own" and takeaway not in summary:
+        report["summary"] = summary + "\n" + takeaway
+    report["limitations"] = [v for v in report["limitations"] if v != "판단에 사용할 주제별 집계가 부족합니다."]
+
+
 def structure(report, turns, topics, overview, material):
     metrics = report["metrics"]
     seen = {report["summary"]}
@@ -232,6 +311,9 @@ def structure(report, turns, topics, overview, material):
         sources = [s for s in report["sources"] if s.get("message")==message]
         counts = Counter()
         citations=material["conversation"][message-1].get("citations",{})
+        # The generated reference note already has a typed chart. It isn't model prose.
+        for note in material["conversation"][message-1].get("catalog_notes", []):
+            text = text.replace(note, "")
         for heading, body in sentences(text):
             referenced = {url for marker,url in citations.items() if marker in body}
             for marker in citations:
@@ -329,8 +411,7 @@ def structure(report, turns, topics, overview, material):
     if not metrics:
         report["limitations"] = [v for v in report["limitations"]
                                   if not v.startswith(("이 대화에 저장된 외부","판단에 사용할 주제별"))]
-    if overview or "방문" in topics:
-        add_category_charts(report)
+    add_category_charts(report, include_other=overview or "방문" in topics, include_menu="결제" in topics)
     add_sensitivity(report)
     add_daily_comparisons(report, set(eligible) if overview else set(mentions))
     # Keep confirmed zeros in the evidence table. A categorical chart with
@@ -348,13 +429,239 @@ def structure(report, turns, topics, overview, material):
         report["limitations"]=[v for v in report["limitations"] if v !=
             "해당 기간의 방문 표본만으로 장기 매출 추세나 고객별 소비 성향을 판정하기 어렵습니다."]
     if report["charts"]:
+        summarize_comparisons(report)
         report["limitations"] = [v for v in report["limitations"] if "그래프를 생략했습니다" not in v]
     report["limitations"] = list(dict.fromkeys(report["limitations"]))
     report["analysis_scope"] = [{"message":n,"metric_indices":[i for i,m in enumerate(metrics) if m["message"]==n],
                                  "source_urls":[s["url"] for s in report["sources"] if s.get("message")==n]}
                                 for n,_,_ in turns]
     report["quality_review"] = {"turns":coverage,"retained_passages":len(editorial)}
+    if "결제" in topics or any(m["source"] == "일별 운영 집계" for m in metrics):
+        daily_overview(report)
+    apply_growth_goal(report, turns)
+    organize_actions(report)
     validate(report)
+
+
+def calendar_span(metric):
+    """Normalize a local half-open midnight window and inclusive calendar dates."""
+    p = metric["period"]
+    zone = metric.get("timezone") or "Asia/Seoul"
+    if p.get("start_date") and p.get("end_date"):
+        return zone, p["start_date"], p["end_date"]
+    if p.get("period_start") and p.get("period_end"):
+        first, last = p["period_start"], p["period_end"]
+        if len(first) == len(last) == 10:
+            return zone, first, last
+        a,b = datetime.fromisoformat(first),datetime.fromisoformat(last)
+        if a.tzinfo and b.tzinfo:
+            a,b = a.astimezone(ZoneInfo(zone)),b.astimezone(ZoneInfo(zone))
+        if a.time() == b.time() == time.min:
+            return zone, str(a.date()), str(b.date()-timedelta(days=1))
+    return zone, tuple(sorted(p.items()))
+
+
+def apply_growth_goal(report, turns):
+    """Keep a requested relative change separate from observations and forecasts."""
+    report.pop("growth_goal", None)
+    result = growth_goal(turns, report["metrics"])
+    if not result:
+        return
+    goal, title, limitation = result
+    report["growth_goal"] = goal
+    if title:
+        report["report_title"] = title
+    if limitation:
+        report["limitations"].append(limitation)
+
+
+def growth_goal(turns, metrics):
+    """Shared user target calculation for the chat and saved report."""
+    fields = {
+        "매출": ("net_amount", "순결제액"), "순매출": ("net_amount", "순결제액"),
+        "순결제액": ("net_amount", "순결제액"), "결제액": ("paid_amount", "결제액"),
+        "예약": ("reservation_total", "예약 건수"), "방문": ("visit_count", "방문 건수"),
+        "재방문 고객": ("returning_customers", "재방문 고객 수"),
+        "환불액": ("refund_amount", "환불액"), "평균 대기시간": ("average_wait_minutes", "평균 대기시간"),
+    }
+    for message, request, _ in reversed(turns):
+        if request.count("%") != 1:
+            continue
+        match = re.search(r"(?<![가-힣])(" + "|".join(fields) +
+                          r")(?:\s*건수)?(?:을|를|이|가)?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(?:만큼\s*)?"
+                          r"(증가|성장|확대|늘리|늘릴|높이|올리|감소|절감|줄이|줄일|낮추)", request)
+        if (match and re.search(r"목표|전략|방법|려면|고 싶|계획|방안|하려|어떻게|시킬|할까", request)
+                and not re.search(r"했|됐|작년|지난해|전년|전월|전주", request)):
+            break
+    else:
+        return
+    subject, raw, action = match.groups()
+    field, label = fields[subject]
+    decrease = action in ("감소","절감","줄이","줄일","낮추")
+    rate = Decimal(raw)
+    if not rate or (decrease and rate > 100):
+        return
+    direction = "감축" if decrease else "성장"
+    title = f"{subject} {raw}% {direction} 전략 보고서" if message == turns[-1][0] else None
+    goal = dict(message=message, field=field, label=label,
+        percent=raw, direction=direction, source="user_target")
+    candidates = [(i,m) for i,m in enumerate(metrics) if m["field"] == field
+                  and m["period_role"] == "primary" and "date" not in m["period"]]
+    # Repeated readings of one period are usable only when they agree.
+    if (not candidates or any(m["conflict"] for _,m in candidates)
+            or len({(calendar_span(m), m["unit"], Decimal(m["exact_value"])) for _,m in candidates}) != 1):
+        return goal, title, f"{label} 기준 기간과 금액 또는 수량을 확정할 수 없어 목표 증감률만 표시합니다."
+    i, metric = candidates[-1]
+    base = Decimal(metric["exact_value"])
+    if base <= 0:
+        return goal, title, f"{label} 기준값이 양수가 아니어서 목표치를 계산하지 않았습니다."
+    target = base * (100 - rate if decrease else 100 + rate) / 100
+    if metric["unit"] in ("KRW", "건", "명", "개", "팀"):
+        target = target.to_integral_value(rounding="ROUND_FLOOR" if decrease else "ROUND_CEILING")
+    goal.update(metric_index=i, baseline=str(base), target=str(target),
+                difference=str(abs(target-base)), unit=metric["unit"], period=metric["period"])
+    return goal, title, None
+
+
+def organize_actions(report):
+    """Rank suggested checks separately from proposals quoted from the chat."""
+    actions = {}
+    for plan in report["strategies"]:
+        key = (re.sub(r"\s+", "", plan["action"]).rstrip(".!"), plan.get("check"))
+        if key not in actions:
+            actions[key] = plan
+        else:
+            for field in ("messages", "metric_indices", "source_urls"):
+                if field in plan:
+                    actions[key][field] = list(dict.fromkeys(actions[key].get(field, []) + plan[field]))
+    report["strategies"] = sorted(actions.values(), key=lambda p: p.get("next_period", False))
+    rank = 0
+    for plan in report["strategies"]:
+        if not plan.get("from_snapshot"):
+            continue
+        rank += 1
+        plan["priority"] = f"{rank}순위"
+        if plan.get("next_period"):
+            period = report.get("daily_overview")
+            days = (date.fromisoformat(period["end"])-date.fromisoformat(period["start"])).days+1 if period else None
+            plan["suggested_time"] = f"{days}일 후" if days else "다음 집계 기간 종료 후"
+        else:
+            plan.setdefault("suggested_time", "즉시" if rank == 1 else "이번 주")
+
+
+def daily_overview(report):
+    """Use one coherent daily snapshot. Leave ambiguous periods in the evidence tables."""
+    metrics = report["metrics"]
+    rows = defaultdict(dict)
+    scopes = set()
+    money = ("paid_amount", "net_amount", "refund_amount")
+    visits = ("visit_count", "visitor_count")
+    for i, m in enumerate(metrics):
+        if m["source"] != "일별 운영 집계" or m["field"] not in money + visits:
+            continue
+        if m["conflict"] or m["period_role"] != "primary":
+            return
+        scopes.add((m["message"], m["recorded_at"], m["basis"], m.get("timezone")))
+        day = None if "period_start" in m["period"] else m["period"].get("date")
+        if m["field"] in rows[day] or (m["field"] in money and m["unit"] != "KRW"):
+            return
+        rows[day][m["field"]] = i
+    if len(scopes) != 1 or None not in rows:
+        return
+    totals = rows.pop(None)
+    if not rows or not set(money) <= totals.keys():
+        return
+    period = metrics[totals["paid_amount"]]["period"]
+    if any(metrics[i]["period"] != period for i in totals.values()):
+        return
+    days = sorted(rows)
+    start, end = days[0], days[-1]
+    stop = str(period.get("period_end",""))
+    if (str(period.get("period_start",""))[:10] != start or
+            stop[:10] != (end if len(stop)==10 else str(date.fromisoformat(end)+timedelta(days=1))) or
+            (date.fromisoformat(end)-date.fromisoformat(start)).days+1 != len(days)):
+        return
+
+    def value(i):
+        return Decimal(metrics[i]["exact_value"])
+
+    paid, net, refund = (value(totals[k]) for k in money)
+    if paid <= 0 or min(net, refund) < 0 or paid != net + refund:
+        return
+    charts = []
+    covered = set()
+    def pair(fields, title):
+        active = [d for d in days if any(k in rows[d] and value(rows[d][k]) for k in fields)]
+        if not active or any(not set(fields) <= rows[d].keys() for d in active):
+            return []
+        for k in fields:
+            if k not in totals or sum(value(rows[d][k]) for d in active) != value(totals[k]):
+                return []
+        for k in fields:
+            indices = [rows[d][k] for d in active]
+            points = [dict(label=d, period=metrics[i]["period"], metric_index=i,
+                           value=metrics[i]["value"], exact_value=metrics[i]["exact_value"])
+                      for d, i in zip(active, indices)]
+            charts.append(dict(title=title, type="column", series=k, labels="period", indices=indices,
+                               unit=metrics[indices[0]]["unit"], data=points, periods=[p["period"] for p in points]))
+            covered.update(row[k] for row in rows.values() if k in row)
+            covered.add(totals[k])
+        return active
+
+    sales = pair(money[:2], "일별 결제액과 순결제액")
+    if not sales:
+        return
+    refunds = [d for d in days if "refund_amount" in rows[d] and value(rows[d]["refund_amount"])]
+    if sum(value(rows[d]["refund_amount"]) for d in refunds) == refund:
+        if len(refunds)>3:
+            refs = [rows[d]["refund_amount"] for d in refunds]
+            points = [dict(label=d, period=metrics[i]["period"], metric_index=i,
+                           value=metrics[i]["value"], exact_value=metrics[i]["exact_value"])
+                      for d,i in zip(refunds,refs)]
+            charts.append(dict(title="환불일별 환불액", type="bar", labels="period", indices=refs,
+                               unit="KRW", data=points, periods=[p["period"] for p in points]))
+        elif refunds:
+            charts[0]["insight"] = "환불일 기준   " + "   ·   ".join(
+                f'{d[5:]}   {value(rows[d]["refund_amount"]):,.0f}원' for d in refunds)
+        covered.update(row["refund_amount"] for row in rows.values() if "refund_amount" in row)
+        covered.add(totals["refund_amount"])
+    peak = max(sales, key=lambda d: value(rows[d]["net_amount"]))
+    if net > 0 and len(sales)>1 and all(value(rows[d]["net_amount"]) >= 0 for d in sales):
+        share = value(rows[peak]["net_amount"])*100/net
+        stamp = date.fromisoformat(peak)
+        report["summary"] = f"{stamp.month}월 {stamp.day}일 하루에 전체 순결제액의 {share:.1f}%가 기록됐습니다. " + report["summary"]
+
+    if all(set(visits) <= row.keys() for row in rows.values()):
+        active = pair(visits, "일별 방문 건수와 인원")
+        if active:
+            charts[-2]["insight"] = (f'{len(days)}일 중 방문 기록이 있는 날은 {len(active)}일입니다. '
+                                     f'방문 {value(totals["visit_count"]):,.0f}건 · 누적 {value(totals["visitor_count"]):,.0f}명')
+            if len(active)<len(days):
+                refs = [rows[d]["visit_count"] for d in days if d not in active]
+                report["strategies"].append(dict(title="방문 기록이 없는 날의 영업 여부 확인",
+                    action="휴무일을 제외하고 영업한 날의 POS 주문과 방문 기록을 대조하세요.",
+                    expected_effect="집계 누락과 실제 방문 감소를 구분할 수 있습니다.",
+                    indicator="영업일 중 방문 기록이 없는 날", rationale=f"{len(refs)}일", suggested_time="이번 주",
+                    messages=[metrics[refs[0]]["message"]], metric_indices=refs, from_snapshot=True))
+
+    # An inclusive date range may repeat the same totals in the payment view.
+    for i, m in enumerate(metrics):
+        if (m["source"]=="기록된 결제 현황" and m["period"]=={"start_date":start,"end_date":end}
+                and m["field"] in money and m["unit"]=="KRW" and not m["conflict"]
+                and m["period_role"]=="primary" and calendar_span(m)==calendar_span(metrics[totals["paid_amount"]])
+                and value(i)==value(totals[m["field"]])):
+            covered.add(i)
+    other = []
+    for chart in report["charts"]:
+        if (chart["type"]=="donut" and set(chart["indices"]) <= covered
+                and [metrics[i]["field"] for i in chart["indices"]]==["net_amount","refund_amount"]
+                and not any(c["type"]=="donut" for c in charts)):
+            chart["title"]=f"전체 결제액 {paid:,.0f}원의 구성"
+            charts.insert(2,chart)
+        elif not set(chart["indices"]) <= covered:
+            other.append(chart)
+    report["charts"] = charts + other
+    report["daily_overview"] = dict(start=start, end=end, covered=sorted(covered))
 
 
 def validate(report):

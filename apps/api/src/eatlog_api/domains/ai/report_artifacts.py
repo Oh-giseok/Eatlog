@@ -137,7 +137,7 @@ def verify_legacy_attribution(material, account, store):
             material["metrics"].append(m)
 
 
-def save_request(conn, session, account, store, messages, permissions, actions, plan):
+def save_request(conn, session, account, store, messages, permissions, actions, plan, *, fallback=False):
     """Resolve a model's relative selection against authorized server state in the turn transaction."""
     from .report_commands import SUPPORTED
     record = conn.execute("""SELECT r.id, s.name FROM crm_ai_conversation_records r
@@ -145,6 +145,8 @@ def save_request(conn, session, account, store, messages, permissions, actions, 
         AND r.store_id=%s FOR SHARE OF r""", (session, account, store)).fetchone()
     if not record or not messages:
         raise HTTPException(409, detail={"code":"AI_REPORT_EMPTY"})
+    # Serialize format carry-forward across different snapshots of the same record.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(record["id"]),))
     expected_id = None
     if plan.target == "previous_report":
         receipt = conn.execute("""SELECT t.response_json->'report_card' AS card, m.sequence
@@ -182,8 +184,27 @@ def save_request(conn, session, account, store, messages, permissions, actions, 
         fmt for fmt in SUPPORTED if plan.selection == "all" or fmt not in existing]
     if not formats:
         return {"kind":"list","current_only":True,"match_report":str(match["id"])}, "세 형식이 모두 저장되어 있습니다."
+    # A new cumulative edition supersedes the earlier files without breaking
+    # old chat links. Carry formats only from a verified prefix of this history.
+    prefix = None
+    if (not match or match["generation_revision"] != reports.REPORT_REVISION) and plan.target != "previous_report":
+        previous = conn.execute("""SELECT id,snapshot_digest,required_permissions,required_actions
+            FROM crm_ai_saved_reports WHERE conversation_record_id=%s AND id IS DISTINCT FROM %s
+            ORDER BY created_at DESC,id DESC LIMIT 1""",(record["id"],match["id"] if match else None)).fetchone()
+        if (previous and set(previous["required_permissions"]) <= set(permissions)
+                and set(previous["required_actions"]) <= set(actions)
+                and (cutoff := next((n for n in range(len(messages)-1,0,-1)
+                    if messages[n-1]["role"]=="assistant" and analysis_digest(messages[:n])==previous["snapshot_digest"]),None))):
+            check_scope(conn,account,store,previous["required_permissions"],previous["required_actions"])
+            prior_report = conn.execute("SELECT report_payload FROM crm_ai_saved_reports WHERE id=%s",
+                                        (previous["id"],)).fetchone()["report_payload"]
+            prefix = cutoff, prior_report
+            for prior in conn.execute("SELECT format FROM crm_ai_saved_report_files WHERE report_id=%s ORDER BY format",
+                                      (previous["id"],)):
+                if prior["format"] in SUPPORTED and prior["format"] not in formats:
+                    formats.append(prior["format"])
     files = [save(conn,session,account,store,record["name"],messages,permissions,actions,fmt,
-                  False,metadata=True) for fmt in formats]
+                  fallback,metadata=True,prefix=prefix) for fmt in formats]
     card = {"kind":"saved", **{key:files[0][key] for key in ("record_id","report_id","format","reused","refreshed")},
             "formats":formats, "analysis_sequence":messages[-1]["sequence"]}
     labels = {"pdf":"PDF","docx":"Word","json":"JSON"}
@@ -193,12 +214,37 @@ def save_request(conn, session, account, store, messages, permissions, actions, 
     else:
         answer = " · ".join(labels[f["format"]] + (" 기존 저장본 재사용" if f["reused"] else
                             " 최신 버전 갱신" if f["refreshed"] else " 저장 완료") for f in files)
+    if prefix:
+        card["refreshed"] = True
+        answer = "기존 분석에 후속 내용을 반영해 " + " · ".join(labels[f] for f in formats) + " 최신본을 저장했습니다."
     card["filename"] = files[0]["filename"]
     card["created_at"] = files[0]["created_at"]
     return card, answer + " 저장된 보고서는 분석 리포트의 분석 산출물에서 확인하실 수 있습니다."
 
 
-def save(conn, session, account, store, name, messages, permissions, actions, fmt, fallback, *, metadata=False):
+def _edition(account,session,store,name,messages,material,prefix,fallback):
+    groups = reports.edition_groups(messages, material, prefix)
+    active = sorted(i for indices,_ in groups for i in indices)
+    if len(active) != len(messages):
+        material = reports.evidence([messages[i] for i in active], privacy_context=messages)
+    verify_legacy_attribution(material,account,store)
+    report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or bool(material["metrics"] or material["sources"] or reports.report_content.has_editorial_answer(material)))
+    if len(groups)>1:
+        chapters = []
+        for indices, prior in groups:
+            if prior is None:
+                part = reports.evidence([messages[i] for i in indices], privacy_context=messages)
+                verify_legacy_attribution(part,account,store)
+                prior = reports.get_report(account,session,store,name,part,use_saved_evidence=True)
+                if prior.get("growth_goal") and "metric_index" not in prior["growth_goal"]:
+                    prior = reports.with_goal_baseline(prior,report)
+            chapters.append({"indices":indices,"content":prior})
+        report = {**report, "chapters":chapters}
+    report = {**report,"active_messages":active}
+    return report
+
+
+def save(conn, session, account, store, name, messages, permissions, actions, fmt, fallback, *, metadata=False, prefix=None):
     record = conn.execute("""SELECT r.id FROM crm_ai_conversation_records r JOIN ai_sessions s
             ON s.id=r.source_session_id WHERE s.id=%s AND r.store_id=%s AND r.account_id=%s
             AND s.expires_at>now() FOR SHARE OF s,r""", (session,store,account)).fetchone()
@@ -226,7 +272,14 @@ def save(conn, session, account, store, name, messages, permissions, actions, fm
                 raise HTTPException(409, detail={"code":"AI_REPORT_RENDERER_OUTDATED"})
             report["previous_generation_revisions"] = list(dict.fromkeys([*previous,row["generation_revision"]]))
             verify_legacy_attribution(material,account,store)
-            reports.refresh_saved(report, material)
+            saved_title = report["report_title"]
+            if prefix and not report.get("chapters"):
+                rebuilt = _edition(account,session,store,name,messages,material,prefix,True)
+                report = {**rebuilt, "previous_generation_revisions":report["previous_generation_revisions"],
+                          "created_at":report["created_at"], "store_name":report["store_name"]}
+            else:
+                reports.refresh_saved(report, material)
+            report["report_title"] = saved_title
             conn.execute("UPDATE crm_ai_saved_reports SET generation_revision=%s,report_payload=%s,report_title=%s WHERE id=%s",
                          (reports.REPORT_REVISION,Jsonb(report),report["report_title"],report_id))
             for existing in conn.execute("SELECT format FROM crm_ai_saved_report_files WHERE report_id=%s ORDER BY format",(report_id,)).fetchall():
@@ -237,8 +290,13 @@ def save(conn, session, account, store, name, messages, permissions, actions, fm
             conn.execute("UPDATE crm_ai_saved_reports SET snapshot_digest=%s,required_permissions=%s,required_actions=%s WHERE id=%s",
                          (digest,permissions,actions,report_id))
     else:
-        verify_legacy_attribution(material,account,store)
-        report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or bool(material["metrics"] or material["sources"] or reports.report_content.has_editorial_answer(material)))
+        report = _edition(account,session,store,name,messages,material,prefix,fallback)
+        # Keep the latest topic. Disambiguate repeated subject titles without
+        # using raw chat text or changing a cached report shared across formats.
+        ordinal = conn.execute("""SELECT count(*)+1 AS n FROM crm_ai_saved_reports
+            WHERE conversation_record_id=%s""", (record["id"],)).fetchone()["n"]
+        if ordinal > 1:
+            report = {**report, "report_title": f"{report['report_title'][:60]} ({ordinal}차)"}
         report_id = uuid4()
         conn.execute("""INSERT INTO crm_ai_saved_reports(id,conversation_record_id,snapshot_digest,
             generation_revision,report_title,report_payload,required_permissions,required_actions)
@@ -249,7 +307,7 @@ def save(conn, session, account, store, name, messages, permissions, actions, fm
                         (report_id,fmt)).fetchone()
     reused = bool(file and not refreshed)
     if not file:
-        title = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["report_title"]).strip(" .")[:70]
+        title = re.sub(r"[^가-힣a-zA-Z0-9 %_.()-]", "", report["report_title"]).strip(" .")[:70]
         store_name = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["store_name"]).strip(" .")[:50]
         day = report["created_at"][:10].replace("-", "")
         filename = f"EatLog_{store_name}_{title}_{day}.{fmt}"

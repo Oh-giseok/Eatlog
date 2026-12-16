@@ -69,21 +69,42 @@ def get_reservation_lookup() -> ReservationLookup:
     return lambda account_id: list_customer_reservations(account_id, hide_dismissed=True)
 
 
-def load_booking_policy(store_id: UUID) -> BookingPolicy:
-    with auth.connection() as conn:
-        policies = conn.execute(
-            """SELECT p.occupancy_minutes AS reservation_duration_minutes,
+def _public_policies(conn, store_ids):
+    return conn.execute(
+            """SELECT p.store_id, p.occupancy_minutes AS reservation_duration_minutes,
                       p.slot_minutes AS reservation_interval_minutes,
                       p.no_show_grace_minutes AS reservation_grace_minutes,
                       -- 매장이 발행한 정책의 호출 유예시간을 쓴다(고정 10분 아님). 웨이팅을 받지 않으면 0.
                       CASE WHEN p.waitlist_enabled THEN p.waitlist_call_grace_minutes ELSE 0 END AS waitlist_call_grace_minutes
                FROM operating_policies AS p JOIN stores AS s ON s.id = p.store_id
-               WHERE p.store_id = %s AND s.status = 'active' AND s.is_published
+               WHERE p.store_id = ANY(%s::uuid[]) AND s.status = 'active' AND s.is_published
                  AND p.reservation_enabled
                  AND p.effective_from <= now() AND (p.effective_to IS NULL OR p.effective_to > now())
-               LIMIT 2""",
-            (store_id,),
+               """,
+            (store_ids,),
         ).fetchall()
+
+
+def bookable_store_ids(conn, store_ids):
+    grouped = {}
+    for row in _public_policies(conn, store_ids):
+        grouped.setdefault(row["store_id"], []).append(row)
+    supported = set()
+    for key, rows in grouped.items():
+        try:
+            _validated_policy(rows)
+        except (HTTPException, ValueError):
+            continue
+        supported.add(key)
+    return supported
+
+
+def load_booking_policy(store_id: UUID) -> BookingPolicy:
+    with auth.connection() as conn:
+        return _validated_policy(_public_policies(conn, [store_id]))
+
+
+def _validated_policy(policies):
     if not policies:
         raise HTTPException(404, detail="Booking policy not found")
     if len(policies) != 1 or None in policies[0].values():

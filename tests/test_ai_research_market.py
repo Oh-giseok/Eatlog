@@ -20,7 +20,11 @@ def menu(shop, price, key):
 
 @patch.dict(os.environ, {**spec.CONFIG,"TAVILY_API_KEY":"fixture"})
 class Market(unittest.TestCase):
-    def exercise(self, public, specialist, ranking=False, structured=False, adaptive=False, valuation=None, history=None):
+    def test_price_decision_and_file_survive_optional_search_failure(self):
+        self.exercise(False,False,history=[],save=True)
+        self.exercise(False,False,valuation=("raise","라떼 가격을 인상할까?"),history=[],save=True)
+
+    def exercise(self, public, specialist, ranking=False, structured=False, adaptive=False, valuation=None, history=None, save=False):
         inputs, queries, reviews = [], [], []
         request = dict(goal="수익",proposal="가격 인상" if structured=="challenge" else "가격 변경",menu_name="라떼",market_basis="local_offer",
                        alternatives=[dict(action="구성 변경",benefit_hypothesis="만족도",
@@ -47,11 +51,24 @@ class Market(unittest.TestCase):
                 reviews.append(body)
                 if not specialist:
                     return httpx.Response(503)
-                reply = dict(order=[1,0],grades=["direct","direct"]) if ranking or (adaptive and public) else spec.NOTES
+                instruction = body["messages"][0]["content"]
+                if "focus" in instruction:
+                    reply = dict(focus=0, variant=1)
+                elif "grades" in instruction:
+                    reply = dict(order=[1,0],grades=["direct","direct"])
+                else:
+                    reply = spec.NOTES
                 return httpx.Response(200,json=dict(model=spec.specialist.MODEL,choices=[
                     dict(finish_reason="stop",message=dict(content=json.dumps(reply)))]))
+            if save and not inputs and any(t["name"]==harness.PLAN_REPORT for t in body["tools"]):
+                call=dict(type="function_call",name=harness.PLAN_REPORT,call_id="file",
+                          arguments=json.dumps(dict(target="current_analysis",selection="explicit",formats=["pdf"])))
+                return httpx.Response(200,json=dict(status="completed",output=[call]))
             inputs.append(body)
             if len(inputs)==1:
+                if save:
+                    self.assertIn(business.TOOL,[t["name"] for t in body["tools"]])
+                    self.assertIn(harness.PLAN_REPORT,str(body["input"]))
                 call = dict(type="function_call",name=business.TOOL,arguments=json.dumps(request),call_id="plan")
             elif len(inputs)==2:
                 self.assertEqual(body["tool_choice"]["name"],search.TOOL)
@@ -95,14 +112,29 @@ class Market(unittest.TestCase):
              patch.object(harness,"dispatch",side_effect=read), \
              patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(transport))), \
              patch.object(httpx,"AsyncClient",side_effect=lambda **kw:async_client(transport=httpx.MockTransport(transport),**kw)):
-            result=agent.respond(question if valuation else "우리 매장 라떼 가격 올릴까?",[],"merchant",uuid4(),uuid4(),trusted_history=history)
-        self.assertEqual(len(reviews),1)
+            prompt=question if valuation else "우리 매장 라떼 가격 올릴까?"
+            result=agent.respond(prompt+(" 그리고 분석한 거 PDF 만들어줘" if save else ""),[],"merchant",uuid4(),uuid4(),trusted_history=history)
+        if save:
+            self.assertEqual(result["report_request"]["formats"],["pdf"])
+            self.assertEqual(result["analysis_text"],result["answer"])
+        self.assertEqual(len(reviews), 3 if adaptive and public else 1)
         self.assertEqual(len(inputs),3)
+        brief=json.loads(inputs[1]["input"][-1]["output"])
+        self.assertEqual(len(brief["economic_analysis"]),8)
+        self.assertNotIn("result",str(brief["economic_analysis"]))
+        self.assertNotIn("registered_price",brief["verified_facts"])
         self.assertEqual(len(queries),2 if public else 1,queries)
         self.assertTrue(all("수원" in q and "라떼" in q for q in queries))
         for private in ("9000","비공개주소","자사식당"):
             self.assertNotIn(private,str(queries)+str(reviews))
         final=json.loads(inputs[-1]["input"][-1]["output"])["economic_decision"]
+        self.assertEqual(len(final["economic_analysis"]),8)
+        self.assertTrue(any(stage.get("result") for stage in final["economic_analysis"]))
+        if adaptive:
+            self.assertEqual(final["specialist_review"], spec.NOTES)
+            if public:
+                self.assertEqual(result["_slots"]["analysis_trace"]["specialist"]["attempts"],
+                                 dict(strategy="accepted", ranking="accepted", economics="accepted"))
         self.assertEqual(len(final["economic_analysis"]),8)
         self.assertEqual(final["verified_facts"]["registered_price"],"9000")
         if valuation:
@@ -138,7 +170,8 @@ class Market(unittest.TestCase):
             evidence=conversation_reports.evidence([dict(role="assistant",created_at=date.today().isoformat(),
                 content=result["answer"],read_views=[view])])
             body=evidence["conversation"][0]["text"]
-            self.assertIn("추천안 2 (가설) "+view["recommendation"],body)
+            self.assertIn("추천안 1 (가설) "+view["recommendation"],body)
+            self.assertNotIn("추천안 2",body)
             self.assertEqual(body.count(view["reason"]),1)
         self.assertGreaterEqual(len(view["options"]),2)
         sample=view["market_sample"]
@@ -173,7 +206,7 @@ class Market(unittest.TestCase):
     def test_cross_review(self):
         self.exercise(True,True,True)
 
-    def test_adaptive_single_delegation(self):
+    def test_adaptive_delegation_keeps_economic_critique(self):
         for public in (True,False):
             self.exercise(public,True,adaptive=True)
 

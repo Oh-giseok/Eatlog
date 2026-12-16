@@ -47,6 +47,30 @@ class SpecialistTests(unittest.TestCase):
     def advisor(self):
         return specialist.Specialist(True, monotonic()+40)
 
+    def test_research_cannot_consume_critique_or_final_answer_time(self):
+        with patch.object(specialist, "monotonic", return_value=100):
+            advisor = specialist.Specialist(True, 125)
+            advisor.reserve_economics = True
+            self.assertIsNone(advisor.strategy(["a"], {"a":MagicMock()}, {}, {"a":["x","y"]}))
+            self.assertFalse(self.sent)
+            self.assertEqual(advisor.attempts, {})
+            self.assertIn("specialist_review", advisor.review("economics", self.outcome))
+            self.assertEqual(self.sent[-1].extensions["timeout"]["read"],15)
+            self.assertFalse(advisor.can_attempt("report"))
+
+    def test_no_duplicate_task_and_rate_limit_stops_remaining_delegations(self):
+        advisor = self.advisor()
+        self.reply = dict(focus=0, variant=1)
+        args = (["a"], {"a":MagicMock()}, {}, {"a":["x","y"]})
+        self.assertEqual(advisor.strategy(*args), ("a",1))
+        self.assertIsNone(advisor.strategy(*args))
+        self.assertTrue(advisor.can_attempt("ranking"))
+        self.reply = 429
+        self.assertIs(advisor.review("economics", self.outcome), self.outcome)
+        self.assertFalse(advisor.can_attempt("ranking"))
+        self.assertEqual(advisor.attempts, {"strategy":"accepted", "economics":"http_429"})
+        self.assertEqual(len(self.sent), 2)
+
     def test_disabled_customer_no_keys_and_provider_scope(self):
         self.assertFalse(specialist.Specialist(False, monotonic()+40).enabled)
         for k, v in (("DEEPSEEK_ENABLED","false"), ("ORCAROUTER_API_KEY",""),
@@ -87,6 +111,9 @@ class SpecialistTests(unittest.TestCase):
 
     def test_rate_limit_details_are_closed_and_retry_after_honored(self):
         import email.utils
+        free = httpx.Response(429, headers={"Retry-After": "23"},
+                              json={"error": {"code": "free_rate_limited", "type": "rate_limit_error"}})
+        self.assertEqual(specialist._rate_limit(free), ("free_rate_limit", 23))
         with patch.object(specialist,"time",return_value=1000):
             for header,delay in (("184",184),(email.utils.formatdate(1120,usegmt=True),120),
                                  ("invalid",None),("-5",None)):
@@ -106,6 +133,23 @@ class SpecialistTests(unittest.TestCase):
             gate.finish("a","timeout")
             self.assertFalse(gate.available("a"))
 
+    def test_task_timeout_respects_configuration_and_final_answer_budget(self):
+        with patch.object(specialist, "monotonic", return_value=100):
+            for task, remaining, configured, expected in (
+                ("economics", 45, 30, 20), ("report", 45, 30, 30),
+                ("economics", 17, 30, 7), ("report", 45, 5, 5),
+            ):
+                with self.subTest(task=task, remaining=remaining, configured=configured), patch.dict(
+                    os.environ, DEEPSEEK_TIMEOUT_SECONDS=str(configured)
+                ):
+                    self.reply = dict(NOTES)
+                    if task == "report":
+                        self.reply["paragraph_draft"] = "가격 저항을 검토합니다."
+                    advisor = specialist.Specialist(True, 100 + remaining)
+                    self.assertIn("specialist_review", advisor.review(task, self.outcome))
+                    self.assertEqual(self.sent[-1].extensions["timeout"]["read"], expected)
+
+    @patch.dict(os.environ, DEEPSEEK_TIMEOUT_SECONDS="6")
     def test_closed_boundary_and_single_call(self):
         advisor = self.advisor()
         self.reply = dict(**NOTES, paragraph_draft="가격 저항의 영향은 추가로 확인해야 합니다.")

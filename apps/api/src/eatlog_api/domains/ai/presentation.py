@@ -107,6 +107,12 @@ def decision_prose(text):
 def visible(response):
     """Use identical selection on send, idempotent retry and history restore."""
     result = dict(response)
+    if any(v.get("kind") in ("store_customer", "store_customers", "store_customer_name_candidates")
+           for v in result.get("read_views") or []):
+        import re
+        for field in ("answer", "content"):
+            if isinstance(result.get(field), str):
+                result[field] = re.sub(r"인물_[a-f0-9]{12}(?:\s*고객)?", "해당 고객", result[field])
     result.pop("_slots", None)
     result.pop("_customer_decision", None)
     names = result.pop("_display_tools", None)

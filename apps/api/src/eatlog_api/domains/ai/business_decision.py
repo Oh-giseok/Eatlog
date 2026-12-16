@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .economic_analysis import number
 from . import decision_metrics as metrics
 from . import market_comparison as market_data
+from .research_evidence import catalog_basis
 from pydantic import model_validator
 
 TOOL = "evaluate_business_decision"
@@ -112,7 +113,9 @@ def item_comparison(facts):
 def guidance(plan, may_research):
     """Scope analysis instructions to the semantic plan, without another routing call."""
     rules = [
-        "Evaluate both proposal and current practice against the goal, alternatives and downside. "
+        "Compare change and status_quo against the same goal, short-term costs and long-term opportunities. "
+        "If the premise is weak, challenge it and consider reversal or redesign. Missing market data "
+        "limits factual comparisons, not independent reasoning. "
         "Use decisive evidence only. Respect blocked actions. Separate observation, assumption and inference.",
     ]
     if plan.menu_name or plan.pos_dimension:
@@ -251,15 +254,16 @@ def _bind_conditions(plan, message, previous):
 
 def _comparison(facts, change):
     sample = facts.get("catalog_reference")
-    if not sample or not sample.get("median"):
+    field, _ = catalog_basis(sample)
+    if not sample or not sample.get(field):
         return None
-    midpoint = number(sample["median"])
+    midpoint = number(sample[field])
     own = number(facts["registered_price"])
     return dict(source="catalog_reference", virtual=bool(sample["test_stores"]),
-                match=sample["match"], own_to_median=sample["own_to_median"],
+                match=sample["match"], **{"own_to_"+field:sample["own_to_"+field]},
                 gap_per_unit=own-midpoint,
-                proposed_to_median=(change["effective_price"]/midpoint).quantize(
-                    Decimal(".01"), rounding=ROUND_HALF_UP) if change else None,
+                **{"proposed_to_"+field:(change["effective_price"]/midpoint).quantize(
+                    Decimal(".01"), rounding=ROUND_HALF_UP) if change else None},
                 limitation="동일 제공 조건 가정의 비교용 표본. 실거래가·시장 시세·지불 의사 미확인")
 
 
@@ -330,19 +334,26 @@ class Decision:
             self.unavailable[name]="no_results" if isinstance(result,dict) and result.get("status")=="no_results" else "unavailable"
 
     def menu_reads(self, allowed):
-        if self.plan.pos_dimension and "store_pos_segments" in allowed and "store_pos_segments" not in self.attempted:
-            yield "store_pos_segments", {"period_days": self.plan.period_days, "dimension": self.plan.pos_dimension,
-                                         "menu_name": self.plan.menu_name}
+        allowed = set(allowed) - self.attempted
+        if "store_pos_segments" in allowed and (self.plan.pos_dimension or "store_pos_segments" in self.plan.evidence_tools):
+            # Use the tool's own default dimension for an unqualified breakdown.
+            args = {"period_days": self.plan.period_days, "menu_name":self.plan.menu_name}
+            if self.plan.pos_dimension:
+                args["dimension"] = self.plan.pos_dimension
+            yield "store_pos_segments", args
         if self.plan.menu_name:
             for name, args in ((MENU,{"query":self.plan.menu_name}),(POS,{"period_days":self.plan.period_days})):
-                if name in allowed and name not in self.attempted:
+                if name in allowed:
+                    allowed.remove(name)
                     yield name,args
 
         # Same schema and authorization as regular reads. Do not infer IDs or private filters.
         for tool in dict.fromkeys(self.plan.evidence_tools):
-            if tool in allowed and tool not in self.attempted and tool in {"store_coupon_totals","store_customer_overview"}:
+            if tool not in allowed:
+                continue
+            if tool in {"store_coupon_totals","store_customer_overview"}:
                 yield tool, {}
-            if tool in allowed and tool not in self.attempted and tool in {
+            elif tool in {POS,"store_visit_comparison","store_refunds",
                 "store_operations_report","store_repeat_visits","store_no_show_report",
                 "store_review_report","store_recorded_payments","store_booking_comparison"}:
                 yield tool, {"period_days":self.plan.period_days}
@@ -381,6 +392,17 @@ class Decision:
                     "visit_count","repeated_groups","party_total") if key in observation}
         facts["aggregates"] = aggregates
         facts["operations"]=metrics.operational_facts(self.observations)
+        if not plan.menu_name and pos.get("popular_menu"):
+            # Batched reads have no standalone tool output. Keep the report's
+            # bounded aggregate without individual orders or customer fields.
+            facts["operations"].setdefault(POS, {"period":pos.get("period")})["popular_menu"] = [
+                {k:v for k,v in row.items() if k in ("name","currency","quantity","orders",
+                    "min_price","max_price","item_amount","item_discount")}
+                for row in pos["popular_menu"][:20]]
+        if not (plan.menu_name or plan.pos_dimension):
+            goal = metrics.payment_goal(self.text, facts["operations"])
+            if goal:
+                facts["growth_goal"] = goal
         segment=metrics.matched_segment(self.observations.get("store_pos_segments"),plan,pos.get("period"))
         if segment:
             facts["segment"]=segment
@@ -565,12 +587,12 @@ class Decision:
         if reference:
             facts["catalog_comparison"] = reference
         discount_test = facts.get("discount_test")
-        demand = step("수요와 공급","관측" if sales or aggregates or reference else "조건부 문턱" if discount_test else "자료 부족",
+        demand = step("수요와 공급","관측" if sales or aggregates or reference else "조건부 문턱" if discount_test or facts.get("growth_goal") else "자료 부족",
                       {"units":facts.get("pos_units_before_refunds"),"market_context":market["source_count"],
                        "comparison":reference,
                        "volume_multiple_needed":discount_test["required_multiple"] if discount_test else None,
                        "test_without_growth":market["market_uncertain"] or bool(change or reference or discount_test),
-                       "observed_scopes":list(aggregates),
+                       "observed_scopes":list(dict.fromkeys((*aggregates, *facts["operations"]))),
                        "capacity_verified":False,"segment":segment and segment["observed_buckets"],
                        "constraint":"관측 판매량은 주문·고객 수 또는 잠재 수요가 아님"})
         options = step("소비자 선택","대안 가설",[
@@ -628,10 +650,11 @@ class Decision:
                 and number(demand["units"]) > 0 and number(facts["registered_price"]) > 0):
             # Reverse stress: volume needed to replace list-price revenue at the
             # reference price, without suggesting it as a target or observing elasticity.
-            mid = number(facts["catalog_reference"]["median"])
+            field, label = catalog_basis(facts["catalog_reference"])
+            mid = number(facts["catalog_reference"][field])
             volume = number(demand["units"])
             threshold["reference_stress"] = {
-                "basis":"제공 단위와 구성이 같다고 가정한 표본 중앙값 시나리오. 권장가 아님",
+                "basis":f"제공 단위와 구성이 같다고 가정한 표본 {label} 시나리오. 권장가 아님",
                 "minimum_units":(volume*number(facts["registered_price"])/mid).to_integral_value(rounding=ROUND_CEILING),
                 "price":mid, "baseline_units":volume}
             facts["reference_stress"] = threshold["reference_stress"]
@@ -833,17 +856,40 @@ def selectable(outcome):
     return indices
 
 
+def show_goal(answer, goal):
+    """Keep the verified calculation visible when optional search filtering drops numeric text."""
+    if not goal:
+        return answer
+    amounts = {Decimal(n.replace(",", "")) * (10000 if scale else 1)
+               for n, scale in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(만)?\s*원", answer)
+               if len(n) < 32}
+    if Decimal(goal["target"]) in amounts and Decimal(goal["difference"]) in amounts:
+        return answer
+    values = [f"{Decimal(goal[k]):,.0f}원" for k in ("baseline", "target", "difference")]
+    direction = "추가" if goal["direction"] == "성장" else "감축"
+    summary = (f'{goal["label"]} {goal["percent"]}% {goal["direction"]} 목표 · '
+               f'{values[0]} → {values[1]} (같은 기간 {values[2]} {direction})')
+    lead, _, body = answer.strip().partition("\n")
+    return "\n\n".join(filter(None, (lead, summary, body.lstrip())))
+
+
 def answer_focus(outcome):
     """Describe the narrative task without putting store data in the schema."""
     facts = outcome["verified_facts"]
     parts = [
-        "Write for a busy owner in Korean. Start with one bold decision sentence. "
+        "Write in plain Korean for the owner, without English jargon or repeated caveats. "
+        "Start with one bold sentence accepting, opposing or "
+        "deferring the proposed action and say which direction you recommend now. Checking details "
+        "is not a direction. If conditional, give your judgment for the ordinary case and the specific "
+        "condition that would change it. Evaluate the cost of keeping current terms too. "
         "Use short paragraphs separated by blank lines. Explain what drives the decision and "
         "give a concrete next action. Do not repeat the card list or internal tool errors."]
     if facts.get("catalog_reference"):
-        parts.append("Include the catalog median in won and own_to_median in 배 in a separate short "
+        field, label = catalog_basis(facts["catalog_reference"])
+        parts.append(f"Include the catalog {field} ({label}) in won and own_to_{field} in 배 in a separate short "
                      "sentence, even with no external prices. Label the sample and the matching level. "
-                     "Explain how that gap changes your advice, conditional on comparable portions.")
+                     "Use the gap to explain the buyer's alternatives and what it means for the proposal. "
+                     "State the comparability caveat once. Do not make verifying the portion your conclusion.")
         if facts["catalog_reference"]["test_stores"]:
             parts.append("Explicitly label it 가상 표본. Do not call it a market quote.")
     if outcome.get("price_scenario"):
@@ -859,13 +905,56 @@ def metric_mentions(text, facts):
     """Persist unit-aware presence flags only. Presence does not imply agreement."""
     facts=facts or {}
     sample=facts.get("catalog_reference") or {}
-    metrics={"median":(sample.get("median"),"원"),"multiple":(sample.get("own_to_median"),"배"),
+    field, _ = catalog_basis(sample)
+    metrics={field:(sample.get(field),"원"),"multiple":(sample.get("own_to_"+field),"배"),
              "reference_units":((facts.get("reference_stress") or {}).get("minimum_units"),"개"),
              "proposal_units":((facts.get("price_scenario") or {}).get("required_units"),"개"),
              "discount_multiple":((facts.get("discount_test") or {}).get("required_multiple"),"배")}
     observed={(Decimal(n.replace(",",""))*(10000 if scale else 1),unit)
               for n,scale,unit in re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(만)?\s*(원|배|개)",text)}
     return [key for key,(value,unit) in metrics.items() if value is not None and (Decimal(str(value)),unit) in observed]
+
+
+def owner_options(view):
+    """Display order for numbered follow-ups and reports. Keep plan indices immutable."""
+    rows = view.get("options", [])
+    selected = view.get("selected_index")
+    if selected is None and view.get("recommendation"):
+        selected = next((i for i, row in enumerate(rows, 1)
+                         if row.get("action") == view["recommendation"] and not row.get("blocked")), 0)
+    ordered = [(i == selected and not row.get("blocked"), row) for i, row in enumerate(rows, 1)]
+    return sorted(ordered, key=lambda pair: not pair[0])
+
+
+def restore_catalog_metrics(answer, original, facts):
+    """Recover dropped internal measurements from the card, never unfiltered model prose."""
+    sample = facts.get("catalog_reference")
+    field, label = catalog_basis(sample)
+    if not sample or not answer.strip() or not sample.get(field) or not sample.get("stores"):
+        return answer
+    visible = set(metric_mentions(answer, facts))
+    lost = set(metric_mentions(original, facts)) - visible
+    if not lost.intersection({field, "multiple", "reference_units"}) and (
+            visible or sample.get("source") != "eatlog_public_listings"):
+        return answer
+    def fmt(value):
+        raw = format(Decimal(str(value)), ",f")
+        return raw.rstrip("0").rstrip(".") if "." in raw else raw
+    lines = []
+    if not {field, "multiple"} <= visible and sample.get("own_to_"+field) is not None:
+        kind = {"similar_name":"이름이 비슷한 메뉴", "same_name":"같은 이름의 메뉴",
+                "same_spec":"등록 조건이 같은 메뉴"}.get(sample.get("match"), "메뉴")
+        source = "가상 표본" if sample.get("test_stores") else "등록가 표본"
+        lines.append(f"{kind}를 파는 {sample['stores']}곳의 {source} {label}은 "
+                     f"{fmt(sample[field])}원이고, 우리 등록가는 그 {fmt(sample['own_to_'+field])}배입니다.")
+    stress = facts.get("reference_stress")
+    if stress and "reference_units" in lost and not facts.get("price_scenario"):
+        lines.append(f"같은 구성으로 표본 {label}에 팔 경우 기존 {fmt(stress['baseline_units'])}개와 같은 "
+                     f"매출을 내려면 최소 {fmt(stress['minimum_units'])}개가 필요합니다.")
+    if not lines:
+        return answer
+    lead, _, rest = answer.partition("\n")
+    return "\n\n".join(filter(None, (lead, " ".join(lines), rest.lstrip())))
 
 
 def reasoning_input(outcome):
@@ -883,10 +972,10 @@ def reasoning_input(outcome):
         elif stage=="게임이론":
             result={k:result[k] for k in ("above_sample","substitution_test","discount_volume_hurdle") if result.get(k)}
         elif stage=="한계분석":
-            result={k:result[k] for k in ("contribution_floor_units","max_variable_cost_pct_for_positive_margin",
+            result={k:result[k] for k in ("revenue_floor_units","contribution_floor_units","max_variable_cost_pct_for_positive_margin",
                                          "reference_volume_delta","reference_unit_margin","exposure") if k in result}
         elif stage=="행동경제학":
-            result=[{"option":r["option"],"check":r["check"],"risk_hypothesis":r["risk"],"counter_test":r["counter_test"]} for r in result if r["substitution"]]
+            result=[{"option":r["option"],"check":r["check"],"risk_hypothesis":r["risk"],"counter_test":r["counter_test"]} for r in result if r["substitution"] or (not r["control"] and r["check"])]
         elif stage=="소비자 선택":
             result=[{k:r[k] for k in ("option","control","test_units","value_gap")} for r in result if r["substitution"]]
         relevant = status not in ("해당 없음","자료 없음","자료 부족","산출 불가") and bool(result)
@@ -1019,6 +1108,7 @@ def choice_view(outcome):
     if sample:
         sample={**sample,"rows":[{k:v for k,v in row.items() if k!="url"} for row in sample["rows"]]}
     return dict(kind="decision_options", options=options, market_sample=sample,
+                growth_goal=outcome["verified_facts"].get("growth_goal"),
                 registered_price=outcome["verified_facts"].get("registered_price"),
                 item_scope=outcome["verified_facts"].get("item_scope"),
                 catalog_reference=outcome["verified_facts"].get("catalog_reference"),

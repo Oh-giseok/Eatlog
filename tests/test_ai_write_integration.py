@@ -80,12 +80,14 @@ class WriteIntegrationTests(unittest.TestCase):
             ('submit_waitlist', {'request': {'store_id': str(self.store), 'party_size': 2}}, 'get_submit_waitlist'),
             ('cancel_waitlist', {'entry_id': str(self.target)}, 'get_cancel_waitlist'),
         ]
+        from dataclasses import replace
+        contract = write_executor.booking.get_booking_write_contract()
         for action, args, factory in cases:
-            with self.subTest(action=action), patch.object(write_executor.booking, 'get_booking_write_contract', return_value='contract'), patch.object(write_executor.booking, factory) as make:
+            with self.subTest(action=action), patch.object(write_executor.booking, 'get_booking_write_contract', return_value=contract), patch.object(write_executor.booking, factory) as make:
                 service = Mock(return_value='result')
                 make.return_value = service
                 self.assertEqual(write_executor._invoke_shared_service(self.account, 'customer', None, {'action': action, **args}, {'action': action}), 'result')
-                make.assert_called_once_with('contract')
+                make.assert_called_once_with(replace(contract, demo_only=None))
                 service.assert_called_once()
                 self.assertEqual(service.call_args.args[0], self.account)
 

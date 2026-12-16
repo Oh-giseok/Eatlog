@@ -22,6 +22,29 @@ def evaluate(message, history=(), units=12, **kwargs):
 
 
 class Support(unittest.TestCase):
+    def test_store_goal_uses_current_net_only(self):
+        plan = b.DecisionPlan(goal="성장", proposal="구성 개선", alternatives=[BASE,PILOT])
+        def run(message, payments):
+            d = b.Decision(plan,message,[])
+            d.observe("store_recorded_payments",dict(status="ok",period=PERIOD,current=payments,previous=[]))
+            return b.reasoning_input(d.evaluate())
+        rows = [dict(currency="KRW",paid_amount="2110000",refund_amount="160000",net_amount="1950000")]
+        message = "매출을 30% 증가시키려면 어떤 전략이 필요할까?"
+        result = run(message,rows)
+        goal = result["verified_facts"]["growth_goal"]
+        self.assertEqual((goal["baseline"],goal["target"],goal["difference"]),("1950000","2535000","585000"))
+        self.assertEqual(goal["period"],PERIOD)
+        text = b.show_goal("추가 구매를 시험하세요.", goal)
+        self.assertIn("2,535,000원",text)
+        self.assertIn("585,000원",text)
+        self.assertEqual(b.show_goal(text,goal),text)
+        natural = "순결제액 목표는 253.5만원이며 58.5만원을 더 확보해야 합니다."
+        self.assertEqual(b.show_goal(natural,goal),natural)
+        self.assertEqual(len(result["economic_analysis"]),8)
+        for q,entries in [(message,[]),(message,rows*2),(message,[dict(rows[0],net_amount="0")]),
+                          ("매출이 30% 증가했나요?",rows),("가격을 30% 올릴까?",rows)]:
+            self.assertNotIn("growth_goal",run(q, entries)["verified_facts"])
+
     def test_floor(self):
         for p,q in [(150000,12),(160000,12),(180000,10),(200000,9),(250000,8),(300000,6)]:
             s=b.price_scenario(150000,12,p)
@@ -185,6 +208,16 @@ class Support(unittest.TestCase):
                 else:
                     payload=loads(json["input"][-1]["output"])
                     self.assertEqual(len(payload["economic_analysis"]),8)
+                    self.assertIn("Compare change and status_quo", json["instructions"])
+                    self.assertIn("challenge it and consider reversal or redesign", json["instructions"])
+                    if mode != "auto":
+                        direction = agent.MODE_SETTINGS[mode][1]
+                        self.assertEqual(json["instructions"].count(direction), 1)
+                        self.assertIn(direction, json["text"]["format"]["schema"]["properties"]["answer"]["description"])
+                        self.assertEqual(json["tool_choice"], "none")
+                    else:
+                        self.assertNotIn("이번 턴의 답변 방향",json["instructions"])
+                        self.assertIn(agent.AUTO_FOCUS, json["instructions"])
                     self.assertIn("store_operations_report",payload["verified_facts"]["evidence_tools"])
                     text="조건부 시험을 검토하세요."
                     if "text" in json:

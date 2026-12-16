@@ -952,13 +952,23 @@ def correct_observations(line, facts):
                   r"(?P<amount>\d+(?:,\d{3})*)원(?=입니다|이고|이며|으로 기록)", correct, line)
 
 
+def catalog_basis(sample):
+    # Saved decisions predating mean-based comparisons retain their original basis.
+    if sample and sample.get("own_to_mean") is not None:
+        return "mean", "평균 가격"
+    return "median", "중앙값"
+
+
 def _sample_statement(line, facts):
     """Validate every figure by unit and referent, never by membership in a bag of numbers."""
     sample = facts["catalog_reference"]
     stress = facts.get("reference_stress")
     if sample["test_stores"] and not re.search("가상|테스트",line):
         return False
-    if re.search(r"평균|최저|최고|[％%]|수익|배\s*(?:더|높|비싸|차이)|동일\s*(?:상품|구성)",line):
+    field, label = catalog_basis(sample)
+    if ("중앙값" if field == "mean" else "평균") in line:
+        return False
+    if re.search(r"최저|최고|[％%]|수익|배\s*(?:더|높|비싸|차이)|동일\s*(?:상품|구성)",line):
         return False
     matches = list(re.finditer(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(만)?\s*(원|곳|개사|배|개|그릇|인분)",line))
     if not matches or len(matches)!=len(re.findall(r"\d[\d,.]*",line)):
@@ -966,18 +976,22 @@ def _sample_statement(line, facts):
     for m in matches:
         lead = line[:m.start()]
         if m[3]=="원":
-            if not re.search(r"중앙값[은는이가의]?\s*(?:약\s*)?[(]?$",lead):
+            if re.search(r"(?:우리|자사|현재)\s*(?:매장\s*)?등록가[은는이가]?\s*$",lead):
+                if facts.get("registered_price") is None or Decimal(m[1].replace(",",""))*(10000 if m[2] else 1) != Decimal(str(facts["registered_price"])):
+                    return False
+                continue
+            if not re.search(r"(?:평균(?:\s*가격|가)?|중앙값)[은는이가의]?\s*(?:약\s*)?[(]?$",lead):
                 return False
-            key="median"
+            key=field
         elif m[3]=="배":
-            if "중앙값" not in lead or m[2]:
+            if label.split()[0] not in lead or m[2]:
                 return False
             if re.search(r"제안가|변경가|인상안|인하안|(?:변경|인상|인하)\s*후",lead):
-                proposed = (facts.get("catalog_comparison") or {}).get("proposed_to_median")
+                proposed = (facts.get("catalog_comparison") or {}).get("proposed_to_" + field)
                 if proposed is None or Decimal(m[1].replace(",",""))!=Decimal(str(proposed)):
                     return False
                 continue
-            key="own_to_median"
+            key="own_to_" + field
         elif m[3] in ("개","그릇","인분"):
             if (not stress or m[2] or not re.search("가정|이라면|경우|으로",line)
                     or not re.search(r"매출.{0,8}유지",line) or not re.search("필요|최소",line)
@@ -1014,6 +1028,58 @@ def _volume_claim(line, scenario):
     return None
 
 
+_PRICE_TOPIC = re.compile(
+    r"^(?:\*\*)?(?:(?:현재|지금)의?\s*(?:가격|등록가|등록 가격|판매가)?|등록가|등록 가격)\s*"
+    r"(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)\s*(?P<scale>만)?\s*원(?:\*\*)?(?:은|이|이라면|이라도)\s+"
+)
+
+
+def _external_claim(line):
+    return EXTERNAL.search(line) or re.search(r"(?:지역|인근|비교).{0,24}가격", line)
+
+
+def _price_opinion(line, facts, views):
+    """Bind only the price topic. Assess the rest independently of its numeric prefix."""
+    price = facts.get("registered_price")
+    topic = _PRICE_TOPIC.match(line) if price is not None else None
+    if not topic:
+        return None
+    opinion = line[topic.end():]
+    if re.search(r"[\d%％]|건당|개당|결제|환불|원가로|에 따르면", opinion):
+        return None
+    claim = local_claim(opinion, views)
+    if not claim.admissible or claim.dependencies:
+        return None
+    value = Decimal(topic["amount"].replace(",", "")) * (10000 if topic["scale"] else 1)
+    if value != Decimal(str(price)):
+        return []
+    return [Claim(line, claim.kind, ("store_menu_settings",), True)]
+
+
+def _growth_hurdle(line, goal):
+    """Bind one conditional requirement to its own unit, never to a market or profit claim."""
+    execution = (goal or {}).get("execution") or {}
+    if not execution or not re.search(r"필요|확보해야|더 받아야", line):
+        return None
+    if re.search(r"하루|일평균",line):
+        field, unit = "daily_gap_krw", "원"
+    elif re.search(r"주문\s*(?:수|건수).{0,10}(?:유지|고정|같)",line) and "건당" in line:
+        field, unit = "extra_krw_per_order_if_count_fixed", "원"
+    elif re.search(r"건당\s*순액.{0,10}(?:유지|고정|같)",line) and "주문" in line:
+        field, unit = "extra_orders_if_net_per_order_fixed", "건"
+    else:
+        return None
+    if not re.search(r"추가|더\s|늘려|부족",line) or not re.search(r"\d",line):
+        return None
+    if re.search(r"이익|수익|보장|확정|원가|비용|시장|시세|예상|예측|할인",line):
+        return False
+    match = re.search(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(만)?\s*(원|건)",line)
+    if not match or match[3]!=unit or re.search(r"\d",line[:match.start()]+line[match.end():]):
+        return None
+    value = Decimal(match[1].replace(",","")) * (10000 if match[2] else 1)
+    return value == execution.get(field)
+
+
 def local_clauses(line, facts, views=()):
     """Separate a measured item amount from an independent value judgment.
     Never salvage a trailing fragment from a market claim or a URL.
@@ -1021,16 +1087,28 @@ def local_clauses(line, facts, views=()):
     if not facts or re.search(r"https?://|www\.|〔출처|\[\d+\]", line):
         return [line]
     sample = facts.get("catalog_reference")
-    if sample and "중앙값" in line and re.search(r"표본|등록 매장|가상|테스트|EatLog",line,re.I):
+    if sample and re.search("중앙값|평균", line) and re.search(r"표본|등록 매장|가상|테스트|EatLog",line,re.I):
         # A catalog ratio is meaningful only against its own sample, never a market claim.
         scoped = re.sub(r"(?:실제\s*)?(?:시장\s*)?시세(?:가|는)?\s*아(?:닙니다|니며|닌)", "", line)
         if not EXTERNAL.search(scoped) and _sample_statement(line, facts):
             return [Claim(line, "CALCULATED_METRIC", ("catalog_reference",), True)]
         if re.search(r"\d",line):
             return []
-    if EXTERNAL.search(line):
+    if _external_claim(line):
+        # A scoped POS observation may be followed by a limitation, not a market quote.
+        observation, sep, caveat = line.partition("지만, ")
+        if sep and not _external_claim(observation) and verified_item_statement(observation, facts):
+            limit = local_claim(caveat, ())
+            if limit.admissible and limit.kind == "LIMITATION":
+                return [Claim(line, "LIMITATION", ("store_pos_report", "external_public_search"), True)]
         return [line]
+    hurdle = _growth_hurdle(line, facts.get("growth_goal"))
+    if hurdle is not None:
+        return [Claim(line, "CALCULATED_METRIC", ("growth_goal",), True)] if hurdle else []
     line = correct_observations(line, facts)
+    opinion = _price_opinion(line, facts, views)
+    if opinion is not None:
+        return opinion
     checked = _volume_claim(line, facts.get("price_scenario"))
     if checked is not None:
         return [Claim(line, "CALCULATED_METRIC", ("price_scenario",), True)] if checked else []
@@ -1052,6 +1130,12 @@ def local_clauses(line, facts, views=()):
     # its own field. A unit price must never validate an order amount or vice versa.
     if verified_item_statement(line, facts):
         return [Claim(line, "INTERNAL_FACT", ("store_menu_settings","store_pos_report"), True)]
+    # A menu's registered price does not establish the serving size or receipt basis.
+    registration = re.match(r"^(등록가|등록 가격)(?:은|는)\s*\d+\s*(?:인분|인용|개입)\s+(\d+(?:,\d{3})*원)(?=이며|이고|입니다)", line)
+    if registration:
+        observation = f"{registration[1]} {registration[2]}입니다."
+        return ([Claim(observation, "INTERNAL_FACT", ("store_menu_settings",), True)]
+                if verified_item_statement(observation, facts) else [])
     scenario = facts.get("price_scenario") or {}
     if scenario.get("required_units") is not None:
         threshold = revenue_threshold(line, scenario)
@@ -1061,8 +1145,6 @@ def local_clauses(line, facts, views=()):
         return [line]
     record = facts.get("item_record", {})
     comparison = facts.get("item_comparison", {})
-    if not comparison:
-        return [line]
     amounts = list(re.finditer(r"(?<![\d.,+-])\d[\d,]*(?:\.\d+)?\s*원", line))
     if not amounts:
         return [line]
@@ -1109,6 +1191,19 @@ def item_fields(facts):
 
 def verified_item_statement(line, facts):
     fields = item_fields(facts)
+    if "POS" in line and fields["개"] is not None and fields["건"] is not None:
+        # Bind quantities only to the selected item, never the store-wide order count.
+        menu = (facts.get("item_scope") or {}).get("own_menu") or (
+            facts.get("aggregates", {}).get("store_pos_segments", {}).get("menu_name"))
+        if menu:
+            line = line.replace("POS에는 " + menu + " ", "POS에는 ", 1)
+        if re.search(r"전체|고객|방문|환불|취소|결제|매장\s*총", line):
+            return False
+        units = re.search(r"POS(?:에는|에)?\s*(?:\d+건의? 주문에서 )?(\d+)개(?=가?\s*(?:기록|\d+건))", line)
+        if units:
+            if Decimal(units[1]) != Decimal(str(fields["개"])):
+                return False
+            line = line[:units.start(1)] + line[units.end():]
     labels = "|".join(label for label in fields if len(label)>1)
     bound = re.compile(r"("+labels+r")(?:은|는)?\s*(\d+(?:,\d{3})*)원|(\d+)(건|개)(?=의?\s*(?:주문|판매))")
     matches = list(bound.finditer(line))
@@ -1118,9 +1213,14 @@ def verified_item_statement(line, facts):
     period = facts.get("period") or {}
     if isinstance(period,dict) and period.get("start_date") and period.get("end_date"):
         try:
-            days = (date.fromisoformat(str(period["end_date"])) - date.fromisoformat(str(period["start_date"]))).days + 1
+            start, end = (date.fromisoformat(str(period[key])) for key in ("start_date", "end_date"))
+            days = (end - start).days + 1
         except ValueError:
             return False
+        span = f"{start.year}년 {start.month}월 {start.day}일~"
+        if start.year != end.year:
+            span += f"{end.year}년 "
+        remaining = remaining.replace(f"최근 {days}일({span}{end.month}월 {end.day}일)", "")
         remaining = remaining.replace(f"최근 {days}일", "")
     if re.search(r"[\d%％]|예상|가정|건당|개당|할인|추가|인상|인하|만약|목표|시세|비교|결제",remaining):
         return False
@@ -1131,9 +1231,7 @@ def verified_item_statement(line, facts):
 
 def local_claim(line, views):
     """Keep operational data in read views. No additional transcript persistence."""
-    external = EXTERNAL.search(line)
-    external = external or re.search(r"(?:지역|인근|비교).{0,24}가격", line)
-    if external:
+    if _external_claim(line):
         # A request to obtain evidence is distinct from reporting an observation.
         request = re.search(r"(?:가격|시세|견적|비용|자료|사례|가격표)(?:을|를)?\s*(?:먼저\s*)?"
                             r"(?:확인|조사|비교|검토)(?:하는 편|한 뒤|하고|해 보|하세요|해 주세요|해야)",line)
@@ -1144,7 +1242,7 @@ def local_claim(line, views):
         qualified = re.sub(r"(?:시세|시장 가격|주변 가격|외부 자료)(?:를|을|와|과)?\s*(?:떠나|별개로|없이|무관하게)", "", line)
         if qualified != line and not re.search(r"\d|%|％|평균|최저|최고|보다|에 따르면", line):
             return local_claim(qualified, views)
-        limitation = bool(re.search(r"확인하지 못|확인할 수 없|확보하지 못|근거가 없|(?:판단|비교)(?:도|를)?\s*할 수 없|확인되지 않",line)
+        limitation = bool(re.search(r"확인하지 못|확인할 수 없|확보하지 못|근거가 없|(?:판단|비교)(?:도|를)?\s*할 수 없|확인되지 않|지는 알 수 없",line)
                           and not re.search(r"\d|https?://|보다\s*(?:비싸|싸|높|낮)|최저|최고|저렴|비쌉",line))
         return Claim(line,"LIMITATION" if limitation else "EXTERNAL_FACT",("external_public_search",),limitation)
     if re.search(r"\d+(?:\.\d+)?\s*배|(?:차이|비해|따라서|이보다|격차|이로 인해).{0,30}\d",line):

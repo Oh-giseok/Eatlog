@@ -38,6 +38,12 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
   const [previews, setPreviews] = React.useState<Record<string, Preview>>({});
   const target = new URLSearchParams(window.location.search);
   const targetRecord = target.get("record_id");
+  const [arrival, setArrival] = React.useState(() => {
+    const report_id = target.get("report_id");
+    const format = target.get("format");
+    return report_id && format ? {report_id, format} : undefined;
+  });
+  const dismissArrival = React.useCallback(() => setArrival(undefined), []);
   const [selectedId, setSelectedId] = React.useState(() => target.get('record_id') ?? '');
   const [query, setQuery] = React.useState('');
   const [refresh, setRefresh] = React.useState(0);
@@ -299,7 +305,8 @@ export function CrmAiHistory({ accountId, storeId, onLoad, onDelete, onOpen, emb
           <Divider />
           <Stack spacing={2} sx={{ pt: 2, flex: 1, minHeight: 0 }}>
             {!selected.conversation_available && <Alert severity="warning" sx={{ bgcolor: '#FFF8E8', color: '#805500' }}>대화 내용 열람 불가 · 보관 기간이 지났거나 대화가 삭제되었습니다.</Alert>}
-            <ReportArtifacts key={accountId + storeId + selected.id} storeId={storeId} recordId={selected.id} highlight={target.get("record_id") === selected.id ? {report_id:target.get("report_id") ?? "", format:target.get("format") ?? ""}:undefined} />
+            <ReportArtifacts key={accountId + storeId + selected.id} storeId={storeId} recordId={selected.id}
+              highlight={targetRecord === selected.id ? arrival : undefined} onDismissHighlight={dismissArrival} />
           </Stack>
         </> : <Box sx={centeredEmpty}><CrmEmptyState
           title={!listLoading && !listError && !checkingPreviews && !conversations.length ? '저장된 대화 기록이 없습니다.' : '산출물을 확인할 대화를 선택해 주세요.'}

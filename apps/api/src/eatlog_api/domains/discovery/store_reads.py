@@ -24,12 +24,22 @@ def representative_image_sql(store_id_column: str) -> str:
                 AND a.status = 'ready' LIMIT 1) AS thumbnail_url"""
 
 
+CATALOG_CARD_LIMIT = 20
+
+
+def public_address_sql(alias: str) -> str:
+    """Legacy demo labels are metadata. Preserve the stored address and staff-owned stores."""
+    return f"""CASE WHEN is_demo_store({alias}.id)
+               THEN regexp_replace({alias}.address, ' +[(](테스트 주소|가상 매장)[)] *$', '')
+               ELSE {alias}.address END AS address"""
+
+
 def search_stores(keyword: str) -> list[StoreSearchResult]:
     """Search published catalog entries by literal store or menu name."""
     with auth.connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT s.id, s.name, s.address, {representative_category_sql('s.id')},
+            SELECT s.id, s.name, {public_address_sql('s')}, {representative_category_sql('s.id')},
                    {representative_image_sql('s.id')}
             FROM stores AS s
             WHERE s.status = 'active' AND s.is_published
@@ -92,10 +102,10 @@ def search_stores_terms(terms: list[str]) -> list[StoreSearchResult]:
     with auth.connection() as conn:
         rows = conn.execute(
             f"""WITH {catalog_matches()}
-               SELECT s.id,s.name,s.address,{representative_category_sql('s.id')},
+               SELECT s.id,s.name,{public_address_sql('s')},{representative_category_sql('s.id')},
                        {representative_image_sql('s.id')} FROM stores s
                WHERE s.status='active' AND s.is_published AND {catalog_conditions()}
-               ORDER BY s.name,s.id LIMIT 6""", (terms,),
+               ORDER BY s.name,s.id LIMIT {CATALOG_CARD_LIMIT+1}""", (terms,),
         ).fetchall()
     return [StoreSearchResult.model_validate(row) for row in rows]
 
@@ -119,7 +129,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
     with auth.connection() as conn:
         if location.region is not None:
             rows = conn.execute(
-                f"""SELECT id, name, address, {representative_category_sql('stores.id')},
+                f"""SELECT id, name, {public_address_sql('stores')}, {representative_category_sql('stores.id')},
                            {representative_image_sql('stores.id')} FROM stores
                    WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
                      AND (%s::text IS NULL OR EXISTS (
@@ -144,7 +154,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                            * cos(radians(longitude - %s)) AS closeness
                        FROM stores WHERE status = 'active' AND is_published AND latitude IS NOT NULL AND longitude IS NOT NULL
                    )
-                   SELECT id, name, address, {representative_category_sql('nearby.id')},
+                   SELECT id, name, {public_address_sql('nearby')}, {representative_category_sql('nearby.id')},
                           {representative_image_sql('nearby.id')} FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
                      AND (%s::text IS NULL OR EXISTS (
@@ -170,7 +180,7 @@ def get_discover_stores() -> DiscoverStores:
 def load_store_detail(store_id: UUID) -> StoreDetail | None:
     with auth.connection() as conn:
         store = conn.execute(
-            """SELECT s.id,s.name,s.introduction,s.address,s.latitude,s.longitude,s.timezone,is_demo_store(s.id) AS is_demo,
+            f"""SELECT s.id,s.name,s.introduction,{public_address_sql('s')},s.latitude,s.longitude,s.timezone,is_demo_store(s.id) AS is_demo,
                       coalesce(p.reservation_enabled,false) AS reservation_enabled,
                       coalesce(p.waitlist_enabled,false) AS waitlist_enabled
                FROM stores s LEFT JOIN LATERAL (

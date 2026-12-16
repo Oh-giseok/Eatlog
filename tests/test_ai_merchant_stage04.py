@@ -291,6 +291,45 @@ class MerchantStage04Reads(unittest.TestCase):
         sessions._crm_display(self.conn, self.owner, session, [restored])
         self.assertEqual(restored["read_views"][0]["display_labels"][str(own)], "새등록명")
 
+    def test_crm_roster_selection_and_display(self):
+        import httpx
+        from eatlog_api.domains.ai import sessions, presentation
+        ref = uuid4()
+        self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'가상고객','active')", (ref,self.store))
+        session = dict(mode="merchant",store_id=self.store)
+        alias = "인물_abcdef123456"
+        for question, tool in [("고객 분석","store_customers"), ("선택한 고객 상세 보여줘","store_customer")]:
+            requests = []
+            def respond(client,url,json,**kwargs):
+                requests.append(json)
+                self.assertNotIn("가상고객",str(json))
+                if len(requests)==1:
+                    self.assertEqual(json["tool_choice"]["name"],tool)
+                    output=dict(type="function_call",name=tool,arguments="{}",call_id="lookup")
+                else:
+                    self.assertEqual(json["tool_choice"],"none")
+                    output=dict(type="message",content=[dict(type="output_text",text='{"answer":"고객 조회","display_tools":[]}')])
+                return httpx.Response(200,json={"status":"completed","output":[output]},request=httpx.Request("POST",url))
+            ctx=harness.ScreenContext(page="crm_customers",selected_customer_ref=ref)
+            with patch.object(httpx.Client,"post",respond):
+                raw=agent.respond(question,[],"merchant",self.owner,self.store,ctx,trusted_history=[])
+            self.assertEqual(raw["tools_used"],[tool])
+            self.assertNotIn("가상고객",str(raw))
+            visible=presentation.visible(raw)
+            sessions._crm_display(self.conn,self.owner,session,[visible])
+            self.assertEqual(visible["read_views"][0]["display_labels"][str(ref)],"가상고객")
+            if tool=="store_customer":
+                self.assertIn("가상고객 고객",visible["answer"])
+        for total in (1,2):
+            data=dict(role="assistant",content=alias+" 고객을 확인했습니다.",read_views=[
+                dict(kind="store_customer_name_candidates",candidates=[dict(customer_ref=str(ref))],total=total,page_query="가상고객")])
+            visible=presentation.visible(data)
+            sessions._crm_display(self.conn,self.owner,session,[visible])
+            self.assertNotIn(alias,visible["content"])
+            self.assertEqual("가상고객 고객" in visible["content"],total==1)
+        self.assertIsNone(agent.merchant_required_read("고객 몇 명이야?",None,None))
+        self.assertEqual(agent.merchant_required_read("이 고객 방문 분석",ref,None),"store_customer_visit_analysis")
+
     def test_crm_name_search_never_returns_name_or_contact(self):
         for _ in range(2):
             self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'홍 지수','active')", (uuid4(), self.store))

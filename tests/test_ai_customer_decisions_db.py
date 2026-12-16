@@ -335,14 +335,18 @@ class CustomerDecisionsDB(TestCase):
                 plan=dict(goal="고객 유지",proposal="단계 시험",alternatives=[baseline,opt])
                 item=dict(type="function_call",name=business_decision.TOOL,call_id="option",arguments=json.dumps(plan))
             else:
-                item=dict(type="message",content=[dict(type="output_text",text="첫째 유지, 둘째 쿠폰")])
+                item=dict(type="message",content=[dict(type="output_text",text=json.dumps(dict(
+                    answer="재방문 정액 쿠폰을 시험하세요.",option=2,next_step="pilot",display_tools=[])))])
             calls.append(item)
             return httpx.Response(200,json=dict(status="completed",output=[item]))
         real=httpx.Client
         with patch.dict(os.environ,{"OPENAI_API_KEY":"offline-fixture"}),patch.object(agent.httpx,"Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(model))):
             result=ask("재방문 촉진 대안의 비용과 위험을 따져줘")
             self.assertFalse(result["confirmations"])
-            draft=ask("두 번째 방법으로 쿠폰 만들어줘")
+            card = result["read_views"][0]
+            self.assertEqual(card["selected_index"],2)
+            self.assertEqual(business_decision.owner_options(card)[0][1]["action"],"재방문 정액 쿠폰")
+            draft=ask("1안으로 쿠폰 만들어줘")
             self.assertEqual(draft["read_views"][0]["fields"],dict(discount_amount=2000,minimum_payment_amount=30000))
             self.assertFalse(draft["confirmations"])
             start=datetime.now(UTC).date()+timedelta(days=3)

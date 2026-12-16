@@ -247,6 +247,7 @@ def catalog_reference(store_id, menu):
     return dict(product=name, match="same_spec" if spec else "same_name" if exact else "similar_name",
                 stores=count, test_stores=sum(demo for _,demo in points),
                 **stats,
+                own_to_mean=rounded(own / Decimal(str(stats["mean"]))),
                 own_to_median=float(ratio.quantize(Decimal(".01"),rounding=ROUND_HALF_UP)),
                 source="eatlog_public_listings")
 

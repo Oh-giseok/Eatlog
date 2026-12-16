@@ -37,7 +37,7 @@ def current_scope(account_id, mode, store_id):
     return scope[0]
 
 
-def definition(mode, *, include_records=False):
+def definition(mode, *, include_records=False, actions=None):
     adapter = {'customer': customer_write_adapter, 'merchant': merchant_write_adapter}[mode]
     schema = adapter.json_schema()
     if mode == 'merchant':
@@ -61,6 +61,24 @@ def definition(mode, *, include_records=False):
             schema['$defs'].update(extra['$defs'])
             schema['discriminator']['mapping'].update(extra['discriminator']['mapping'])
     definitions = schema.pop('$defs', {})
+    if mode == "customer" and actions is not None:
+        mapping = schema["discriminator"]["mapping"]
+        kept = {key: ref for key, ref in mapping.items() if key in actions}
+        if not kept:
+            raise ValueError("Missing customer preview scope")
+        schema["discriminator"]["mapping"] = kept
+        schema["oneOf"] = [entry for entry in schema["oneOf"] if entry["$ref"] in kept.values()]
+        # Follow nested refs (table selection, date/time etc.) before pruning.
+        import re
+        import json
+        pending = list(kept.values())
+        selected = {}
+        while pending:
+            key = pending.pop().rsplit("/", 1)[-1]
+            if key not in selected:
+                selected[key] = definitions[key]
+                pending.extend(re.findall(r"#/\$defs/([\w.-]+)", json.dumps(selected[key])))
+        definitions = selected
     parameters = {'type': 'object', 'properties': {'request': schema}, 'required': ['request'], 'additionalProperties': False}
     if definitions:
         parameters['$defs'] = definitions

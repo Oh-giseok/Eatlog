@@ -31,6 +31,117 @@ def fixture(request, answer, view=None, mode="auto"):
 
 
 class ReportContentTests(TestCase):
+    def test_calendar_totals_not_the_largest_read_drive_the_sales_summary(self):
+        def amounts(n):
+            return [dict(currency="KRW",paid_amount=str(n),refund_amount="0",net_amount=str(n))]
+        rows=[dict(role="user",content="매출 분석",created_at=DAY),
+              dict(role="assistant",content="직전 기간과 비교했습니다.",created_at=DAY,read_views=[
+                  dict(kind="store_visit_summary",start="2026-12-03T12:00:00",end="2026-12-10T12:00:00",
+                       paid_totals_by_currency=amounts(45000)),
+                  dict(kind="store_recorded_payments",period=dict(start_date="2026-12-04",end_date=DAY),
+                       current=amounts(31000),previous=amounts(20000),previous_start="2026-11-27",previous_end="2026-12-04")])]
+        report=reports.get_report(uuid4(),uuid4(),uuid4(),"매장",reports.evidence(rows),use_saved_evidence=True)
+        self.assertIn("31,000원",report["summary"])
+        self.assertIn("11,000원 증가",report["summary"])
+        self.assertNotIn("45,000원",report["summary"])
+        self.assertTrue(any(str(m["value"])=="45000" for m in report["metrics"]))
+
+    def test_all_topics_have_shared_exports_without_a_unit_column(self):
+        from eatlog_api.domains.ai import report_files
+        from io import BytesIO
+        from pypdf import PdfReader
+        from docx import Document
+        for topic, request, answer, view in CASES:
+            with self.subTest(topic=topic):
+                r = fixture(request,answer,view)
+                self.assertIn("핵심 요약",PdfReader(BytesIO(report_files.render(r,"pdf"))).pages[0].extract_text())
+                doc = Document(BytesIO(report_files.render(r,"docx")))
+                for table in doc.tables:
+                    self.assertNotIn("단위",[c.text for c in table.rows[0].cells])
+
+    def test_relative_goal_is_not_an_observation(self):
+        from eatlog_api.domains.ai import report_files
+        view = dict(kind="store_operations_report",reservation_total=17,
+                    period={"start_date":"2026-12-01","end_date":"2026-12-07"})
+        report = fixture("예약을 15% 늘리려면?", "예약 경로를 비교하세요.",view)
+        self.assertEqual(report["growth_goal"]["target"],"20")
+        self.assertEqual(report["growth_goal"]["difference"],"3")
+        self.assertTrue(any(kind=="chart" for _,kind,_ in report_files.blocks(report)))
+        self.assertNotIn("growth_goal",fixture("예약이 15% 증가했나요?", "예약 기록을 확인하세요.",view))
+
+    def test_daily_sales_and_action_schedule(self):
+        from eatlog_api.domains.ai import report_files
+        def amount(paid, refund):
+            return [dict(currency="KRW", paid_amount=paid, refund_amount=refund, net_amount=paid-refund)]
+        daily = [dict(date=f"2026-12-{day:02}", visit_count=int(day!=2), visitor_count=2*int(day!=2),
+                      paid_totals_by_currency=amount(0 if day==2 else 100, 30 if day==3 else 0))
+                 for day in range(1,8)]
+        view = dict(kind="store_daily_report", period_start="2026-12-01T00:00:00+09:00",
+                    period_end="2026-12-08T00:00:00+09:00", visit_count=6, visitor_count=12,
+                    paid_totals_by_currency=amount(600,30), daily=daily)
+        r = fixture("매출 분석","방문 표본이 작습니다.",view)
+        self.assertEqual([p["priority"] for p in r["strategies"]],["1순위","2순위","3순위"])
+        self.assertEqual([p["suggested_time"] for p in r["strategies"]],["즉시","이번 주","7일 후"])
+        self.assertEqual(sum(c["type"]=="donut" for c in r["charts"]),1)
+        self.assertEqual(sum(c["type"]=="column" for c in r["charts"]),4)
+        blocks=list(report_files.blocks(r))
+        self.assertFalse(any(kind=="table" for _,kind,_ in blocks))
+        self.assertEqual([len(data) for _,kind,data in blocks if kind=="chart"],[10,2,2,10,2])
+        from io import BytesIO
+        from pypdf import PdfReader
+        pages = PdfReader(BytesIO(report_files.render(r, "pdf"))).pages
+        self.assertIn("12-01 ~ 12-07", " ".join(p.extract_text() for p in pages))
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        with ZipFile(BytesIO(report_files.render(r, "docx"))) as doc:
+            self.assertEqual(len([s for s in doc.namelist() if s.startswith("word/embeddings/")]),5)
+            chart=ET.fromstring(doc.read("word/charts/chart1.xml"))
+            self.assertEqual(len(chart.findall(".//{*}ser")),2)
+            self.assertIn("Data!$B$2:$B$6", [e.text for e in chart.findall(".//{*}f")])
+            with ZipFile(BytesIO(doc.read("word/embeddings/data1.xlsx"))) as book:
+                sheet=ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+                self.assertEqual(sheet.find(".//{*}c[@r='C3']/{*}v").text,"70")
+                self.assertFalse(sheet.findall(".//{*}f"))
+        for fmt in ("pdf","docx","json"):
+            self.assertTrue(report_files.render(r,fmt))
+        r["analysis_request"]="전체 일별 내역"
+        self.assertTrue(any(kind=="table" for _,kind,_ in report_files.blocks(r)))
+        daily.pop()
+        self.assertNotIn("daily_overview",fixture("매출 분석","누락 확인",view))
+
+    def test_reference_chart_shared_across_formats(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        from docx import Document
+        from eatlog_api.domains.ai import report_files
+        report=fixture("가격 비교", "구성 차이를 점검하세요.", dict(kind="decision_options", options=[],
+            registered_price=36000, catalog_reference=dict(stores=3,test_stores=2,median=12000,own_to_median=3),
+            reference_stress=dict(baseline_units=7,minimum_units=21)))
+        chart=report["charts"][0]
+        self.assertEqual([p["value"] for p in chart["data"]], [36000,12000])
+        self.assertIn("가상 매장", chart["insight"])
+        self.assertIn("3.00배", chart["insight"])
+        self.assertIn("3.00배",report["summary"])
+        self.assertEqual([p["value"] for p in report["charts"][1]["data"]], [7,21])
+        self.assertIn("가정",report["charts"][1]["title"])
+        doc=Document(BytesIO(report_files.render(report,"docx")))
+        pdf=PdfReader(BytesIO(report_files.render(report,"pdf")))
+        self.assertTrue(doc.inline_shapes)
+        self.assertIn("3.00배"," ".join(p.text for p in doc.paragraphs))
+        self.assertIn("3.00배"," ".join(p.extract_text() for p in pdf.pages))
+
+    def test_pos_charts_separate_sales_and_discounts(self):
+        view=dict(kind="store_pos_segments",dimension="weekday",segments=[
+            dict(bucket=i,orders=i,units=i+1,item_amount=3000*i,item_discount=100*i,currency="KRW") for i in (1,3,6)])
+        report=fixture("요일별 매출 비교","요일별 주문을 비교했습니다.",view)
+        self.assertEqual(len(report["charts"]),4)
+        self.assertIn("토요일",report["summary"])
+        self.assertIn("18,000원",report["summary"])
+        self.assertNotIn("주제별 집계가 부족",str(report["limitations"]))
+        for chart in report["charts"]:
+            self.assertEqual(len({report["metrics"][i]["field"].split(":")[-1] for i in chart["indices"]}),1)
+            self.assertIn("토요일",chart["insight"])
+
     def test_zero_counts_remain_in_metrics_without_empty_category_bars(self):
         report = fixture("예약 현황", "예약 0건입니다.", {"kind": "store_operations_report",
             "reservation_total": 0, "reservation_by_status": {"confirmed": 0, "cancelled": 0}})

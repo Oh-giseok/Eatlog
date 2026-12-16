@@ -28,7 +28,7 @@ class PublicTopic(str, Enum):
     POLICY = "대한민국 외식업 음식점 최근 정책 공식 발표"
 
 
-UNAVAILABLE = "현재 최신 외부 정보를 확인하기 어려워, 확인 가능한 매장 데이터를 바탕으로 안내해 드리겠습니다."
+UNAVAILABLE = "최신 외부 자료는 확인하지 못했습니다."
 
 
 def public_source(row):
@@ -719,7 +719,7 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
     # Preserve model paragraphs whenever verification did not change the text.
     original = [part.strip() for part in claim_lines(answer) if part.strip()]
     body = answer.strip() if kept == original else "\n".join(kept)
-    if optional and cause=="missing_public_subject" and body:
+    if optional and body and (explained or cause=="missing_public_subject"):
         return body
     if explained and cause in ("empty", "insufficient"):
         return body

@@ -52,7 +52,11 @@ class ExecutionAudit:
 
     def tool(self, name, status, started_at):
         from .harness import APPROVED_DOMAIN_TOOLS
-        safe_name = name if name in APPROVED_DOMAIN_TOOLS or name in {"ui_action", "prepare_write_preview", "external_public_search"} else "unknown"
+        from .business_decision import TOOL as DECISION
+        from .merchant_routing import EXPAND
+        safe_name = name if name in APPROVED_DOMAIN_TOOLS or name in {
+            "ui_action", "prepare_write_preview", "external_public_search", EXPAND, DECISION
+        } else "unknown"
         error_code = "AI_TOOL_FAILED" if status == "failed" else None
         with auth.connection() as conn, conn.transaction():
             conn.execute(

@@ -21,18 +21,20 @@ def _timings(account_id, rows, day=None):
     with auth.connection() as conn:
         items = conn.execute(
             """SELECT id,service_date,registered_at,
+                      (SELECT name FROM stores WHERE id=waitlist_entries.store_id) AS store_name,
                       CASE WHEN is_active AND status IN ('waiting','called') AND registered_at <= now()
                            THEN floor(extract(epoch FROM now()-registered_at)/60)::integer END AS wait_minutes
                FROM waitlist_entries WHERE requested_by_account_id=%s AND id=ANY(%s)
                  AND (%s::date IS NULL OR service_date=%s)""",
             (account_id, [row.id for row in rows], day, day)).fetchall()
-    return {item['id']: {'service_date': item['service_date'].isoformat(),
+    return {item['id']: {'store_name': item.get('store_name'), 'service_date': item['service_date'].isoformat(),
                          'registered_at': item['registered_at'].isoformat(),
                          'wait_minutes': item['wait_minutes']} for item in items}
 
 
-def my_waitlist(account_id: UUID, day=None, status=None):
-    rows = shared.list_own_waitlist(account_id)
+def my_waitlist(account_id: UUID, day=None, status=None, current_only=False, store_id=None):
+    rows = (shared.list_own_waitlist(account_id, current_only=current_only, store_id=store_id)
+            if current_only or store_id else shared.list_own_waitlist(account_id))
     if status:
         rows = [row for row in rows if row.status == status]
     timings = _timings(account_id, rows if day else rows[:MAX_RESULTS], day)

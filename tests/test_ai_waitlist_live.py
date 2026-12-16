@@ -101,6 +101,18 @@ class WaitlistLiveTests(unittest.TestCase):
             if size:
                 self.assertIn(preview["guidance"],result["answer"])
             self.assertEqual(outputs.count("public_waitlist_policy"),1)
+        def current_status(text, phrase):
+            reply = client.post(path, json={"message": text, "request_key": str(uuid4())})
+            self.assertEqual(reply.status_code, 201, reply.text)
+            result = reply.json()
+            self.assertIn(phrase, result["answer"])
+            self.assertIn("my_waitlist", result["tools_used"])
+            self.assertNotIn("순번 확인 불가", result["answer"])
+            return result
+
+        snapshot = current_status("검증순대국집 웨이팅 현황", "바로 입장")
+        self.assertIn("1인 기준", snapshot["answer"])
+        self.assertIsNone(snapshot["read_views"][0]["party_size"])
         ask("순대국집 웨이팅하고싶음",None,None,"몇 분")
         ask("2묭",2,"WALK_IN","바로 입장")
         ask("왜",2,"WALK_IN","바로 입장")
@@ -108,6 +120,7 @@ class WaitlistLiveTests(unittest.TestCase):
         c.execute("""INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)
                      VALUES (%s,%s,%s,now()-interval '5 minutes',now()+interval '1 hour','test')""",(block,store,table))
         ask("그럼 지금 바로 입장할 수 있어?",2,"AVAILABLE","신청이 가능")
+        current_status("검증순대국집 2명 대기 순번 알려줘", "신청이 가능")
         c.execute("UPDATE seating_blocks SET ends_at=now()-interval '1 minute' WHERE id=%s",(block,))
         ask("네 명이면 가능해?",4,"WALK_IN","바로 입장")
         ask("그럼 6명은?",6,"PARTY_UNSUPPORTED","수용")
@@ -133,3 +146,20 @@ class WaitlistLiveTests(unittest.TestCase):
                      VALUES (%s,%s,%s,%s,current_date,1,2,'test-queued',now())""",
                   (uuid4(),store,fixture.owner,fixture.policy))
         ask("왜",2,"ALREADY_WAITING","이미 신청")
+        other = uuid4()
+        c.execute("""INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,
+                     queue_number,party_size,status,registered_at)
+                     VALUES (%s,%s,%s,%s,current_date,2,2,'waiting',now())""",
+                  (other,store,fixture.other,fixture.policy))
+        mine = current_status("내 웨이팅 순서", "첫 번째")
+        self.assertNotIn(str(other), json.dumps(mine))
+        result = agent.current_queue_reply("내 대기 현황", fixture.other, {})
+        self.assertIn("2번째", result["answer"])
+        self.assertIn("앞에 1팀", result["answer"])
+        entries = result["read_views"][0]["entries"]
+        self.assertEqual([item["entry_id"] for item in entries], [str(other)])
+        self.assertNotIn("waiting_team_count", entries[0])
+        c.execute("UPDATE waitlist_entries SET is_active=false,status='cancelled',cancelled_at=now() WHERE id=%s", (other,))
+        ended = agent.current_queue_reply("내 웨이팅 현황", fixture.other, {})
+        self.assertIn("신청 중인 웨이팅이 없어요", ended["answer"])
+        self.assertFalse(ended["read_views"])

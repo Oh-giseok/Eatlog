@@ -61,6 +61,51 @@ def matched_segment(obs, plan, period):
                 observed_buckets=[r["bucket"] for r in rows])
 
 
+def payment_goal(text, operations):
+    from .report_content import growth_goal
+    payment = operations.get("store_recorded_payments", {})
+    period = payment.get("period") or {}
+    rows = payment.get("payments", [])
+    if (len(rows) != 1 or rows[0].get("currency") != "KRW"
+            or not period.get("start_date") or not period.get("end_date")):
+        return None
+    metrics = [dict(field=k, period_role="primary", period=period, conflict=False,
+                    unit="KRW", exact_value=v) for k, v in rows[0].items()
+               if k in ("paid_amount", "refund_amount", "net_amount") and v is not None]
+    result = growth_goal([(0, text, None)], metrics)
+    if result and not result[2]:
+        goal = {k:v for k,v in result[0].items() if k not in ("message", "metric_index")}
+        if goal["field"] == "net_amount" and goal["direction"] == "성장":
+            goal["execution"] = _growth_requirements(goal, operations.get("store_pos_report", {}))
+        return goal
+
+
+def _growth_requirements(goal, pos):
+    """Two independent hurdles, not a forecast or a measured average ticket."""
+    from datetime import date
+    period = goal["period"]
+    gap = Decimal(goal["difference"])
+    result = {}
+    try:
+        days = (date.fromisoformat(str(period["end_date"])) -
+                date.fromisoformat(str(period["start_date"]))).days + 1
+    except ValueError:
+        return result
+    if days <= 0 or gap <= 0:
+        return result
+    result.update(calendar_days=days, daily_gap_krw=int((gap/days).to_integral_value(rounding=ROUND_CEILING)))
+    paid = (pos.get("orders_by_status") or {}).get("paid")
+    if (type(paid) is int and paid > 0 and period.get("timezone")
+            and all(period.get(k)==(pos.get("period") or {}).get(k) for k in ("start_date","end_date","timezone"))
+            and all(row.get("currency","KRW")=="KRW" for row in pos.get("popular_menu",[]))):
+        result.update(
+            paid_orders=paid,
+            extra_krw_per_order_if_count_fixed=int((gap/paid).to_integral_value(rounding=ROUND_CEILING)),
+            extra_orders_if_net_per_order_fixed=int((gap*paid/Decimal(goal["baseline"])).to_integral_value(rounding=ROUND_CEILING)),
+            assumption="주문일과 결제·환불일의 대상이 같다고 가정한 두 별도 시나리오. 실제 객단가·이익 아님")
+    return result
+
+
 def operational_facts(observations):
     result={}
     for name,obs in observations.items():
@@ -70,8 +115,23 @@ def operational_facts(observations):
             if obs.get(key) is not None:
                 values[key]=obs[key]
         if name=="store_recorded_payments":
-            values["payments"]=[{k:r[k] for k in ("currency","paid_amount","refund_amount","net_amount") if k in r}
-                                for r in obs.get("current",[])]
+            for source, target in (("current","payments"), ("previous","previous_payments")):
+                if source in obs:
+                    values[target]=[{k:r[k] for k in ("currency","paid_amount","refund_amount","net_amount") if k in r}
+                                    for r in obs[source]]
+            for key in ("previous_start","previous_end","basis"):
+                if key in obs:
+                    values[key] = obs[key]
+        if name=="store_refunds":
+            values["totals"] = [{k:r[k] for k in ("currency","count","amount","full_count","partial_count") if k in r}
+                                for r in obs.get("totals",[])]
+        if name=="store_visit_comparison":
+            for group in ("current","previous"):
+                values[group]={k:v for k,v in (obs.get(group) or {}).items()
+                               if k in ("start","end_exclusive","visit_count","guest_count")}
+            for key in ("guest_difference","guest_change_percent","timezone","basis"):
+                if key in obs:
+                    values[key]=obs[key]
         if obs.get("issued_count") and obs.get("redeemed_count") is not None:
             values["used_per_issued_pct"]=ratio(obs["redeemed_count"],obs["issued_count"],100)
         if obs.get("identified_customers"):

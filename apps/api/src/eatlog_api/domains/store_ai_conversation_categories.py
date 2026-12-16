@@ -206,12 +206,13 @@ def remove_category(store_id: UUID, session_id: UUID,
 
 
 @router.get("/records/{record_id}/artifacts")
-def list_artifacts(store_id: UUID, record_id: UUID, account: Annotated[dict, Depends(auth.current_account)], response: Response):
+def list_artifacts(store_id: UUID, record_id: UUID, account: Annotated[dict, Depends(auth.current_account)], response: Response,
+                   report_id: UUID | None = None):
     response.headers["Cache-Control"] = "private, no-store"
     with auth.connection() as conn, conn.transaction():
         require_record(conn, record_id, account["id"], store_id)
         authorize(conn, account["id"], store_id, "reports.read")
-        return visible_files(conn, account["id"], store_id, record_id=record_id)
+        return visible_files(conn, account["id"], store_id, record_id=record_id, report_id=report_id)
 
 
 @router.get("/artifacts")
@@ -224,29 +225,42 @@ def find_artifacts(store_id: UUID, account: Annotated[dict, Depends(auth.current
         return visible_files(conn,account["id"],store_id,fmt=fmt,q=q[:100],day=day,current=current,record_id=current if local_only else None)
 
 
-def visible_files(conn, owner, store_id, *, record_id=None, fmt=None, q="", day=None, current=None):
+def visible_files(conn, owner, store_id, *, record_id=None, report_id=None, fmt=None, q="", day=None, current=None):
     rows = conn.execute("""SELECT rec.id AS record_id,r.id AS report_id,r.report_title,rec.title AS conversation_title,f.format,f.filename,f.created_at,
-        r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
+        (now() AT TIME ZONE s.timezone)::date-(f.created_at AT TIME ZONE s.timezone)::date AS days_old,
+        r.created_at AS report_created_at,r.required_permissions,r.required_actions FROM crm_ai_saved_reports r
         JOIN crm_ai_saved_report_files f ON f.report_id=r.id
         JOIN crm_ai_conversation_records rec ON rec.id=r.conversation_record_id
         JOIN stores s ON s.id=rec.store_id
         WHERE rec.account_id=%s AND rec.store_id=%s AND (%s::uuid IS NULL OR rec.id=%s)
-          AND (%s::text IS NULL OR f.format=%s)
-          AND (%s::int IS NULL OR (f.created_at AT TIME ZONE s.timezone)::date=(now() AT TIME ZONE s.timezone)::date-%s::int)
-        ORDER BY (rec.id=%s) DESC NULLS LAST,f.created_at DESC,r.id DESC,f.format""",
-        (owner,store_id,record_id,record_id,fmt,fmt,{"오늘":0,"어제":1}.get(day),{"오늘":0,"어제":1}.get(day),current)).fetchall()
-    if q:
-        rows = [row for row in rows if all(token.casefold() in (row["report_title"]+" "+row["filename"]+" "+(row["conversation_title"] or "")).casefold() for token in q.split())]
+          AND (%s::uuid IS NULL OR r.id=%s)
+        ORDER BY (rec.id=%s) DESC NULLS LAST,r.created_at DESC,r.id DESC,f.created_at DESC,f.format""",
+        (owner,store_id,record_id,record_id,report_id,report_id,current)).fetchall()
     visible = []
+    latest = {}
+    denied = set()
     for row in rows:
-        try:
-            artifacts.check_scope(conn, owner, store_id, row.pop("required_permissions"), row.pop("required_actions"))
-        except HTTPException as exc:
-            if exc.status_code != 403:
-                raise
-        else:
+        record, version = row["record_id"], row["report_id"]
+        if version in denied or (record in latest and latest[record] != version):
+            continue
+        permissions, actions = row.pop("required_permissions"), row.pop("required_actions")
+        if record not in latest:
+            try:
+                artifacts.check_scope(conn, owner, store_id, permissions, actions)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                denied.add(version)
+                continue
+            latest[record] = version
+        # Filters must never bring a superseded edition back into search results.
+        age = row.pop("days_old")
+        if (fmt and row["format"] != fmt) or (day and age != {"오늘":0,"어제":1}[day]):
+            continue
+        haystack = " ".join((row["report_title"],row["filename"],row["conversation_title"] or "")).casefold()
+        if all(token.casefold() in haystack for token in q.split()):
             visible.append(row)
-    if rows and not visible:
+    if rows and not latest:
         raise HTTPException(403, detail={"code":"STORE_ACCESS_DENIED"})
     return visible
 

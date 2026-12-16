@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ... import auth
-from .agent import respond
+from .agent import AnswerMode, ManualAnswerMode, respond
 from . import audit
 from .harness import ScreenContext, CUSTOMER_PAGES, MERCHANT_PAGES
 
@@ -27,7 +27,7 @@ class ChatRequest(BaseModel):
     store_id: UUID | None = None
     history: list[HistoryItem] = Field(default_factory=list, max_length=10)
     screen_context: ScreenContext | None = None
-    answer_mode: Literal['auto','realistic','balanced', 'data', 'analysis', 'strategy','creative'] = 'auto'
+    answer_mode: AnswerMode = 'auto'
 
     @model_validator(mode="after")
     def check_scope(self):
@@ -49,7 +49,7 @@ class ChatResponse(BaseModel):
     history_used: Literal[False] = False
     ui_actions: list[dict] = Field(default_factory=list)
     confirmations: list[dict] = Field(default_factory=list)
-    applied_answer_mode: Literal["data", "analysis", "strategy", "creative"] | None = None
+    applied_answer_mode: ManualAnswerMode | None = None
     mode_settings: dict | None = None
 
 

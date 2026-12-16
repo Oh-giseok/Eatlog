@@ -69,10 +69,13 @@ def enrich(report, material):
                 continue
             rank = next((j for j, field in enumerate(fields) if m["field"] == field or (field.endswith(":") and m["field"].startswith(field))), None)
             if rank is not None:
-                candidates.append((rank, -timing(m)[0].timestamp(), -Decimal(str(m["value"])), i))
+                # For reads from one turn prefer calendar POS totals over a rolling
+                # snapshot. Picking the largest amount can mix unrelated windows.
+                calendar = m["source"]=="기록된 결제 현황" and "start_date" in m["period"]
+                candidates.append((rank, -timing(m)[0].timestamp(), not calendar, -Decimal(str(m["value"])), i))
         seen = set()
         ranks[topic] = []
-        for _, _, _, i in sorted(candidates):
+        for *_, i in sorted(candidates):
             key = metrics[i]["field"], metrics[i]["unit"]
             if key not in seen:
                 ranks[topic].append(i)
@@ -162,7 +165,7 @@ def build_findings(report, material, topics, overview):
               "고객":"고객 식별 범위와 재방문 현황을 확인합니다.","이벤트":"캠페인 발급·사용 실적과 성과 측정 범위를 확인합니다."}
     if len(topics)==1 and not overview:report["analysis_purpose"]=purposes[topics[0]]
     if indices:
-        report["summary"] = "   ·   ".join(metrics[i]["name"]+" "+display(metrics[i]) for i in indices)
+        report["summary"] = "주요 지표는 " + ", ".join(metrics[i]["name"]+" "+display(metrics[i]) for i in indices) + "입니다."
     sections = [s for s in report["analysis_sections"] if s["category"]!="분석 한계" and not s.get("from_snapshot")]
     strategies = [s for s in report["strategies"] if not s.get("from_snapshot") and not s.get("from_conversation")]
     def finding(title,body,refs):
@@ -175,6 +178,9 @@ def build_findings(report, material, topics, overview):
 
     bundles=defaultdict(dict)
     for i,m in enumerate(metrics):
+        # The daily rows feed time series, never a separate report per day.
+        if m["source"] == "일별 운영 집계" and set(m["period"]) == {"date"}:
+            continue
         if not m["conflict"] and m["period_role"]!="comparison":
             bundles[(m["message"],m["source"],tuple(sorted(m["period"].items())),m["basis"],m["unit"])][m["field"]]=i
     for fields in bundles.values():
@@ -184,6 +190,12 @@ def build_findings(report, material, topics, overview):
             return refs
         if ("결제" in topics or overview) and {"paid_amount","net_amount","refund_amount"} <= fields.keys():
             paid,net,refund=[metrics[fields[k]] for k in ("paid_amount","net_amount","refund_amount")]
+            if paid["source"]=="방문 및 결제 집계" and any(
+                metrics[i]["message"]==paid["message"] and metrics[i]["source"]=="기록된 결제 현황"
+                and metrics[i]["field"]=="net_amount" for i in indices
+            ):
+                # The rolling snapshot remains in the dated evidence table only.
+                continue
             total,n,r=[Decimal(m["exact_value"]) for m in (paid,net,refund)]
             refs=[fields[k] for k in ("paid_amount","net_amount","refund_amount")]
             if total>0 and min(n,r)>=0 and n+r==total:
@@ -193,7 +205,17 @@ def build_findings(report, material, topics, overview):
                 if fields["paid_amount"] in indices:
                     visit=next((m for m in metrics if m["field"]=="visit_count" and m["message"]==paid["message"] and m["period"]==paid["period"] and not m["conflict"]),None)
                     prefix=("방문 "+display(visit)+", ") if visit else ""
-                    report["summary"] = f"분석 기간의 {prefix}결제액은 {display(paid)}입니다. 환불액 {display(refund)}을 반영한 순결제액은 {display(net)}이며, 결제액 대비 환불액은 {ratio}입니다."
+                    period=paid["period"]
+                    span=(f'{period["start_date"]} ~ {period["end_date"]}' if period.get("start_date") and period.get("end_date") else "분석 기간")
+                    report["summary"] = f"{span}의 {prefix}결제액은 {display(paid)}입니다. 환불액 {display(refund)}을 반영한 순결제액은 {display(net)}이며, 결제액 대비 환불액은 {ratio}입니다."
+                    if net["source"]=="기록된 결제 현황":
+                        prior = [m for m in metrics if m["period_role"]=="comparison" and not m["conflict"]
+                                 and all(m[k]==net[k] for k in ("source","message","field","unit","basis"))]
+                        if len(prior)==1:
+                            delta=n-Decimal(prior[0]["exact_value"])
+                            change=display({**net,"exact_value":abs(delta)})
+                            trend=f"{change} {'증가했습니다' if delta>0 else '감소했습니다'}" if delta else "변동이 없습니다"
+                            report["summary"] += f" 직전 비교 기간 순결제액 {display(prior[0])} 대비 {trend}."
             if r>0:
                 plan("환불 내역 대조",refs,"환불 사유와 원결제일","주문별 원결제와 환불 기록을 연결하고 사유별로 분류합니다.",
                      "반복되는 사유와 추가 확인 대상을 좁힐 수 있습니다.","기간별 환불액 및 결제액 대비 비율","기간 합계만으로 환불의 원인을 판정할 수 없습니다.")
@@ -261,7 +283,8 @@ def build_findings(report, material, topics, overview):
         if re.search(r"방문[^.!?\n]{0,24}표본|표본[^.!?\n]{0,24}방문",text) and any(m["field"]=="visit_count" and m["message"]==j for m in metrics):
             report["limitations"].append("해당 기간의 방문 표본만으로 장기 매출 추세나 고객별 소비 성향을 판정하기 어렵습니다.")
             refs=[i for i,m in enumerate(metrics) if m["field"]=="visit_count" and m["message"]==j]
-            plan("방문 표본 추가 확보",refs,"비교 기간의 영업일 구성","같은 길이의 다음 기간에도 방문과 결제 집계를 기록해 나란히 비교합니다.","단일 기간에 의존하는 판단을 줄일 수 있습니다.","기간별 방문 건수와 순결제액","비교값 확보 전에는 증감 추세를 판단할 수 없습니다.")
+            plan("방문과 순결제액 변화 비교",refs,"비교 기간의 영업일 구성","다음 기간에도 영업일 수와 요일 구성을 맞춰 방문 건수와 순결제액을 비교하세요.","특정 요일에 매출이 몰리는 현상이 반복되는지 살필 수 있습니다.","기간별 방문 건수와 순결제액","비교값 확보 전에는 증감 추세를 판단할 수 없습니다.")
+            strategies[-1]["next_period"]=True
         for sentence in re.split(r"(?<=[.!?])\s+|\n+",text):
             if (len(sentence)<=200 and not re.search(r"\d|https?://|\[|\]",sentence)
                 and re.search(r"(?:확인|점검|비교|기록|검토|대조|확보|분류)(?:해 보세요|하세요|하는 것을 권합니다|해 주세요|할 필요가 있습니다|하는 것이 좋습니다)[.!]?$",sentence)

@@ -91,6 +91,11 @@ class OwnStatusFilters(OwnDayFilter):
     status: str | None = Field(default=None, min_length=1, max_length=32)
 
 
+class OwnWaitlistFilters(OwnStatusFilters):
+    current_only: bool = False
+    store_id: UUID | None = None
+
+
 class NotificationFilters(OwnDayFilter):
     reservation_calls_only: bool = False
     unread_only: bool = False
@@ -241,21 +246,21 @@ def store_complaint_summary(account_id, store_id):
 SPECS = {
     "my_memberships": {"schema": PageArguments, "description": "Read my explicitly linked store memberships, actual points balance and earn rate in basis points.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.memberships},
     "my_coupons": {"schema": PageArguments, "description": "Read my issued coupons, actual terms, validity and redemption status.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.coupons},
-    "my_store_campaigns": {"schema": PageArguments, "description": "Read events published to my explicitly linked store memberships.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.customer_campaigns},
+    "my_store_campaigns": {"schema": PageArguments, "description": "Read app-visible events for my active memberships or interested stores with active promotional consent.", "permissions": ("authenticated_customer_chat",), "handler": benefit_reads.customer_campaigns},
     "search_stores": {"schema": SearchArguments, "description": "Search published stores by store or menu name; limited public projection.", "permissions": ("authenticated_customer_chat",), "handler": store_reads.search_public_stores},
     "store_detail": {"schema": StoreDetail, "description": "Read bounded public store detail, active menu and hours.", "permissions": ("authenticated_customer_chat",), "handler": store_reads.get_public_store_detail},
     "my_complaints": {"schema": OwnStoreOperations, "description": "Read only status and timestamps of the signed-in customer's own complaints; no private complaint text.", "permissions": ("authenticated_customer_chat",), "handler": my_complaints},
     "search_public_stores": {
         "schema": StoreSearch,
-        "description": "Search real public EatLog stores by store name, address region, or active menu name. For combined location and food requests, pass space-separated terms such as '수원 파스타 맛집'; all meaningful terms must match. At most five stores are shown; no match means no matching public store.",
+        "description": "Search real public EatLog stores by store name, address region, or active menu name. For combined location and food requests, pass space-separated terms such as '수원 파스타 맛집'; all meaningful terms must match. Model preview 5, UI shows up to 20 in batches of 5. Use card_count for the displayed list, not the total catalog; no match means no matching public store.",
         "permissions": ("authenticated_customer_chat",),
         "handler": store_reads.search_public_stores,
     },
     "search_public_menus_by_price": {"schema": MenuPriceSearch,
-        "description": "Search active public KRW menus. max_price is won; inclusive=true for 이하, false for 미만. Put the dish in query, use the verified store_id for a selected store or its exact full name. Keep explicit region and category filters. Drinks and alcohol are excluded. Returns matching menus and up to five stores.",
+        "description": "Search active public KRW menus. max_price is won; inclusive=true for 이하, false for 미만. Put the dish in query, use the verified store_id for a selected store or its exact full name. Keep explicit region and category filters. Drinks and alcohol are excluded. Matching menus for five preview stores. UI cards show up to 20 via more.",
         "permissions": ("authenticated_customer_chat",), "handler": customer_store_reads.search_public_menus_by_price},
     "discover_public_stores": {"schema": StoreDiscoveryQuery,
-        "description": "Find real active published EatLog stores using the shared C01 discovery service by a region or coordinates, optionally exact food category. Returns at most five stores and may be truncated; no live open or booking claim.",
+        "description": "Find real active published EatLog stores using the shared C01 discovery service by a region or coordinates, optionally exact food category. Five preview stores, up to 20 cards via more; no live open or booking claim.",
         "permissions": ("authenticated_customer_chat",), "handler": customer_store_reads.discover_public_stores},
     "get_public_store_detail": {
         "schema": StoreDetail,
@@ -265,7 +270,7 @@ SPECS = {
     },
     "my_reservations": {"schema": OwnReservationFilters, "description": "Read up to twenty of the authenticated customer's own reservations with actual times, party size and status; results may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.my_reservations},
     "my_reservation": {"schema": RecordId, "description": "Read one reservation only if owned by the authenticated customer; record_id is a reservation UUID. An unknown or another customer's ID yields not_found.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.my_reservation},
-    "my_waitlist": {"schema": OwnStatusFilters, "description": "Read the authenticated customer's own waitlist entries, optionally filtered by local service day and status. Includes personal queue position, elapsed waiting minutes and call state.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist},
+    "my_waitlist": {"schema": OwnWaitlistFilters, "description": "For current position or status use current_only=true, scoped to the verified store if named. Read the authenticated customer's own waitlist entries, optionally filtered by local service day and status. Includes personal queue position, elapsed waiting minutes and call state.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist},
     "my_waitlist_entry": {"schema": RecordId, "description": "Read one waitlist entry only if owned by the authenticated customer; record_id is an entry UUID. Another customer's ID yields not_found.", "permissions": ("authenticated_customer_chat",), "handler": customer_waitlist.my_waitlist_entry},
     "reservation_floor_plan": {"schema": ReservationAvailability, "description": "Check current public table availability for a store and timezone-aware reservation start and party size. Snapshot only; not a confirmed reservation. Returns at most thirty tables and may be truncated.", "permissions": ("authenticated_customer_chat",), "handler": customer_reservations.reservation_floor_plan},
     "my_review_receipts": {"schema": NoArguments, "permissions":("authenticated_customer_chat",), "description":"List only receipt photos previously submitted with my own reviews. Never claim to issue a payment receipt or read image contents.", "handler":customer_visits.my_review_receipts},

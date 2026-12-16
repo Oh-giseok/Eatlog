@@ -3,6 +3,15 @@
 **2026-12-16 C01·C02·C08 검색과 이용기록 사진.** 카카오 검색 결과는 `customer-search-parts.tsx`와 `kakao-food-image.ts`에서 업종·이름·장소 ID로 공통 WebP를 선택하고 카카오맵으로 연결한다. `GET /customer/me/visits`는 `visit_reads.py`에서 본인 방문과 공개 매장의 `store_images`, `media_assets`를 대조해 `thumbnail_url`을 반환한다. `customer-visit-history.tsx`에서 사진이 없거나 로드에 실패하면 매장명 첫 글자를 표시한다. `tests/customer/test_postgres_reads.py`에서 공개·비공개·휴면 및 계정 격리를 검증한다.
 
 **2026-12-16 M01·C01·C02·CX02 이미지 저장소 분리.** CRM 대표 사진·메뉴 설정 → 고객 목록·상세 및 POS, 이용 기록 → 리뷰 사진·영수증의 화면과 API 경로를 유지한다. `store_media.py`와 `review_media.py`가 `storage/`를 통해 `media_assets.storage_key`별 두 파일을 관리한다. `tests/test_media_storage.py`에서 경로·롤백·캐시를, `test_store_onboarding.py`와 `test_feedback.py`에서 공개 전후 노출과 영수증 접근을 검증한다. [환경 분리와 이관 기준](../team/deployment-plan.md) R2 저장소 구현은 `storage/r2.py`에 두고 `tests/test_r2_storage.py`에서 비공개 응답, 중복 차단, 부분 업로드·DB 실패 복구와 권한 오류를 검증한다. `hybrid`에서 매장·메뉴만 R2로 전환하고 리뷰·영수증은 로컬에 둔다. `test_catalog_copy.py`는 복사 범위와 중복을 검증한다. 홈·검색·예약 카드·상세·CRM의 썸네일과 확대 사진, ETag 재검증, 캐시 만료와 비공개 처리도 확인한다.
+**M16 매장 채팅 보고서·고객 상세** — ai-chat에서 고객 선택 참조를 유지하고 방문 경로를 한국어로 표시한다. 화면 이동 버튼은 결과 카드에 맞춘다. conversation_reports.evidence → report_content.structure → report_files에서 ai_turns의 공개 가능한 비교 지표를 요약·시각화한다. 기존 보고서 판본과 저장 권한은 유지한다. test_ai_report_content, test_ai_conversation_reports, test_ai_sessions_db와 ai-gallery-browser로 형식별 수치, 대화 복원, 화면 폭을 검증한다.
+
+**M16 매장 AI 고객 분석** — agent.merchant_required_read에서 고객 목록을 조회하고 ai-chat의 선택을 store_customer에 연결한다. sessions._crm_display는 crm.customers.read 권한과 store_customers 소속을 재확인한 뒤 등록명을 표시한다. visits의 방문 이력과 고객 선택은 test_ai_merchant_stage04, ai-store-results 및 ai-gallery-browser로 검증한다.
+
+**2026-12-16 M16 매장 상담 4개 모드** — ai-chat.tsx에서 자동·분석·전략·창의를 선택한다. agent._model_request에서 답변 관점을 적용하고, 공통 경영 판단에는 현행과 변경의 단기 부담·장기 기회를 함께 전달한다. 데이터는 분석, 현실은 전략, 균형은 자동의 관점을 공유한다. 기존 API 식별자와 ai_turns.response_json 기록은 보존한다. test_ai_answer_modes, test_ai_decision_support 및 ai-gallery-browser에서 이전 요청 호환성, 공통 근거, 선택·전송·복원을 확인한다.
+
+**2026-12-16 M16 답변 모드·카드 폭.** 매장 채팅의 answer_mode를 router·sessions 공통 계약으로 검증하고 agent의 계획 및 최종 요청에 적용한다. ai_turns.response_json에 최종 요청 설정을 기록한다. test_ai_answer_modes·test_ai_decision_support에서 응답 계약과 모드별 지침을, ai-gallery-browser·ai-schedule-browser에서 선택 전환과 카드 정렬을 검사한다.
+
+**2026-12-16 M16 매장 AI 판단 근거와 대안 순서.** agent·business_decision에서 ai_turns의 모델·표시 수치 언급 여부를 대조하고 내부 표본 수치를 검증한다. DecisionCard, workflow의 후속 선택과 conversation_reports의 근거에 같은 표시 순서를 쓴다. test_ai_advice_synthesis와 ai-schedule-browser에서 필터로 사라진 수치, 복수 선택 거절과 추천 1안 표시를 검사한다.
 
 **2026-12-15 M16 CRM 등록명 조회.** 매장 AI 고객 목록·방문 이력에서 sessions의 전송·재전송·대화 복원 시 crm.customers.read를 재검사하고 해당 매장의 store_customers.display_name만 카드에 표시한다. 모델 입력과 보고서에는 이 표시값을 추가하지 않는다. test_ai_merchant_stage04와 ai-store-results.test.mjs에서 권한·매장 격리, 등록명 변경, 카드 표시를 확인한다.
 
@@ -422,3 +431,28 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 
 
 **2026-12-16 C05·C06·C08·C11·C12·CX02 시드 예약과 응대** — 고객 매장 상세 → 예약·변경·취소 → 예약 내역 → 이용기록·리뷰, 불편 접수 → 공개 답변·알림. customer-booking-flow가 is_demo로 경로를 선택한다. booking_writes와 booking_storage에서 매장·본인·시간·좌석을 재검사한다. 0049 demo_reservation_stores, reservations, seat_allocations, visits, visit_customers, review_replies, review_reply_revisions, complaint_messages, notifications를 사용한다. booking_expiry와 demo_visits가 시각을 처리하고 demo_feedback이 등록 트랜잭션에서 답변을 저장한다. [V98](verification-scenarios.md).
+
+**2026-12-16 C01·C02·C05–C07·C12·CX02 고객 AI** — 채팅에서 매장·예약·웨이팅·개인 기록을 조회하고 변경은 카드에서 승인한다. ai.agent → customer.routing → harness 및 write_preview가 ai_sessions, ai_turns, reservations, waitlist_entries, notifications와 연결된다. test_ai_customer_routing과 [격리 검증](customer-ai-optimization-verification.md) 참조.
+**M16 매출 보고서 저장** — 매장 채팅의 저장된 일별 운영·결제 집계 → report_analysis 및 report_content → report_files의 PDF·Word·JSON. 기간 합계와 일별 합계가 일치할 때만 그래프로 요약하고 개선 과제의 순위와 권장 시점을 분리한다. test_ai_report_content의 test_daily_sales_and_action_schedule에서 누락 날짜, 전체 내역 요청, 환불 중복과 출력 형식을 확인한다.
+**M16 보고서 공통 서식과 이동 강조** — 매장 채팅 → 분석 리포트 → 분석 산출물. report_files가 저장된 보고서 지표로 PDF와 Word를 구성한다. crm-ai-history와 crm-report-artifacts는 대화 기록과 산출물 ID·형식이 맞는 카드로 이동한 뒤 바깥 클릭 시 강조만 해제한다. test_ai_report_content에서 날짜와 출력 형식을, Chrome에서 카드 내부·외부 클릭과 재렌더링을 확인한다.
+**M16 Word 보고서 편집** — 분석 산출물 다운로드 시 report_files.word와 report_word_chart가 저장된 지표에서 차트별 내장 통합 문서, 방문 달력, 실행 과제 표를 생성한다. test_ai_report_content에서 차트 계열·셀 범위와 원본 수치 일치를 검증한다.
+
+**M16 매장 AI 요청 최적화** — 매장 채팅 → agent.respond → merchant_routing.Plan → 기존 Harness 조회·승인 경로. 대화의 미완료 입력과 승인 상태를 유지하고, 모델이 요청한 도구 범위 확대는 ai_tool_events에 기록한다. 업무 데이터·권한·DB 스키마는 변경하지 않는다. tests/test_ai_merchant_routing.py에서 실제 요청 본문을 모의 전송으로 점검한다.
+
+**M16 매장 AI 중복 호출 방지** — agent.respond가 단독 인사의 첫 호출에 최종 설정을 적용한다. merchant_routing.Plan.covers_sales는 store_sales_summary와 store_recorded_payments의 조회 기간과 집계 반환 여부를 확인한다. visits, sales_orders, payments의 기존 연결 기준과 채팅 카드 흐름은 유지한다. tests/test_ai_merchant_routing.py에서 모드별 호출 수와 조회 종료 조건을 검증한다.
+
+**M16 누적 보고서** — 매장 채팅 저장 → report_artifacts.save_request → crm_ai_saved_reports 및 crm_ai_saved_report_files → 분석 산출물. 기존 대화가 새 분석의 앞부분과 일치하고 권한이 유지될 때 기존 형식도 함께 갱신한다. report_content와 report_files에서 검증된 지표, 목표 시나리오, 실행안을 구분한다. test_ai_sessions_db 및 test_ai_report_content로 검증한다.
+
+**M16 매장 AI 업무별 도구와 판단 근거** — 매장 채팅 4개 모드 → agent.respond / merchant_routing.Plan → 기존 Harness READ 및 승인 미리보기. business_decision과 report_content가 payments의 기간별 금액에 같은 목표 계산을 사용한다. ai_execution_runs, ai_tool_events로 호출 수를 점검한다. 검증은 test_ai_merchant_routing, test_ai_answer_modes, test_ai_decision_support, test_ai_advice_synthesis 및 test_ai_report_content에서 수행한다.
+
+**M16 경영 상담 호출 최적화** — agent._collect_decision_reads에서 Harness 권한을 재검증하여 visits, payments, sales_orders, sales_order_items 집계를 수집한다. decision_metrics와 business_decision이 기간별 관측값을 전달하고 최종 모델이 답변을 작성한다. test_ai_merchant_routing으로 중복 조회 방지, 상세 도구 복구, 검증 오류 처리 및 근거 전달을 확인한다.
+**M16 매장 상담 판단 보존** — 매장 채팅에서 외부 검색이 실패해도 research_evidence.local_clauses가 자사 등록가와 모델 의견을 분리해 검증한다. 메뉴 등록가와 POS 항목 금액·건당/개당 계산값을 구분하고 ai_turns 답변에 검증된 근거와 독립 의견을 남긴다. test_ai_advice_synthesis에서 동일 가격의 표기 차이, 외부 근거 누락, 불완전한 POS 집계를 검증한다. 화면 및 저장 계약 변경 없음.
+**M16 매장 상담 동적 위임** — 매장 채팅 → agent.respond → specialist.Specialist → ai_turns의 analysis_trace. 검색 보완·후보 평가·경제 또는 보고서 검토를 질문당 최대 3회로 관리한다. 기존 화면과 권한, DB 구조를 유지한다. test_ai_research_market과 test_ai_research_specialist에서 복합 위임, 근거 부재, 시간 부족, 중복 차단 및 429 복귀를 확인한다.
+**M16 등록 매장 가격 비교** — 매장 채팅 → market_comparison.catalog_reference → business_decision → ai_turns의 decision_options → ai-decision-card 및 conversation_reports. 새 비교는 공개 비교 매장당 한 가격의 산술평균을 사용한다. test_ai_judgment_flow와 ai-store-results.test.mjs에서 평균과 중앙값이 다른 표본의 배수·매출 유지 수량·보고서와 이전 판본을 검증한다.
+**M16 분석 산출물 최신본** — 채팅과 저장 메뉴 모두 report_artifacts.save_request로 같은 대화의 누적 분석을 저장한다. crm_ai_saved_reports와 crm_ai_saved_report_files의 기존 판본은 영수증 링크용으로 보존한다. store_ai_conversation_categories.visible_files와 crm-report-artifacts는 대화별로 열람 가능한 최신 판본만 표시한다. test_ai_sessions_db에서 형식 동기화, 제목·파일명 변경, 중복 저장, 실패 시 복구와 권한을 검증한다.
+**M16 매장 성장 상담** — 매장 채팅 → agent._collect_decision_reads → 기간별 결제·환불과 sales_orders 집계 → decision_metrics.payment_goal → ai_turns의 decision_options. test_ai_merchant_routing에서 기간 불일치, 주문 수 고정·건당 순액 고정 시나리오와 검색 실패를 검증한다. test_ai_research_market에서 중간 검색 요청과 최종 판단의 정보 범위를 구분하고 ai-store-results.test.mjs에서 목표 카드를 확인한다.
+**M16 누적 보고서** — 매장 채팅 → agent 및 sessions의 분석·저장 → report_artifacts.save_request → crm_ai_saved_reports와 crm_ai_saved_report_files. conversation_reports.edition_groups에서 권한과 대화 접두 이력을 확인한 판본을 보존하고 후속 분석을 분리한다. test_ai_sessions_db, test_ai_research_market, test_ai_report_content에서 재저장·실패·기간 혼용을 검사한다.
+
+- C01·C02 | 고객 챗봇 매장 검색 → 더보기 → 상세·예약. discovery/store_reads와 ai/customer/store_reads가 stores, menu_items, 예약 정책에서 최대 20곳을 조회하고 모델에는 5곳만 제공한다.
+
+- C05·C06·C07 | 고객 채팅 → 내 대기 순서 → 즉시 입장 확인. ai/agent.current_queue_reply, ai/customer/waitlist_reads, booking/waitlist_reads는 로그인 계정의 waitlist_entries만 조회하고 좌석은 기존 적격성 API로 검증한다.
