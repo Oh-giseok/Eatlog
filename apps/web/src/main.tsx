@@ -38,8 +38,10 @@ function App() {
     if (nextPage === 'home') params.delete('page'); else params.set('page', nextPage);
     const query = params.toString();
     const url = `${window.location.pathname}${query ? `?${query}` : ''}`;
-    if (replace) window.history.replaceState({ page: nextPage }, '', url);
-    else window.history.pushState({ page: nextPage }, '', url);
+    // depth: 앱 안에서 몇 번 이동했는지. 헤더의 뒤로 가기가 0이면 앱 밖으로 나가지 않고 홈으로 간다.
+    const depth = typeof window.history.state?.depth === 'number' ? window.history.state.depth : 0;
+    if (replace) window.history.replaceState({ page: nextPage, depth }, '', url);
+    else window.history.pushState({ page: nextPage, depth: depth + 1 }, '', url);
     setCrm(false); setSelectedStore(null); setPage(nextPage);
   }, []);
 

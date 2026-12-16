@@ -29,12 +29,13 @@ import { CustomerWorkPage, WorkPage } from './work-pages';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
 import { HomeCallAlerts, HomeUpcoming, useUpcoming } from './customer-home-upcoming';
 import { HomeReviewPrompt } from './customer-home-review';
+import { openHeroEvent } from './customer-event-landing';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
 import { ChevronIcon } from './chevron-icon';
 
-export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
+export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register' | 'event';
 
 type IconName = 'my' | 'search' | 'pin' | 'locate' | 'chevronDown' | 'spark' | 'calendar' | 'bell' | 'user' | 'arrow' | 'home' | 'clock' | 'plate' | 'ticket' | 'gift' | 'menu' | 'history';
 
@@ -74,10 +75,10 @@ const priceRanges = [
 ] as const;
 // 탐색 → 예약·웨이팅 → 방문 기록 → 관심매장 소식 순서로 EatLog 이용 흐름을 보여준다.
 const customerHeroBanners = [
-  { src: '/images/eatlog-banner-01.webp', label: '맛집 탐색', title: '오늘은\n무엇을 먹을까요?', body: '내 주변 맛집을 찾아보세요' },
-  { src: '/images/eatlog-banner-02.webp', label: '예약 · 웨이팅', title: '줄 서지 말고\n앱으로 기다려요', body: '웨이팅 호출 알림까지 한 번에' },
-  { src: '/images/eatlog-banner-03.webp', label: '방문 기록', title: '다녀온 맛집\n기록으로 남겨요', body: '방문한 매장과 리뷰를 한곳에' },
-  { src: '/images/eatlog-banner-04.webp', label: '관심 매장', title: '단골 매장 소식\n놓치지 마세요', body: '관심 매장 이벤트 알림 받기' },
+  { id: 'explore', src: '/images/eatlog-banner-01.webp', label: '맛집 탐색', title: '오늘은\n무엇을 먹을까요?', body: '내 주변 맛집을 찾아보세요' },
+  { id: 'booking', src: '/images/eatlog-banner-02.webp', label: '예약 · 웨이팅', title: '줄 서지 말고\n앱으로 기다려요', body: '웨이팅 호출 알림까지 한 번에' },
+  { id: 'records', src: '/images/eatlog-banner-03.webp', label: '방문 기록', title: '다녀온 맛집\n기록으로 남겨요', body: '방문한 매장과 리뷰를 한곳에' },
+  { id: 'interest', src: '/images/eatlog-banner-04.webp', label: '관심 매장', title: '단골 매장 소식\n놓치지 마세요', body: '관심 매장 이벤트 알림 받기' },
 ] as const;
 // 첫 장은 사진 대신 EatLog 패턴 배경 위에서 단어가 바뀌는 글자 배너('promo')다.
 type HeroSlide = { kind: 'promo' } | ({ kind: 'photo' } & (typeof customerHeroBanners)[number]);
@@ -401,7 +402,14 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
               aria-label="EatLog 추천 배너"
             >
               {customerHeroSlideSequence.map((banner, index) => <SwiperSlide key={`hero-${index}`} style={{ width: 'min(429px, calc(100% - 40px))' }}>
-                {({ isActive }) => <Box sx={{ position: 'relative', width: '100%', aspectRatio: '429 / 281', overflow: 'hidden', borderRadius: '10px' }}>
+                {/* 가운데 배너를 누르면 같은 주제의 소개 페이지로, 옆에 걸친 배너를 누르면 그 배너로 넘긴다. 끌어서 넘길 때는 Swiper가 클릭을 막는다. */}
+                {({ isActive }) => <ButtonBase component="div" disableRipple aria-label={`${banner.kind === 'promo' ? 'EatLog 연말 모임 준비' : banner.label} 자세히 보기`}
+                  onClick={() => {
+                    if (!isActive) { heroSwiper.current?.slideToLoop(index % customerHeroSlides.length); return; }
+                    openHeroEvent(banner.kind === 'promo' ? 'year-end' : banner.id);
+                    onPageChange('event');
+                  }}
+                  sx={{ display: 'block', position: 'relative', width: '100%', aspectRatio: '429 / 281', overflow: 'hidden', borderRadius: '10px', textAlign: 'left' }}>
                   {banner.kind === 'promo' ? <HeroPromoSlide isActive={isActive} /> : <>
                   <Box component="img" src={banner.src} loading={isActive ? 'eager' : 'lazy'} fetchPriority={isActive ? 'high' : 'low'} decoding="async" alt="" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
                   <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', px: 2, pt: 2, pb: 2.25, pointerEvents: 'none', color: 'common.white', background: 'linear-gradient(90deg, rgba(10,8,6,.55) 0%, rgba(10,8,6,.15) 60%, transparent 85%), linear-gradient(0deg, rgba(10,8,6,.6) 0%, transparent 60%)', textShadow: '0 1px 8px rgba(0,0,0,.3)' }}>
@@ -414,7 +422,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
                     </Typography>
                   </Box>
                   </>}
-                </Box>}
+                </ButtonBase>}
               </SwiperSlide>)}
             </Swiper>
             <HeroCounter swiperRef={heroSwiper} />

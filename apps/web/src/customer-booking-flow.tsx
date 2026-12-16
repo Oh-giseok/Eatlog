@@ -400,7 +400,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
 
   const confirmedStore = confirmed && detail?.id === confirmed.store_id ? detail : null;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
-    <CustomerMainHeader onNavigate={go} />
+    <CustomerMainHeader onNavigate={go} showBack />
     <Box sx={{ px: 2, pt: '76px', pb: 11 }}>
     {error && page !== 'search' && page !== 'booking-list' && !(page === 'detail' && !store) && <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>{error}</Alert>}
     {page === 'booking-list' ? <>
