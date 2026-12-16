@@ -7,6 +7,7 @@ import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
 import { StoreInterestHeart, StoreInterestToast, useStoreInterest } from './customer-store-interest';
 import { StoreShareButton } from './customer-store-share';
+import { rememberRecentStore } from './customer-recent-stores';
 
 // C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
@@ -104,6 +105,12 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
   const [galleryIndex, setGalleryIndex] = React.useState(0);
   const gallerySwiper = React.useRef<SwiperInstance | null>(null);
   const [policy, setPolicy] = React.useState<BookingPolicy | null>(null);
+
+  // 실제 등록 매장 상세를 열면 최근 본 매장에 남긴다(이 기기에만 저장).
+  React.useEffect(() => {
+    if (!detail || detail.is_demo) return;
+    rememberRecentStore({ id: detail.id, name: detail.name, address: detail.address, image_url: detail.image_urls?.[0] ?? null });
+  }, [detail?.id]);
 
   React.useEffect(() => {
     if (!detail) return;

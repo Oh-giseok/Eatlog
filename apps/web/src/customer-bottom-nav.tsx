@@ -36,8 +36,34 @@ function CustomerAiFab({ page, onNavigate }: { page: string; onNavigate: (page: 
   </IconButton>;
 }
 
+// 긴 화면에서 일정 이상 내리면 AI 버튼 바로 위에 나타나는 '맨 위로' 버튼.
+const SCROLL_TOP_THRESHOLD = 600;
+function CustomerScrollTopFab({ page }: { page: string }) {
+  const [visible, setVisible] = React.useState(false);
+  React.useEffect(() => {
+    let frame = 0;
+    const update = () => { frame = 0; setVisible(window.scrollY > SCROLL_TOP_THRESHOLD); };
+    const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(update); };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('scroll', onScroll); if (frame) window.cancelAnimationFrame(frame); };
+  }, [page]);
+  const toTop = () => {
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+  };
+  // AI 버튼(56px) 위 10px. 가운데 줄을 맞추려고 오른쪽을 6px 더 띄운다.
+  const bottom = page === 'detail' || page === 'reservation' ? 'calc(214px + env(safe-area-inset-bottom))' : 'calc(142px + env(safe-area-inset-bottom))';
+  return <IconButton aria-label="맨 위로" title="맨 위로" onClick={toTop} tabIndex={visible ? 0 : -1} aria-hidden={!visible}
+    sx={{ position: 'fixed', zIndex: 1199, right: 'max(22px, calc((100vw - 480px) / 2 + 22px))', bottom, width: 44, height: 44, bgcolor: '#fff', color: customerColors.navy, border: `1px solid ${customerColors.border}`, boxShadow: '0 4px 12px rgba(16,40,65,.12)',
+      opacity: visible ? 1 : 0, transform: visible ? 'translateY(0)' : 'translateY(8px)', pointerEvents: visible ? 'auto' : 'none', transition: 'opacity .2s ease, transform .2s ease',
+      '&&:hover': { bgcolor: customerColors.secondaryBackground }, '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }}>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
+  </IconButton>;
+}
+
 export function CustomerBottomNav({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
-  return <><CustomerAiFab page={page} onNavigate={onNavigate} /><Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
+  return <><CustomerScrollTopFab page={page} /><CustomerAiFab page={page} onNavigate={onNavigate} /><Paper square elevation={0} component="nav" aria-label="고객 메뉴" sx={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, borderTop: `1px solid ${customerColors.border}`, bgcolor: 'background.paper', zIndex: 1200 }}>
     <Stack direction="row" justifyContent="space-around" sx={{ py: 0.75 }}>
       {items.map((item, index) => {
         const selected = item.activeFor.includes(page);

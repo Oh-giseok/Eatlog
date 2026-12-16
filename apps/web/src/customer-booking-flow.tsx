@@ -7,6 +7,7 @@ import { customerColors } from './theme';
 import { CustomerEmptyState } from './customer-empty-state';
 import { type RecordTone } from './customer-record-parts';
 import { RecentSearches, SearchPlaceCard, useRecentSearches } from './customer-search-parts';
+import { RecentStores } from './customer-recent-stores';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
@@ -537,10 +538,17 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">매장 검색</Typography>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 0.75, mb: 2 }}>
         <Typography variant="body2" color="text.secondary">매장 이름이나 메뉴로 찾아보세요.</Typography>
-        <Button size="small" onClick={onChooseRegion} sx={{ color: customerColors.navy, fontWeight: 700, whiteSpace: 'nowrap' }}>{location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}</Button>
+        {/* 홈 화면 지역 칩과 같은 모양(핀 + 지역 + 아래 화살표) */}
+        <Button size="small" onClick={onChooseRegion} aria-label={`지역 선택, 현재 ${location && 'region' in location ? location.region : location ? '내 주변' : '선택 안 함'}`}
+          startIcon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z" /><circle cx="12" cy="10" r="2.2" /></svg>}
+          endIcon={<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>}
+          sx={{ flexShrink: 0, minHeight: 36, borderRadius: 99, px: 1.35, color: customerColors.navy, bgcolor: '#fff', border: `1px solid ${customerColors.border}`, fontSize: 12, fontWeight: 700, lineHeight: 1, whiteSpace: 'nowrap', '&:hover': { bgcolor: customerColors.secondaryBackground }, '& .MuiButton-startIcon': { mr: 0.65 }, '& .MuiButton-endIcon': { ml: 0.15, mr: -0.25 } }}>
+          {location && 'region' in location ? location.region : location ? '내 주변' : '지역 선택'}
+        </Button>
       </Stack>
       <Stack component="form" direction="row" spacing={1} sx={{ mb: 2.5 }} onSubmit={(event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); search(); }}><TextField fullWidth label="매장명 또는 메뉴" value={query} onChange={e => setQuery(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { height: 46, borderRadius: 2.5, bgcolor: customerColors.secondaryBackground }, '& .MuiOutlinedInput-root:hover:not(.Mui-focused) .MuiOutlinedInput-notchedOutline': { borderColor: 'rgba(0, 0, 0, 0.23)' }, '& .MuiOutlinedInput-input': { py: 0 }, '& .MuiInputLabel-root:not(.MuiInputLabel-shrink)': { transform: 'translate(14px, 12px) scale(1)' } }} /><Button type="submit" variant="contained" disabled={busy || !query.trim()} sx={{ height: 46, minWidth: 76, borderRadius: 2.5, flexShrink: 0 }}>{busy ? '검색 중…' : '검색'}</Button></Stack>
       <RecentSearches items={recent.items} onSelect={(term) => void runSearch(term)} onRemove={recent.remove} onClear={recent.clear} />
+      {onStoreOpen && <RecentStores onStoreOpen={onStoreOpen} />}
       {busy && <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 2 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">공개 매장을 검색하고 있어요.</Typography></Stack>}
       {!busy && error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retrySearch}>다시 시도</Button>}>{error}</Alert>}
       {externalError && <Alert severity="warning" sx={{ mb: 2 }}>{externalError === 'KAKAO_LOCAL_NOT_CONFIGURED' ? '카카오 매장 검색 설정이 필요합니다. EatLog 매장은 계속 검색할 수 있습니다.' : '카카오 매장 검색을 잠시 사용할 수 없습니다. EatLog 매장은 계속 검색할 수 있습니다.'}</Alert>}
