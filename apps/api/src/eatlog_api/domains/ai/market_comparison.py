@@ -203,9 +203,11 @@ def catalog_reference(store_id, menu):
                 ), candidates AS (
                     SELECT s.id,m.name,m.current_price AS price, m.description=o.description AS same_spec,
                            lower(regexp_replace(m.name,'[[:space:]]','','g')) AS label,
-                           o.term, (s.address LIKE '%%(테스트 주소)%%' OR s.address LIKE '%%(가상 매장)%%') AS demo
+                           o.term, (d.id IS NOT NULL OR s.address LIKE '%%(테스트 주소)%%'
+                                    OR s.address LIKE '%%(가상 매장)%%') AS demo
                     FROM own o JOIN menu_items m ON m.menu_kind=o.menu_kind
                     JOIN stores s ON s.id=m.store_id
+                    LEFT JOIN demo_reservation_stores d ON d.id=s.id
                     WHERE s.is_published AND s.status='active' AND s.id<>%s
                       AND m.is_active AND m.currency='KRW' AND m.current_price>0
                       AND (o.food_category_id IS NULL OR m.food_category_id IS NULL
