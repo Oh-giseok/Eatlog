@@ -6,6 +6,7 @@ import 'swiper/css';
 import { customerColors } from './theme';
 import { CustomerReviewList } from './customer-review-list';
 import { StoreInterestHeart, StoreInterestToast, useStoreInterest } from './customer-store-interest';
+import { StoreShareButton } from './customer-store-share';
 
 // C04 매장 상세 + C12 고객 불편 접수(화면 표기: 불편접수, API: complaints).
 // API에 없는 값(지하철 거리, 가격대, 전화, 태그, 저장 수, AI 요약 등)은 화면에 지어내지 않는다.
@@ -169,7 +170,11 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
               <Stack direction="row" alignItems="flex-start" gap={1}>
         <Typography component="h1" fontWeight={800} sx={{ flex: 1, minWidth: 0, fontSize: 22, letterSpacing: '-0.03em' }}>{name}</Typography>
         {/* 상세 API로 받은 매장(=EatLog 등록·공개)에만 관심 하트. 데모·카카오 매장은 상세 데이터가 없어 표시되지 않는다. */}
-        {detail && <Box sx={{ mt: -0.75, mr: -1 }}><StoreInterestHeart state={interest} storeName={detail.name} /></Box>}
+        {/* 공유는 실제 등록 매장만. 데모 매장은 받은 사람이 같은 매장을 열 수 없다. */}
+        {detail && <Stack direction="row" sx={{ mt: -0.75, mr: -1 }}>
+          {!detail.is_demo && <StoreShareButton storeId={detail.id} storeName={detail.name} />}
+          <StoreInterestHeart state={interest} storeName={detail.name} />
+        </Stack>}
       </Stack>
       <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ mt: 0.75, columnGap: 0.75, fontSize: 14 }}>
         {rating !== null ? <>
