@@ -9,6 +9,7 @@ import { crmTheme, customerTheme } from './theme';
 import { AuthApiError, checkStoreAccess, CurrentUser, getCurrentUser, logoutLocal, registerStore, StoreAccess } from './auth-client';
 import { clearAiSessionOnLogout } from './ai-chat-client';
 import { StaffInvite } from './staff-invite';
+import { rememberReturnTarget, rememberScroll, restoreScroll, scrollToTop, takeReturnTarget } from './navigation-memory';
 
 const pendingInviteKey = 'eatlog:pending-staff-invite';
 
@@ -41,8 +42,9 @@ function App() {
     // depth: 앱 안에서 몇 번 이동했는지. 헤더의 뒤로 가기가 0이면 앱 밖으로 나가지 않고 홈으로 간다.
     const depth = typeof window.history.state?.depth === 'number' ? window.history.state.depth : 0;
     if (replace) window.history.replaceState({ page: nextPage, depth }, '', url);
-    else window.history.pushState({ page: nextPage, depth: depth + 1 }, '', url);
+    else { rememberScroll(); window.history.pushState({ page: nextPage, depth: depth + 1 }, '', url); }
     setCrm(false); setSelectedStore(null); setPage(nextPage);
+    scrollToTop();
   }, []);
 
   const openCrmForStore = React.useCallback((store: StoreAccess, replace = false) => {
@@ -50,7 +52,7 @@ function App() {
     params.delete('page'); params.delete('preview'); params.set('mode', 'crm'); params.set('store_id', store.store_id);
     const url = `${window.location.pathname}?${params.toString()}`;
     if (replace) window.history.replaceState({ mode: 'crm', store_id: store.store_id }, '', url);
-    else window.history.pushState({ mode: 'crm', store_id: store.store_id }, '', url);
+    else { rememberScroll(); window.history.pushState({ mode: 'crm', store_id: store.store_id }, '', url); }
     setSelectedStore(store); setCrm(true); setAuthNotice('');
   }, []);
 
@@ -116,7 +118,8 @@ function App() {
           setUser(current); writeCustomerRoute('account', true); return;
         }
         if (oauthStatus === 'authenticated') {
-          setUser(current); writeCustomerRoute('home', true); return;
+          const target = takeReturnTarget();
+          setUser(current); writeCustomerRoute(target?.page ?? 'home', true, target?.catalogStoreId); return;
         }
         const isCrmRoute = params.get('mode') === 'crm' || params.get('preview') === 'crm';
         await routeFromCurrentSession(current, isCrmRoute, params.get('store_id'));
@@ -129,6 +132,8 @@ function App() {
         if (!active) return;
         setUser(null); setCrm(false); setSelectedStore(null);
         const next = oauthStatus === 'signup_required' || params.get('page') === 'signup' ? 'signup' : 'login';
+        // 링크로 바로 들어왔는데 로그인이 필요하면, 로그인 후 그 화면으로 돌려보낸다.
+        if (next === 'login') rememberReturnTarget(params.get('page') as CustomerPage | null, params.get('catalog_store_id'));
         writeCustomerRoute(next, true);
         if (oauthStatus === 'cancelled') setAuthNotice('소셜 로그인이 취소됐습니다. 다시 시도해 주세요.');
         else if (oauthStatus === 'authenticated' && error instanceof AuthApiError && error.status === 401) setAuthNotice('소셜 로그인 후 세션을 확인하지 못했습니다. 웹과 API 주소가 모두 localhost인지 확인해 주세요.');
@@ -136,8 +141,9 @@ function App() {
       } finally { if (active) setLoading(false); }
     };
     void boot();
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
       const params = new URLSearchParams(window.location.search);
+      const savedState = event.state;
       if (params.get('mode') === 'crm') {
         void getCurrentUser().then((current) => routeFromCurrentSession(current, true, params.get('store_id'))).catch(() => { setUser(null); writeCustomerRoute('login', true); });
       } else {
@@ -145,18 +151,27 @@ function App() {
           setUser(current); setCrm(false); setSelectedStore(null);
           const requestedPage = params.get('page') as CustomerPage | null;
           if (requestedPage === 'login' || requestedPage === 'signup') writeCustomerRoute('home', true);
-          else setPage(requestedPage || 'home');
-        }).catch(() => { setUser(null); writeCustomerRoute(params.get('page') === 'signup' ? 'signup' : 'login', true); });
+          else { setPage(requestedPage || 'home'); restoreScroll(savedState); }
+        }).catch(() => {
+          setUser(null);
+          if (params.get('page') !== 'signup') rememberReturnTarget(params.get('page') as CustomerPage | null, params.get('catalog_store_id'));
+          writeCustomerRoute(params.get('page') === 'signup' ? 'signup' : 'login', true);
+        });
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => { active = false; window.removeEventListener('popstate', onPopState); };
   }, [routeFromCurrentSession, writeCustomerRoute]);
 
-  const changePage = (next: CustomerPage) => writeCustomerRoute(user && (next === 'login' || next === 'signup') ? 'account' : !user && next !== 'signup' ? 'login' : next);
+  const changePage = (next: CustomerPage) => {
+    if (!user && next !== 'signup' && next !== 'login') rememberReturnTarget(next, new URLSearchParams(window.location.search).get('catalog_store_id'));
+    writeCustomerRoute(user && (next === 'login' || next === 'signup') ? 'account' : !user && next !== 'signup' ? 'login' : next);
+  };
+  // 로그인을 마치면 로그인 전에 가려던 화면으로, 없으면 홈으로 간다.
   const authenticated = async () => {
     const current = await getCurrentUser();
-    setUser(current); setAuthNotice(''); writeCustomerRoute('home', true);
+    const target = takeReturnTarget();
+    setUser(current); setAuthNotice(''); writeCustomerRoute(target?.page ?? 'home', true, target?.catalogStoreId);
   };
   const enterStoreMode = async () => {
     try {

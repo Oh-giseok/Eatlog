@@ -152,6 +152,21 @@ const HomeSearchBox = React.memo(function HomeSearchBox({ onSearch }: { onSearch
 });
 
 // 가격대별 매장은 스와이프할 때마다 상태가 바뀌므로 HomePage 전체가 다시 그려지지 않게 분리한다.
+// 슬라이드를 마우스·손가락으로 끌었다가 놓을 때 생기는 클릭을 막는다.
+// Swiper는 넘어가는 애니메이션 중일 때만 클릭 전달을 끊어서, 살짝 끌었거나 넘길 페이지가 하나뿐이면 매장이 눌린다.
+// 누른 자리에서 6px 넘게 움직였으면 끌기로 보고 그 클릭을 버린다. 키보드(Enter·Space) 클릭은 그대로 둔다.
+function useDragClickGuard() {
+  const start = React.useRef<{ x: number; y: number } | null>(null);
+  return React.useMemo(() => ({
+    onPointerDownCapture: (event: React.PointerEvent) => { start.current = { x: event.clientX, y: event.clientY }; },
+    onClickCapture: (event: React.MouseEvent) => {
+      const from = start.current;
+      if (event.detail === 0 || !from) return;
+      if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > 6) { event.stopPropagation(); event.preventDefault(); }
+    },
+  }), []);
+}
+
 const PriceRangeSlide = React.memo(function PriceRangeSlide({ stores, expanded, onStoreOpen }: {
   stores: NearbyStore[]; expanded: boolean; onStoreOpen: (id: string) => void;
 }) {
@@ -170,6 +185,7 @@ const PriceRangeSlide = React.memo(function PriceRangeSlide({ stores, expanded, 
 const PriceRangeSection = React.memo(function PriceRangeSection({ location, onStoreOpen }: {
   location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void;
 }) {
+  const dragGuard = useDragClickGuard();
   const [priceRangeIndex, setPriceRangeIndex] = React.useState(0);
   // 펼친 가격대 번호. 슬라이드를 넘겨도 바로 접지 않고 전환이 끝난 뒤 접어 이동 중 높이 계산을 막는다.
   const [expandedBand, setExpandedBand] = React.useState<number | null>(null);
@@ -215,7 +231,7 @@ const PriceRangeSection = React.memo(function PriceRangeSection({ location, onSt
             })}
           </Box>
 
-          <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }}>
+          <Box {...dragGuard} sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }}>
             <Swiper
               onSwiper={(swiper) => { priceRangeSwiper.current = swiper; }}
               onSlideChange={(swiper) => setPriceRangeIndex(swiper.realIndex)}
@@ -250,95 +266,102 @@ const PriceRangeSection = React.memo(function PriceRangeSection({ location, onSt
 
 type FoodCategory = (typeof foodCategories)[number];
 
-// memo: 탭을 누를 때 6개 패널(각 수십 개 매장)이 모두 다시 그려지면 슬라이드 애니메이션이 끊겨 내용이 늦게 보인다.
-const FoodCategoryStores = React.memo(function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
-  category: FoodCategory; location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void; onReady?: () => void;
-}) {
-  const region = location && 'region' in location ? location.region : undefined;
-  const latitude = location && 'latitude' in location ? location.latitude : undefined;
-  const longitude = location && 'longitude' in location ? location.longitude : undefined;
+// 홈 `오늘 뭐 먹지?`.
+// 모든 음식 종류의 매장을 5곳씩 끊은 페이지를 한 줄로 이어 붙인 슬라이드다(전체 → 한식 → … → 분식).
+// 한 종류의 마지막 페이지에서 넘기면 다음 종류 매장이 이어서 나오고, 보고 있는 페이지에 맞춰 위 탭이 바뀐다.
+// 탭을 누르면 그 종류의 첫 페이지로 이동한다. 탭·페이지 상태를 이 섹션에만 두어 홈 전체가 다시 그려지지 않게 한다.
+type CategoryResult = { stores: NearbyStore[]; failed: boolean };
+type FoodSlide = { category: FoodCategory; page: number; pageCount: number; stores: NearbyStore[]; state: 'stores' | 'empty' | 'failed' };
+const STORES_PER_PAGE = 5;
+
+function discoveryParams(location: CustomerDiscoveryLocation | null) {
   const params = new URLSearchParams();
-  if (region) params.set('region', region);
-  else if (latitude !== undefined && longitude !== undefined) {
-    params.set('latitude', String(latitude));
-    params.set('longitude', String(longitude));
+  if (location && 'region' in location && location.region) params.set('region', location.region);
+  else if (location && 'latitude' in location) {
+    params.set('latitude', String(location.latitude));
+    params.set('longitude', String(location.longitude));
   }
-  const hasLocation = params.size > 0;
-  if (category !== '전체') params.set('category', category);
-  const query = params.toString();
-  const [result, setResult] = React.useState<{ query: string; stores: NearbyStore[]; failed: boolean }>();
+  return params;
+}
+
+// 여섯 종류를 한 번에 불러온다(API가 빠르고, 이어 붙인 슬라이드는 모든 종류가 있어야 순서가 정해진다).
+function useAllCategoryStores(location: CustomerDiscoveryLocation | null) {
+  const base = discoveryParams(location).toString();
+  const [state, setState] = React.useState<{ base: string; results: Record<FoodCategory, CategoryResult> } | null>(null);
   const [retry, setRetry] = React.useState(0);
-
   React.useEffect(() => {
-    if (!hasLocation) return;
+    if (!base) return;
     const controller = new AbortController();
-    void fetch(`/api/customer/discovery/stores?${query}`, { signal: controller.signal })
-      .then(async response => {
+    void Promise.all(foodCategories.map(async (category): Promise<[FoodCategory, CategoryResult]> => {
+      const params = new URLSearchParams(base);
+      if (category !== '전체') params.set('category', category);
+      try {
+        const response = await fetch(`/api/customer/discovery/stores?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error('Store discovery failed');
-        return await response.json() as NearbyStore[];
-      })
-      .then(stores => { if (!controller.signal.aborted) setResult({ query, stores, failed: false }); })
-      .catch(() => { if (!controller.signal.aborted) setResult({ query, stores: [], failed: true }); });
+        return [category, { stores: await response.json() as NearbyStore[], failed: false }];
+      } catch {
+        return [category, { stores: [], failed: true }];
+      }
+    })).then((entries) => {
+      if (!controller.signal.aborted) setState({ base, results: Object.fromEntries(entries) as Record<FoodCategory, CategoryResult> });
+    });
     return () => controller.abort();
-  }, [hasLocation, query, retry]);
-  React.useEffect(() => { onReady?.(); }, [result, onReady]);
+  }, [base, retry]);
+  return { hasLocation: Boolean(base), results: state?.base === base ? state.results : null, retry: () => setRetry((value) => value + 1) };
+}
 
-  if (!hasLocation) return <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>지역을 선택해 주세요.</Typography>;
-  if (result?.query !== query) return <Typography role="status" variant="body2" sx={{ py: 2 }}>매장을 불러오고 있어요.</Typography>;
-  if (result.failed) return <Stack direction="row" alignItems="center" gap={1} sx={{ py: 1 }}>
-    <Typography role="status" variant="body2">매장을 불러오지 못했어요.</Typography>
-    <Button size="small" onClick={() => { setResult(undefined); setRetry(value => value + 1); }}>다시 시도</Button>
-  </Stack>;
-  if (!result.stores.length) return <Typography role="status" variant="body2" color="text.secondary" sx={{ py: 2 }}>선택한 지역과 음식 종류에 해당하는 공개 매장이 없어요.</Typography>;
-
-  const pageCount = Math.ceil(result.stores.length / 5);
-  // 다음 5개 묶음이 오른쪽에 살짝 보이도록 한 페이지를 화면보다 조금 좁게 둔다(넘길 수 있다는 신호).
-  return <Swiper key={query} slidesPerView={pageCount > 1 ? 1.14 : 1} slidesPerGroup={1} spaceBetween={12} slidesOffsetAfter={pageCount > 1 ? 16 : 0} grabCursor style={{ paddingBottom: 4 }}>
-    {Array.from({ length: pageCount }, (_, pageIndex) => (
-      <SwiperSlide key={pageIndex} style={{ height: 'auto' }}>
-        <Stack spacing={0.5} sx={{ pr: pageCount > 1 ? 0 : 2 }}>
-          {result.stores.slice(pageIndex * 5, pageIndex * 5 + 5).map(store => (
-            <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
-              sx={{ height: 68, minWidth: 0, justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: 2, '&.Mui-focusVisible': { outline: `2px solid ${customerColors.navy}`, outlineOffset: -2 } }}>
-              <Box aria-hidden sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
-                {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" decoding="async" loading={pageIndex > 1 ? 'lazy' : undefined} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="pin" size={19} />}
-              </Box>
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
-                <Typography variant="caption" color="text.secondary" noWrap>{[store.address, store.category].filter(Boolean).join(' · ')}</Typography>
-              </Box>
-            </ButtonBase>
-          ))}
-        </Stack>
-      </SwiperSlide>
-    ))}
-  </Swiper>;
+const FoodStoreRow = React.memo(function FoodStoreRow({ store, eager, onStoreOpen }: { store: NearbyStore; eager: boolean; onStoreOpen: (id: string) => void }) {
+  return <ButtonBase onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
+    sx={{ height: 68, minWidth: 0, justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: 2, '&.Mui-focusVisible': { outline: `2px solid ${customerColors.navy}`, outlineOffset: -2 } }}>
+    <Box aria-hidden sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
+      {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" decoding="async" loading={eager ? undefined : 'lazy'} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="pin" size={19} />}
+    </Box>
+    <Box sx={{ flex: 1, minWidth: 0 }}>
+      <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
+      <Typography variant="caption" color="text.secondary" noWrap>{[store.address, store.category].filter(Boolean).join(' · ')}</Typography>
+    </Box>
+  </ButtonBase>;
 });
 
-// 홈 `오늘 뭐 먹지?`. 탭 상태를 이 섹션 안에 두어 탭을 눌러도 홈 전체가 다시 그려지지 않게 한다(슬라이드 시작 지연 방지).
-// 탭을 누르면 밑줄은 바로 옮기고 패널은 옆으로 밀려 들어온다. 패널 안 매장 목록이 가로 스와이프라 바깥 패널은 탭으로만 이동한다.
 const FoodCategorySection = React.memo(function FoodCategorySection({ location, onStoreOpen }: { location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void }) {
+  const dragGuard = useDragClickGuard();
   const [foodCategory, setFoodCategory] = React.useState<FoodCategory>('전체');
-  const [visitedCategories, setVisitedCategories] = React.useState<FoodCategory[]>(['전체']);
   const swiperRef = React.useRef<SwiperInstance | null>(null);
-  // 첫 탭('전체')을 그린 뒤 나머지 음식 종류를 미리 불러와, 탭을 누를 때 빈 패널→로딩→목록 두 박자가 생기지 않게 한다.
-  React.useEffect(() => {
-    if (!location) return;
-    const timer = window.setTimeout(() => setVisitedCategories([...foodCategories]), 200);
-    return () => window.clearTimeout(timer);
-  }, [location]);
-  // 목록이 도착하면 그때만 높이를 다시 맞춘다(observer로 슬라이드 도중 재계산하지 않게).
-  const fitHeight = React.useCallback(() => swiperRef.current?.updateAutoHeight(0), []);
+  const tabSwiperRef = React.useRef<SwiperInstance | null>(null);
+  const reduceMotion = React.useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, []);
+  const { hasLocation, results, retry } = useAllCategoryStores(location);
+
+  // 종류별 페이지를 순서대로 이어 붙인다. 매장이 없거나 불러오지 못한 종류도 안내 페이지 1장을 둬서 탭과 위치가 어긋나지 않게 한다.
+  const slides = React.useMemo<FoodSlide[]>(() => {
+    if (!results) return [];
+    return foodCategories.flatMap((category): FoodSlide[] => {
+      const { stores, failed } = results[category];
+      if (failed) return [{ category, page: 0, pageCount: 1, stores: [], state: 'failed' as const }];
+      if (!stores.length) return [{ category, page: 0, pageCount: 1, stores: [], state: 'empty' as const }];
+      const pageCount = Math.ceil(stores.length / STORES_PER_PAGE);
+      return Array.from({ length: pageCount }, (_, page) => ({ category, page, pageCount, stores: stores.slice(page * STORES_PER_PAGE, (page + 1) * STORES_PER_PAGE), state: 'stores' as const }));
+    });
+  }, [results]);
+  const firstSlide = React.useMemo(() => Object.fromEntries(foodCategories.map((category) => [category, Math.max(0, slides.findIndex((slide) => slide.category === category))])) as Record<FoodCategory, number>, [slides]);
+
   const select = (category: FoodCategory) => {
-    swiperRef.current?.slideTo(foodCategories.indexOf(category));
     setFoodCategory(category);
+    swiperRef.current?.slideTo(firstSlide[category]);
+  };
+  // 넘긴 위치의 종류로 탭을 맞추고, 탭 줄이 가려져 있으면 보이게 옮긴다.
+  const syncTab = (swiper: SwiperInstance) => {
+    const category = slides[swiper.activeIndex]?.category;
+    if (!category) return;
+    setFoodCategory(category);
+    tabSwiperRef.current?.slideTo(Math.max(0, foodCategories.indexOf(category) - 1));
   };
 
+  const pageHeight = STORES_PER_PAGE * 68 + (STORES_PER_PAGE - 1) * 4;
   return <Box component="section" aria-label="음식 종류별 매장" sx={{ mt: 6, overflow: 'hidden' }}>
     <Typography variant="subtitle1" fontWeight={800} sx={{ pr: 2, mb: 0.5 }}>오늘 뭐 먹지?</Typography>
     <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>음식 종류별로 이 지역의 매장을 둘러보세요.</Typography>
-    <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
-      <Swiper slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor aria-label="음식 종류" style={{ paddingRight: 16 }}>
+    <Box sx={{ mr: -2, mb: 0.75, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="음식 종류 카테고리 슬라이드">
+      <Swiper onSwiper={(swiper) => { tabSwiperRef.current = swiper; }} slidesPerView="auto" slidesPerGroup={1} spaceBetween={8} grabCursor aria-label="음식 종류" style={{ paddingRight: 16 }}>
         {foodCategories.map((category) => {
           const selected = category === foodCategory;
           return <SwiperSlide key={category} style={{ width: 'auto' }}>
@@ -347,15 +370,22 @@ const FoodCategorySection = React.memo(function FoodCategorySection({ location, 
         })}
       </Swiper>
     </Box>
-    <Box sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
-      <Swiper onSwiper={(swiper) => { swiperRef.current = swiper; }}
-        slidesPerView={1} spaceBetween={16} speed={180} autoHeight allowTouchMove={false} aria-label="음식 종류별 매장">
-        {foodCategories.map((category) => <SwiperSlide key={category}>
-          {visitedCategories.includes(category)
-            ? <FoodCategoryStores category={category} location={location} onStoreOpen={onStoreOpen} onReady={fitHeight} />
-            : <Box sx={{ height: 68 }} />}
-        </SwiperSlide>)}
-      </Swiper>
+    <Box {...dragGuard} sx={{ mr: -2, overflow: 'hidden', touchAction: 'pan-y' }} aria-label="매장 목록 슬라이드">
+      {!hasLocation ? <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>지역을 선택해 주세요.</Typography>
+        : !results ? <Typography role="status" variant="body2" sx={{ py: 2 }}>매장을 불러오고 있어요.</Typography>
+        // 3.5초마다 다음 페이지로 넘어가고(종류도 이어서 바뀐다) 끝에서는 처음으로 돌아간다. 동작 줄이기 설정이면 자동 넘김을 끈다.
+        : <Swiper key={discoveryParams(location).toString()} modules={[Autoplay]} onSwiper={(swiper) => { swiperRef.current = swiper; }} onSlideChange={syncTab}
+          autoplay={reduceMotion ? false : { delay: 3500, disableOnInteraction: false, pauseOnMouseEnter: true }} rewind
+          slidesPerView={1.14} spaceBetween={12} slidesOffsetAfter={16} grabCursor style={{ paddingBottom: 4 }} aria-label="음식 종류별 매장">
+          {slides.map((slide, index) => <SwiperSlide key={`${slide.category}-${slide.page}`} style={{ height: 'auto' }}>
+            {slide.state === 'stores'
+              ? <Stack spacing={0.5} sx={{ minHeight: pageHeight }}>{slide.stores.map((store) => <FoodStoreRow key={store.id} store={store} eager={index <= 1} onStoreOpen={onStoreOpen} />)}</Stack>
+              : <Stack alignItems="center" justifyContent="center" gap={1} sx={{ minHeight: pageHeight, borderRadius: 2, bgcolor: customerColors.secondaryBackground, px: 2, textAlign: 'center' }}>
+                <Typography role="status" variant="body2" color="text.secondary">{slide.state === 'failed' ? '매장을 불러오지 못했어요.' : `이 지역에 공개된 ${slide.category} 매장이 아직 없어요.`}</Typography>
+                {slide.state === 'failed' && <Button size="small" onClick={retry}>다시 시도</Button>}
+              </Stack>}
+          </SwiperSlide>)}
+        </Swiper>}
     </Box>
   </Box>;
 });
@@ -364,6 +394,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
   const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const homeSearch = <HomeSearchBox onSearch={onSearch} />;
   const heroSwiper = React.useRef<SwiperInstance | null>(null);
+  const heroDragGuard = useDragClickGuard();
   // 다가오는 일정은 홈 최상단 호출 알림과 일정 카드가 함께 쓴다(한 번만 불러온다).
   const upcoming = useUpcoming(Boolean(user));
   const openBookings = () => onPageChange('booking-list' as CustomerPage);
@@ -385,7 +416,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
         </Box>
         <HomeCallAlerts items={upcoming} onOpen={openBookings} />
         <Box component="section" aria-label="메인 배너">
-          <Box sx={{ position: 'relative', ml: -2, mr: 0, overflow: 'hidden' }}>
+          <Box {...heroDragGuard} sx={{ position: 'relative', ml: -2, mr: 0, overflow: 'hidden' }}>
             <Swiper
               onSwiper={(swiper) => { heroSwiper.current = swiper; }}
               className="customer-hero-swiper"
