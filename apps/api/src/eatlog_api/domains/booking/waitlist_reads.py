@@ -8,10 +8,13 @@ from .customer_waitlist import WaitlistStatus, WaitlistStatusLookup, create_wait
 from .reservation_reads import require_customer_account_id
 
 
+# 예약과 같은 기준: 입장 완료(admitted)는 방문 퇴장이 끝났거나 웨이팅 영업일이 매장 시간대로 오늘 이전이면 숨길 수 있다.
 DISMISSIBLE_WAITLIST = """(w.status IN ('cancelled','call_expired') OR
-    (w.status='admitted' AND EXISTS (
+    (w.status='admitted' AND (EXISTS (
         SELECT 1 FROM visits v WHERE v.waitlist_entry_id=w.id AND v.store_id=w.store_id
-        AND v.completed_at IS NOT NULL)))"""
+        AND v.completed_at IS NOT NULL) OR EXISTS (
+        SELECT 1 FROM stores ws WHERE ws.id=w.store_id
+        AND w.service_date < (statement_timestamp() AT TIME ZONE ws.timezone)::date))))"""
 
 WAITLIST_FOR_ACCOUNT = f"""
             SELECT w.id, w.store_id, w.origin_reservation_id, w.status, w.registered_at, w.party_size,

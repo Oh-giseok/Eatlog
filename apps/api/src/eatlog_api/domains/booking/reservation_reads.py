@@ -20,10 +20,17 @@ from .customer_reservations import (
 )
 
 
+# 고객이 내역에서 숨길 수 있는 예약: 취소·노쇼, 또는 이용 완료(admitted) 중
+# 방문 퇴장이 끝났거나 예약일(매장 시간대)이 오늘 이전인 것. 매장이 퇴장 처리를 빠뜨린
+# 과거 예약도 고객이 지울 수 있게 하되, 오늘 예약은 아직 매장에 있을 수 있어 막는다.
+# 숨김은 customer_history_dismissed_at만 기록하며 방문·결제 기록은 바꾸지 않는다.
 DISMISSIBLE_RESERVATION = """(r.status IN ('cancelled','no_show') OR
-    (r.status='admitted' AND EXISTS (
+    (r.status='admitted' AND (EXISTS (
         SELECT 1 FROM visits v WHERE v.reservation_id=r.id AND v.store_id=r.store_id
-        AND v.completed_at IS NOT NULL)))"""
+        AND v.completed_at IS NOT NULL) OR EXISTS (
+        SELECT 1 FROM stores rs WHERE rs.id=r.store_id
+        AND (r.scheduled_start AT TIME ZONE rs.timezone)::date
+            < (statement_timestamp() AT TIME ZONE rs.timezone)::date))))"""
 
 RESERVATIONS_FOR_ACCOUNT = f"""
     SELECT r.id, r.store_id, s.name AS store_name, is_demo_store(s.id) AS is_demo, r.scheduled_start,

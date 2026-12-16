@@ -48,14 +48,10 @@ const waitlistReasonText = (reason: WaitlistEligibility['reason']) => ({
   SETUP_UNAVAILABLE: '매장의 웨이팅 설정이 아직 준비되지 않았어요.',
 })[reason];
 type WaitlistEntry = { id: string; store_id: string; status: string; position: number | null; is_called: boolean; waiting_team_count: number; store_name: string; can_dismiss?: boolean; registered_at?: string; party_size?: number };
-type HistoryFilter = 'all' | 'active' | 'completed' | 'cancelled';
 // 테이블 표기: 숫자면 '2번 테이블', 이름이면 '창가 테이블'처럼 뒤에 '테이블'을 붙인다(이미 '테이블'이 들어간 이름은 그대로).
 const tableText = (label?: string | null) => !label ? null : label.includes('테이블') ? label : /^\d+$/.test(label.trim()) ? `${label.trim()}번 테이블` : `${label} 테이블`;
 const activeReservation = (status: string) => ['confirmed', 'called', 'grace_expired'].includes(status);
 const activeWaitlist = (status: string) => ['waiting', 'called'].includes(status);
-const historyMatches = (filter: HistoryFilter, status: string, active: (status: string) => boolean) =>
-  filter === 'all' || (filter === 'active' && active(status)) || (filter === 'completed' && status === 'admitted')
-  || (filter === 'cancelled' && ['cancelled', 'call_expired', 'no_show'].includes(status));
 export type CustomerDiscoveryLocation = { region: string } | { latitude: number; longitude: number };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -123,7 +119,8 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   const [history, setHistory] = React.useState<Reservation[]>([]);
   const [waitlistHistory, setWaitlistHistory] = React.useState<WaitlistEntry[]>([]);
   const [historyType, setHistoryType] = React.useState<'reservation' | 'waitlist'>('reservation');
-  const [historyFilter, setHistoryFilter] = React.useState<HistoryFilter>('all');
+  // 지난 내역 편집 모드: 켜면 › 자리에 삭제 버튼이 나온다(평소에는 숨겨 실수로 삭제하지 않게).
+  const [editingPast, setEditingPast] = React.useState(false);
   const [historyStores, setHistoryStores] = React.useState<Record<string, StoreDetail>>({});
   const [bookingLoading, setBookingLoading] = React.useState(false);
   const [bookingReload, setBookingReload] = React.useState(0);
@@ -400,9 +397,6 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   };
 
 
-  // 취소 가능한(확정·도착 확인 중) 예약은 위에, 나머지는 '지난 예약'으로 나눈다.
-  const visibleReservations = history.filter((r) => historyMatches(historyFilter, r.status, activeReservation));
-  const visibleWaitlist = waitlistHistory.filter((r) => historyMatches(historyFilter, r.status, activeWaitlist));
   const confirmedStore = confirmed && detail?.id === confirmed.store_id ? detail : null;
   return <Box className="customer-screen" sx={{ minHeight: '100dvh', maxWidth: 480, mx: 'auto', bgcolor: '#fff' }}>
     <CustomerMainHeader onNavigate={go} />
@@ -412,41 +406,63 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       <Typography component="h1" variant="h5" fontWeight={800} sx={{ mb: 2 }}>예약 · 웨이팅 내역</Typography>
       {/* 매장이 호출한 예약·웨이팅은 탭과 상관없이 맨 위에 강조한다. 누르면 해당 탭의 진행중 목록으로 이동. */}
       {(waitlistHistory.some((entry) => entry.is_called) || history.some((r) => r.status === 'called')) && <Stack spacing={0.75} sx={{ mb: 2 }}>
-        {waitlistHistory.filter((entry) => entry.is_called).map((entry) => <CustomerCallAlert key={`w-${entry.id}`} storeName={entry.store_name} kind="waitlist" actionLabel="확인" onOpen={() => { setHistoryType('waitlist'); setHistoryFilter('active'); }} />)}
-        {history.filter((r) => r.status === 'called').map((r) => <CustomerCallAlert key={`r-${r.id}`} storeName={r.store_name} kind="reservation" actionLabel="확인" onOpen={() => { setHistoryType('reservation'); setHistoryFilter('active'); }} />)}
+        {waitlistHistory.filter((entry) => entry.is_called).map((entry) => <CustomerCallAlert key={`w-${entry.id}`} storeName={entry.store_name} kind="waitlist" actionLabel="확인" onOpen={() => setHistoryType('waitlist')} />)}
+        {history.filter((r) => r.status === 'called').map((r) => <CustomerCallAlert key={`r-${r.id}`} storeName={r.store_name} kind="reservation" actionLabel="확인" onOpen={() => setHistoryType('reservation')} />)}
       </Stack>}
-      <Tabs value={historyType} onChange={(_, value) => { setHistoryType(value); setHistoryFilter('all'); }} variant="fullWidth" aria-label="예약·웨이팅 내역 종류" sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      <Tabs value={historyType} onChange={(_, value) => { setHistoryType(value); setEditingPast(false); }} variant="fullWidth" aria-label="예약·웨이팅 내역 종류" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tab value="reservation" label="예약 내역" />
         <Tab value="waitlist" label="웨이팅 내역" />
       </Tabs>
-      <Stack direction="row" flexWrap="wrap" gap={0.75} sx={{ my: 2 }}>
-        {([['all', '전체'], ['active', '진행중'], ['completed', '이용완료'], ['cancelled', '취소']] as const).map(([key, label]) =>
-          <Button key={key} aria-pressed={historyFilter === key} onClick={() => setHistoryFilter(key)}
-            variant={historyFilter === key ? 'contained' : 'outlined'} size="small" disableElevation sx={{ borderRadius: 999, minWidth: 0, px: 1.5 }}>{label}</Button>)}
-      </Stack>
-      {bookingLoading && !history.length && !waitlistHistory.length && <CircularProgress size={20} aria-label="내역을 불러오는 중" />}
-      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
-      {!bookingLoading && !error && !(historyType === 'reservation' ? visibleReservations.length : visibleWaitlist.length) &&
-        <CustomerEmptyState icon="calendar" title="표시할 내역이 없어요" description="다른 상태를 선택하거나 새 내역을 확인해 주세요." />}
-      <Stack spacing={1.5}>
-        {historyType === 'reservation' ? visibleReservations.map((r) => <BookingRecord key={r.id}
-          name={r.store_name} store={historyStores[r.store_id]} status={reservationStatusOf(r.status)}
-          onDismiss={r.can_dismiss ? () => askDismiss('reservations', r.id) : undefined}
-          onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
-          lines={[formatDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone), [r.party_size + '명', tableText(r.table_label)].filter(Boolean).join('  |  ')]}
-          actions={activeReservation(r.status) && <>
-            {r.status === 'confirmed' && <Button disabled={Boolean(cancellingId)} onClick={() => startChange(r)}>예약 변경</Button>}
-            <Button disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'reservation', item: r })}>예약 취소</Button>
-          </>} />) : visibleWaitlist.map((entry) => <BookingRecord key={entry.id}
-          name={entry.store_name} store={historyStores[entry.store_id]} status={waitlistToneOf(entry)}
-          onDismiss={entry.can_dismiss ? () => askDismiss('waitlist', entry.id) : undefined}
-          onOpen={onStoreOpen && historyStores[entry.store_id] ? () => onStoreOpen(entry.store_id) : undefined}
-          lines={[entry.registered_at ? formatDateTime(entry.registered_at, historyStores[entry.store_id]?.timezone) : '',
-            [entry.party_size ? entry.party_size + '명' : '', activeWaitlist(entry.status) ? (entry.position ? entry.position + '번째 대기' : '대기 ' + entry.waiting_team_count + '팀') : ''].filter(Boolean).join('  |  ')]}
-          actions={(activeWaitlist(entry.status) || entry.status === 'call_expired') &&
-            <Button disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'waitlist', item: entry })}>웨이팅 취소</Button>} />)}
-      </Stack>
-    </> : page === 'waiting-done' ? <>
+      {bookingLoading && !history.length && !waitlistHistory.length && <CircularProgress size={20} sx={{ mt: 2 }} aria-label="내역을 불러오는 중" />}
+      {error && <Alert severity="error" sx={{ mt: 2 }} action={<Button color="inherit" size="small" onClick={() => setBookingReload((count) => count + 1)}>다시 시도</Button>}>{error}</Alert>}
+      {!bookingLoading && !error && !(historyType === 'reservation' ? history.length : waitlistHistory.length) &&
+        <Box sx={{ mt: 3 }}><CustomerEmptyState icon="calendar" title={historyType === 'reservation' ? '아직 예약 내역이 없어요' : '아직 웨이팅 내역이 없어요'} description="매장을 찾아 예약하거나 웨이팅을 걸어 보세요." /></Box>}
+      {historyType === 'reservation' ? (() => {
+        const upcoming = history.filter((r) => activeReservation(r.status)).sort((a, b) => +new Date(a.scheduled_start) - +new Date(b.scheduled_start));
+        const past = history.filter((r) => !activeReservation(r.status)).sort((a, b) => +new Date(b.scheduled_start) - +new Date(a.scheduled_start));
+        return <>
+          {upcoming.length > 0 && <BookingSection title="다가오는 예약" count={upcoming.length}>
+            {upcoming.map((r) => <ActiveBookingCard key={r.id} name={r.store_name} store={historyStores[r.store_id]} status={reservationStatusOf(r.status)}
+              onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))}
+              figure={dDayText(r.scheduled_start)} headline={formatDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone)}
+              detail={[r.party_size + '명', tableText(r.table_label)].filter(Boolean).join(' · ')}
+              actions={<>
+                {r.status === 'confirmed' && <Button variant="outlined" disabled={Boolean(cancellingId)} onClick={() => startChange(r)}>예약 변경</Button>}
+                <Button variant="outlined" color="error" disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'reservation', item: r })}>예약 취소</Button>
+              </>} />)}
+          </BookingSection>}
+          {past.length > 0 && <BookingSection title="지난 예약" count={past.length} action={past.some((r) => r.can_dismiss) && <EditToggle editing={editingPast} onToggle={() => setEditingPast((value) => !value)} />}>
+            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+              {past.map((r) => <PastBookingRow key={r.id} editing={editingPast} name={r.store_name} store={historyStores[r.store_id]} status={reservationStatusOf(r.status)}
+                meta={[shortDateTime(r.scheduled_start, historyStores[r.store_id]?.timezone), r.party_size + '명'].join(' · ')}
+                onOpen={onStoreOpen && (() => onStoreOpen(r.store_id))} onDismiss={r.can_dismiss ? () => askDismiss('reservations', r.id) : undefined} />)}
+            </Paper>
+          </BookingSection>}
+        </>;
+      })() : (() => {
+        // 호출 만료(call_expired)도 아직 취소할 수 있어 진행 중으로 둔다.
+        const isLive = (entry: WaitlistEntry) => activeWaitlist(entry.status) || entry.status === 'call_expired';
+        const live = waitlistHistory.filter(isLive);
+        const past = waitlistHistory.filter((entry) => !isLive(entry)).sort((a, b) => +new Date(b.registered_at ?? 0) - +new Date(a.registered_at ?? 0));
+        return <>
+          {live.length > 0 && <BookingSection title="진행 중인 웨이팅" count={live.length}>
+            {live.map((entry) => <ActiveBookingCard key={entry.id} name={entry.store_name} store={historyStores[entry.store_id]} status={waitlistToneOf(entry)}
+              onOpen={onStoreOpen && historyStores[entry.store_id] ? () => onStoreOpen(entry.store_id) : undefined}
+              figure={entry.is_called ? '입장' : entry.position ? `${entry.position}번째` : `${entry.waiting_team_count}팀`}
+              headline={entry.is_called ? '지금 매장으로 입장해 주세요' : entry.status === 'call_expired' ? '호출 시간이 지났어요. 매장에 문의해 주세요' : entry.position ? `내 앞 ${entry.position - 1}팀 · 전체 ${entry.waiting_team_count}팀 대기` : `전체 ${entry.waiting_team_count}팀 대기`}
+              detail={[entry.party_size ? entry.party_size + '명' : '', entry.registered_at ? shortDateTime(entry.registered_at, historyStores[entry.store_id]?.timezone) + ' 신청' : ''].filter(Boolean).join(' · ')}
+              actions={<Button variant="outlined" color="error" disabled={Boolean(cancellingId)} onClick={() => setCancelTarget({ kind: 'waitlist', item: entry })}>웨이팅 취소</Button>} />)}
+          </BookingSection>}
+          {past.length > 0 && <BookingSection title="지난 웨이팅" count={past.length} action={past.some((entry) => entry.can_dismiss) && <EditToggle editing={editingPast} onToggle={() => setEditingPast((value) => !value)} />}>
+            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+              {past.map((entry) => <PastBookingRow key={entry.id} editing={editingPast} name={entry.store_name} store={historyStores[entry.store_id]} status={waitlistToneOf(entry)}
+                meta={[entry.registered_at ? shortDateTime(entry.registered_at, historyStores[entry.store_id]?.timezone) : '', entry.party_size ? entry.party_size + '명' : ''].filter(Boolean).join(' · ')}
+                onOpen={onStoreOpen && historyStores[entry.store_id] ? () => onStoreOpen(entry.store_id) : undefined}
+                onDismiss={entry.can_dismiss ? () => askDismiss('waitlist', entry.id) : undefined} />)}
+            </Paper>
+          </BookingSection>}
+        </>;
+      })()}    </> : page === 'waiting-done' ? <>
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, textAlign: 'center' }}>
         <Typography variant="h5" fontWeight={800} letterSpacing="-0.04em">웨이팅 신청 완료</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{store?.name} · {party}명 · 현재 {wait?.waiting_team_count ?? '-'}팀 대기</Typography>
@@ -572,34 +588,80 @@ function BookingStatusDot({ tone }: { tone: RecordTone }) {
     fontSize: 12, fontWeight: 700, lineHeight: 1, whiteSpace: 'nowrap', bgcolor: solid ? customerColors.selected : tone.bg, color: solid ? tone.bg : tone.fg }}>{tone.label}</Box>;
 }
 
-function BookingRecord({ name, store, status, onOpen, onDismiss, lines, actions }: {
-  name: string; store?: StoreDetail; status: RecordTone; onOpen?: () => void; onDismiss?: () => void;
-  lines: string[]; actions?: React.ReactNode;
-}) {
-  const body = <>
-    <BookingPhoto store={store} sx={{ width: { xs: 72, sm: 98 }, height: { xs: 64, sm: 76 }, flexShrink: 0, borderRadius: 2, overflow: 'hidden' }} />
-    <Box sx={{ textAlign: 'left', flex: 1, minWidth: 0 }}>
-      <Typography component="h2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{name}</Typography>
-      {lines.filter(Boolean).map((line, index) => <Typography key={index} variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>{line}</Typography>)}
-    </Box>
-    {/* 상태 배지는 오른쪽 › 아이콘 바로 옆에 세로 가운데로 둔다. */}
-    <Stack direction="row" alignItems="center" gap={0.5} sx={{ flexShrink: 0, alignSelf: 'center' }}>
-      <BookingStatusDot tone={status} />
-      {onOpen && <Box component="svg" aria-hidden viewBox="0 0 16 16" sx={{ width: 16, height: 16, display: 'block', color: customerColors.disabledText }}>
-        <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
-      </Box>}
+const CHEVRON = <Box component="svg" aria-hidden viewBox="0 0 16 16" sx={{ width: 16, height: 16, display: 'block', flexShrink: 0, color: customerColors.disabledText }}>
+  <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+</Box>;
+const dDayText = (value: string) => {
+  const target = new Date(value); const today = new Date();
+  const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
+  return days <= 0 ? '오늘' : days === 1 ? '내일' : `D-${days}`;
+};
+const shortDateTime = (value: string, timeZone = 'Asia/Seoul') => new Date(value).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone });
+
+// 내역 구역 제목(다가오는 예약 2 / 지난 예약 5).
+function EditToggle({ editing, onToggle }: { editing: boolean; onToggle: () => void }) {
+  return <ButtonBase onClick={onToggle} sx={{ ml: 'auto', px: 0.75, py: 0.25, borderRadius: 1, fontSize: 13, fontWeight: 700, color: editing ? customerColors.navy : customerColors.secondaryText }}>{editing ? '완료' : '편집'}</ButtonBase>;
+}
+
+function BookingSection({ title, count, action, children }: { title: string; count: number; action?: React.ReactNode; children: React.ReactNode }) {
+  return <Box component="section" sx={{ mt: 3 }}>
+    <Stack direction="row" alignItems="baseline" gap={0.75} sx={{ mb: 1.25 }}>
+      <Typography component="h2" sx={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em' }}>{title}</Typography>
+      <Typography sx={{ fontSize: 14, fontWeight: 800, color: customerColors.navy }}>{count}</Typography>
+      {action}
     </Stack>
+    <Stack spacing={1.25}>{children}</Stack>
+  </Box>;
+}
+
+// 진행 중 카드: 매장 줄(사진·이름·상태) → 큰 일정(D-day/대기 순번 + 날짜·안내) → 하단 버튼.
+function ActiveBookingCard({ name, store, status, onOpen, figure, headline, detail, actions }: {
+  name: string; store?: StoreDetail; status: RecordTone; onOpen?: () => void; figure: string; headline: string; detail: string; actions?: React.ReactNode;
+}) {
+  const head = <>
+    <BookingPhoto store={store} sx={{ width: 44, height: 44, flexShrink: 0, borderRadius: '10px', overflow: 'hidden' }} />
+    <Typography component="h3" noWrap sx={{ flex: 1, minWidth: 0, fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em', textAlign: 'left' }}>{name}</Typography>
+    <BookingStatusDot tone={status} />
+    {onOpen && CHEVRON}
   </>;
-  const row = { p: 1.5, pr: onDismiss ? 5 : 1.5, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 1 };
-  return <Paper variant="outlined" sx={{ position: 'relative', borderRadius: 3, overflow: 'hidden', boxShadow: '0 1px 3px rgba(16,40,65,.08)' }}>
-    {onOpen ? <ButtonBase sx={row} onClick={onOpen}>{body}</ButtonBase> : <Box sx={row}>{body}</Box>}
-    {onDismiss && <IconButton aria-label={`${name} 내역 삭제`} onClick={onDismiss}
-      sx={{ position: 'absolute', top: 3, right: 3, color: customerColors.secondaryText }}><TrashIcon /></IconButton>}
-    {actions && <Stack direction="row" sx={{ mx: 1.5, py: 0.75, borderTop: 1, borderColor: 'divider',
-      '& > button': { flex: 1 }, '& > button + button': { borderLeft: 1, borderColor: 'divider', borderRadius: 0 } }}>{actions}</Stack>}
+  const headSx = { width: '100%', display: 'flex', alignItems: 'center', gap: 1.25, justifyContent: 'flex-start' };
+  return <Paper variant="outlined" sx={{ borderRadius: '16px', p: 1.75, boxShadow: '0 2px 10px rgba(16,40,65,.06)' }}>
+    {onOpen ? <ButtonBase onClick={onOpen} aria-label={`${name} 매장 보기`} sx={{ ...headSx, borderRadius: 1.5 }}>{head}</ButtonBase> : <Box sx={headSx}>{head}</Box>}
+    <Stack direction="row" alignItems="center" gap={1.5} sx={{ mt: 1.5, p: 1.5, borderRadius: '12px', bgcolor: customerColors.secondaryBackground }}>
+      <Typography sx={{ flexShrink: 0, minWidth: 52, fontSize: 20, fontWeight: 800, letterSpacing: '-0.03em', color: customerColors.navy, textAlign: 'center' }}>{figure}</Typography>
+      <Box sx={{ minWidth: 0, pl: 1.5, borderLeft: `1px solid ${customerColors.border}` }}>
+        <Typography sx={{ fontSize: 14.5, fontWeight: 700, color: customerColors.text }}>{headline}</Typography>
+        {detail && <Typography sx={{ mt: 0.25, fontSize: 13, color: customerColors.secondaryText }}>{detail}</Typography>}
+      </Box>
+    </Stack>
+    {actions && <Stack direction="row" gap={1} sx={{ mt: 1.25, '& > button': { flex: 1, minHeight: 40, borderRadius: '10px', fontWeight: 700, borderColor: customerColors.border } }}>{actions}</Stack>}
   </Paper>;
 }
 
+// 지난 내역 한 줄: 작은 사진·이름·날짜 + 상태 + 오른쪽 끝 고정 칸(평소 ›, 편집 모드에서는 삭제 버튼).
+// 오른쪽 칸 폭을 고정해 삭제 가능 여부·모드와 상관없이 상태 알약 위치가 줄마다 같다.
+function PastBookingRow({ name, store, status, meta, editing, onOpen, onDismiss }: {
+  name: string; store?: StoreDetail; status: RecordTone; meta: string; editing: boolean; onOpen?: () => void; onDismiss?: () => void;
+}) {
+  const openable = Boolean(onOpen) && !editing;
+  const body = <>
+    <BookingPhoto store={store} sx={{ width: 40, height: 40, flexShrink: 0, borderRadius: '8px', overflow: 'hidden' }} />
+    <Box sx={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+      <Typography noWrap sx={{ fontSize: 14.5, fontWeight: 700, color: customerColors.text }}>{name}</Typography>
+      <Typography noWrap sx={{ mt: 0.2, fontSize: 12.5, color: customerColors.secondaryText }}>{meta}</Typography>
+    </Box>
+    <BookingStatusDot tone={status} />
+  </>;
+  const rowSx = { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1.25, justifyContent: 'flex-start', pl: 1.5, py: 1.25 };
+  return <Stack direction="row" alignItems="center" sx={{ pr: 0.75, '& + &': { borderTop: `1px solid ${customerColors.border}` } }}>
+    {openable ? <ButtonBase onClick={onOpen} aria-label={`${name} 매장 보기`} sx={rowSx}>{body}</ButtonBase> : <Box sx={rowSx}>{body}</Box>}
+    <Box sx={{ width: 36, height: 36, ml: 0.5, flexShrink: 0, display: 'grid', placeItems: 'center' }}>
+      {editing
+        ? onDismiss && <IconButton aria-label={`${name} 내역 삭제`} onClick={onDismiss} sx={{ width: 36, height: 36, color: customerColors.error }}><TrashIcon /></IconButton>
+        : onOpen && <ButtonBase onClick={onOpen} aria-hidden tabIndex={-1} sx={{ width: 36, height: 36, borderRadius: '50%' }}>{CHEVRON}</ButtonBase>}
+    </Box>
+  </Stack>;
+}
 function BookingDetails({ title, fields }: { title: string; fields: [string, string | null | undefined][] }) {
   const visible = fields.filter(([, value]) => Boolean(value));
   if (!visible.length) return null;

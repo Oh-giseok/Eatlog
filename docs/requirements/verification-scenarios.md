@@ -334,3 +334,9 @@ C06·C07 고객 화면(프론트만, 백엔드 변경 없음). 홈 `다가오는
 ## V98 시드 예약·자동 방문·답변 (2026-12-16)
 
 0049 적용 후 로컬 시드 등록을 실행한다. tests/customer/test_booking_storage.py의 test_demo_booking_visit_and_replies에서 전용 경로로 예약·변경·취소, 중복 좌석 차단, 시작 후 취소 거부, 반복 처리 시 방문 1건, 종료 후 해제, 리뷰·불편 재전송 시 답변과 알림 각 1건을 확인한다. CRM 소속 추가 시 전용 경로 거부, 일반 예약 POS 등록, 자동 답변 제외를 검사한다. 화면에서는 수원 시드 상세 → 예약 → 예약 내역 → 시작 후 이용기록 → 증빙 첨부 리뷰 → 내 리뷰와 알림을 확인한다.
+
+## V99 예약·웨이팅 내역 진행 중/지난 내역 분리 (2026-12-16)
+
+C06·C07 고객 화면. `customer-booking-flow.tsx` 내역 화면에서 상태 필터(전체·진행중·이용완료·취소)를 없애고 탭(예약/웨이팅) 안을 `다가오는 예약`·`진행 중인 웨이팅`(큰 카드: 매장 줄+상태, D-day 또는 대기 순번과 일정 안내, 하단 변경·취소 버튼)과 `지난 예약`·`지난 웨이팅`(한 줄 목록, 삭제 가능하면 휴지통)으로 나눴다. 진행 중은 일정 오름차순, 지난 내역은 내림차순. 웨이팅 `call_expired`는 아직 취소할 수 있어 진행 중에 둔다. 삭제 버튼은 서버 `can_dismiss`(취소·노쇼·호출 만료, 또는 방문 퇴장 완료된 이용 완료)일 때만 보이며, 없는 행도 같은 자리를 비워 정렬을 맞춘다. 퇴장 처리 전(방문 `arrived`) 예약도 `이용 완료`로 표시되는 점은 목록 API에 방문 종료 여부가 없어 남은 과제다. 웹 빌드 수행.
+
+백엔드 삭제 규칙 보완: 매장 퇴장 처리가 누락되면 지난 날짜의 입장 예약·웨이팅을 영영 지울 수 없었다. 그래서 `reservation_reads.DISMISSIBLE_RESERVATION`·`waitlist_reads.DISMISSIBLE_WAITLIST`의 `admitted` 조건에 "매장 시간대 기준 예약일(`scheduled_start`)·웨이팅일(`service_date`)이 오늘 이전"을 OR로 추가했다. 목록 `can_dismiss`, 숨김 필터, DELETE `/customer/me/{reservations|waitlist}/{id}/history`가 같은 조건을 쓴다. 고객 화면에서만 숨길 뿐(`customer_history_dismissed_at`) 방문 기록·CRM 데이터는 바뀌지 않는다. `tests/test_customer_store_interests.py`의 `test_past_admitted_booking_history_is_dismissible_without_checkout`에서 2일 전·오늘 입장 예약(퇴장 전 방문)으로 지난 건만 `can_dismiss`·삭제 200, 오늘 건은 404, 방문은 활성 유지를 확인한다. 웨이팅 쪽 과거 날짜 테스트는 아직 없다.

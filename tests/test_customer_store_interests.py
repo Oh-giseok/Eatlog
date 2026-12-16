@@ -104,6 +104,31 @@ class CustomerStoreInterestTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT status FROM waitlist_entries WHERE id=%s", (ended,)).fetchone()["status"], "call_expired")
         self.assertEqual(self.conn.execute("SELECT status FROM visits WHERE id=%s", (visit,)).fetchone()["status"], "completed")
 
+    def test_past_admitted_booking_history_is_dismissible_without_checkout(self):
+        # 매장이 퇴장 처리를 빠뜨려도(방문 active) 예약일이 오늘 이전이면 고객은 내역을 숨길 수 있다.
+        past, today = uuid4(), uuid4()
+        for reservation_id, start in ((past, self.now - timedelta(days=2)), (today, self.now)):
+            self.conn.execute(
+                """INSERT INTO reservations(id,store_id,booked_by_account_id,policy_id,party_size,
+                           scheduled_start,scheduled_end,status)
+                   VALUES (%s,%s,%s,%s,2,%s,%s,'admitted')""",
+                (reservation_id, self.store, self.customer, self.policy, start, start + timedelta(hours=1)),
+            )
+            self.conn.execute(
+                """INSERT INTO visits(id,store_id,reservation_id,party_size,entry_channel,arrived_at,status)
+                   VALUES (%s,%s,%s,2,'reservation',%s,'active')""",
+                (uuid4(), self.store, reservation_id, start),
+            )
+        self.enterContext(patch.object(auth, "service_connection", side_effect=lambda: nullcontext(self.conn)))
+        self.client.cookies.set(auth.COOKIE, self.customer_token)
+        url = "/customer/me/reservations"
+        listed = {row["id"]: row["can_dismiss"] for row in self.client.get(url).json()}
+        self.assertEqual(listed, {str(past): True, str(today): False})
+        self.assertEqual(self.client.delete(f"{url}/{today}/history").status_code, 404)
+        self.assertEqual(self.client.delete(f"{url}/{past}/history").status_code, 200)
+        self.assertEqual([row["id"] for row in self.client.get(url).json()], [str(today)])
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM visits WHERE reservation_id=%s AND status='active'", (past,)).fetchone()["n"], 1)
+
     def publish(self, campaign_id):
         self.client.cookies.set(auth.COOKIE, self.owner_token)
         return self.client.patch(
