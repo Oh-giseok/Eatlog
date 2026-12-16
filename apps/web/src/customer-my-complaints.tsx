@@ -3,6 +3,7 @@ import { Alert, Box, Button, ButtonBase, CircularProgress, Stack, Typography } f
 import { CustomerEmptyState } from './customer-empty-state';
 import { RecordSection, RecordStatus, type RecordTone } from './customer-record-parts';
 import { customerColors } from './theme';
+import { ChevronIcon } from './chevron-icon';
 
 // C12 마이페이지 `불편 접수 · 처리 결과`: 모든 매장에 남긴 내 접수와 매장의 공개 답변을 모아 본다.
 // 새 접수는 매장을 골라야 하므로 매장 상세의 `불편접수` 탭에서 한다(서버가 본인·매장 범위를 재검사).
@@ -65,7 +66,7 @@ export function CustomerMyComplaints({ onStoreOpen, onSearch }: { onStoreOpen?: 
   const guide = <Box sx={{ mb: 2.5, px: 1.5, py: 1.25, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }}>
     <Typography variant="body2" fontWeight={700}>새로 접수하려면</Typography>
     <Typography variant="caption" color="text.secondary" component="p">매장 상세의 <b>불편접수</b> 탭에서 남길 수 있어요. 남긴 내용은 그 매장 담당자에게만 전달돼요.</Typography>
-    {onSearch && <Button size="small" onClick={onSearch} sx={{ mt: 0.5, ml: -1, color: customerColors.navy, fontWeight: 700 }}>매장 찾기 ›</Button>}
+    {onSearch && <Button size="small" onClick={onSearch} sx={{ mt: 0.5, ml: -1, color: customerColors.navy, fontWeight: 700 }} endIcon={<ChevronIcon size={13} />}>매장 찾기</Button>}
   </Box>;
 
   if (items === null) return <Stack direction="row" spacing={1} alignItems="center" role="status" sx={{ py: 3 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">접수 내역을 불러오고 있어요.</Typography></Stack>;
@@ -95,7 +96,7 @@ export function CustomerMyComplaints({ onStoreOpen, onSearch }: { onStoreOpen?: 
               <Typography variant="body2" sx={{ mt: 0.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{reply.body}</Typography>
               <Typography variant="caption" color="text.secondary">{formatDate(reply.published_at)}</Typography>
             </Box>) : <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.25 }}>아직 매장 답변이 없어요. 답변이 등록되면 여기에서 확인할 수 있어요.</Typography>}
-            {onStoreOpen && <Button size="small" onClick={() => onStoreOpen(item.store_id)} sx={{ mt: 1, ml: -1, color: customerColors.navy, fontWeight: 700 }}>매장 보기 ›</Button>}
+            {onStoreOpen && <Button size="small" onClick={() => onStoreOpen(item.store_id)} sx={{ mt: 1, ml: -1, color: customerColors.navy, fontWeight: 700 }} endIcon={<ChevronIcon size={13} />}>매장 보기</Button>}
           </>}
       </Box>}
     </Box>;

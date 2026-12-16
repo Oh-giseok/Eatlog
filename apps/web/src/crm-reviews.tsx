@@ -5,6 +5,7 @@ import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } fro
 import { CrmGlyph } from './crm-review-ui';
 import { CustomerIdentityBadges, type CrmCustomerProfile } from './crm-customer-identity';
 import { settingsColors } from './crm-settings-theme';
+import { ChevronIcon } from './chevron-icon';
 
 type Review = {
   id: string; rating: number; body: string; status: string; created_at: string; is_unread: boolean;
@@ -236,7 +237,7 @@ export function CrmReviews({ storeId }: { storeId: string }) {
                   </Stack>
                   <Typography component="span" display="block" variant="body2" noWrap>{review.body}</Typography>
                 </Box>
-                <Status review={review} /><Box component="span" aria-hidden sx={{ fontSize: 20 }}>›</Box>
+                <Status review={review} /><ChevronIcon size={18} />
               </Button>
             </Box>)}
           </Stack>}

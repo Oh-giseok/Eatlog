@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, ButtonBase, Stack, Typography } from '@mui/material';
 import { customerColors } from './theme';
+import { ChevronIcon } from './chevron-icon';
 
 // C06·C07 홈 '다가오는 일정': 로그인 고객 본인의 진행 중 웨이팅과 가장 가까운 예약만 보여 준다.
 // 매장이 호출하면 홈 최상단에 강조 알림을 띄우고, 화면이 보이는 동안 30초마다·앱 복귀 시 다시 불러온다.
@@ -148,7 +149,7 @@ function UpcomingCard({ item, onOpen }: { item: Item; onOpen: () => void }) {
           <span><MiniIcon name="people" />{item.reservation.party_size}명</span>
         </Stack>}
     </Box>
-    <Typography aria-hidden sx={{ flexShrink: 0, fontSize: 18, color: customerColors.disabledText }}>›</Typography>
+    <ChevronIcon size={16} sx={{ color: customerColors.disabledText }} />
   </ButtonBase>;
 }
 
@@ -159,7 +160,7 @@ export function HomeUpcoming({ items, onStoreOpen, onSeeAll }: { items: Item[]; 
     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
       <Typography id="home-upcoming-title" variant="subtitle1" fontWeight={800}>다가오는 일정</Typography>
       <ButtonBase onClick={onSeeAll} sx={{ display: 'inline-flex', alignItems: 'center', gap: '2px', p: 0, borderRadius: 1, fontSize: 12, fontWeight: 600, color: 'text.secondary', '&&:hover': { bgcolor: 'transparent', color: customerColors.text } }}>
-        전체 보기<Box component="span" aria-hidden sx={{ fontSize: 15, lineHeight: 1 }}>›</Box>
+        전체 보기<ChevronIcon size={12} />
       </ButtonBase>
     </Stack>
     <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>예약과 웨이팅 진행 상황을 확인하세요.</Typography>

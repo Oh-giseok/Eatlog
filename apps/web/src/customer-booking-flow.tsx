@@ -35,6 +35,7 @@ const waitlistLabel = (entry: WaitlistEntry) => entry.is_called ? '호출됨' : 
 import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 import { ReservationSchedulePicker } from './customer-reservation-picker';
 import { CustomerCallAlert } from './customer-home-upcoming';
+import { ChevronIcon } from './chevron-icon';
 type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
 const reservationPath = (demo?: boolean) => demo ? '/customer/me/demo-reservations' : '/customer/me/reservations';
 type Reservation = { is_demo?: boolean; id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; can_dismiss?: boolean; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
@@ -490,7 +491,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
             <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ p: 2 }}>
               <Box><Typography variant="h6" fontWeight={800}>{confirmed.store_name}</Typography>
                 {confirmedStore?.introduction && <Typography variant="body2" color="text.secondary">{confirmedStore.introduction}</Typography>}</Box>
-              {onStoreOpen && <Typography aria-hidden>›</Typography>}
+              {onStoreOpen && <ChevronIcon size={16} />}
             </Stack>
           </ButtonBase>
         </Paper>

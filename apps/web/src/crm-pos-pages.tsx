@@ -12,6 +12,7 @@ import {
 } from '@mui/material';
 import type { StoreAccess } from './auth-client';
 import type { StoreHours } from './store-settings-client';
+import { ChevronIcon } from './chevron-icon';
 
 type Visit = { id: string; store_id: string; party_size: number; entry_channel: string; status: string; arrived_at: string; completed_at?: string | null; receipt_number?: number; can_pay?: boolean; can_depart?: boolean; can_cancel?: boolean };
 type PosArrival = { id: string; type: 'waitlist' | 'reservation' | 'walk_in'; status: string; name: string; party: number; time: string; tableId?: string | null; receiptNumber?: number; deadline?: number; canCall: boolean };
@@ -871,7 +872,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
           {posTables.length === 0 ? <PosEmpty large icon="table" minHeight="clamp(300px, 44vh, 475px)"
             title={loading ? '테이블을 불러오는 중입니다.' : error ? '테이블 조회 상태를 확인해 주세요.' : '등록된 테이블이 없습니다.'}
             detail={!loading && !error ? '매장 설정에서 테이블과 배치도를 등록하고 발행하면 여기에 표시됩니다.' : undefined}
-            action={onEditLayout && <Button variant="outlined" onClick={onEditLayout}>테이블·배치도 설정하기　›</Button>} /> :
+            action={onEditLayout && <Button variant="outlined" onClick={onEditLayout} endIcon={<ChevronIcon size={14} />}>테이블·배치도 설정하기</Button>} /> :
           <Box sx={{ position: 'relative', width: `calc(min(100%, 45dvh * ${planWidth / planHeight}) * ${zoom / 100})`, mx: zoom <= 100 ? 'auto' : 0, aspectRatio: `${planWidth} / ${planHeight}` }}>
             <PublishedFloorElements elements={posTables[0]?.floor_plan_elements} width={planWidth} height={planHeight} />
             {posTables.map((table) => {

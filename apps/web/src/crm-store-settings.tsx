@@ -10,6 +10,7 @@ import type { StoreAccess } from './auth-client';
 import { FreeFloorPlanDraft, type DraftTable } from './free-floor-plan-draft';
 import { settingsRequest, StoreSettingsRequestError, uploadMenuImage, uploadStoreImage } from './store-settings-client';
 import type { FloorPlan, HoursException, StoreHours, StoreMenu, StorePolicy, StorePolicyState, StorePublicationReadiness, StoreSettings, StoreTable, WeeklyPeriod } from './store-settings-client';
+import { ChevronIcon } from './chevron-icon';
 
 type Step = '1A' | '1B' | '1C' | '1D' | '1E' | '1F';
 type PolicyDraft = { reservation_enabled: '' | 'enabled' | 'disabled'; waitlist_enabled: '' | 'enabled' | 'disabled'; slot_minutes: string; occupancy_minutes: string; reservation_setup_minutes: string; no_show_grace_minutes: string; waitlist_call_grace_minutes: string; activation: 'now' | 'scheduled'; effective_from: string };
@@ -940,15 +941,15 @@ function PolicyEffectiveDatePicker({ value, timezone, onChange }: { value: strin
     <Button variant="outlined" onClick={openPicker} sx={{ width: '100%', minHeight: 76, justifyContent: 'flex-start', textAlign: 'left', px: 2, py: 1.25, borderRadius: 2.5, borderColor: '#d5e2da', bgcolor: '#F5F7FA', color: 'text.primary', '&:hover': { borderColor: '#102841', bgcolor: '#f5faf6' } }}>
       <Box sx={{ width: 42, height: 42, mr: 1.5, borderRadius: 2, bgcolor: '#E5EBF2', color: '#102841', display: 'grid', placeItems: 'center', flexShrink: 0 }}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17"/></svg></Box>
       <Box sx={{ flex: 1, minWidth: 0 }}><Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>새 정책 적용 시각 · {timezone}</Typography><Typography fontWeight={800} sx={{ mt: .25, overflow: 'hidden', textOverflow: 'ellipsis' }}>{formattedValue}</Typography></Box>
-      <Typography aria-hidden="true" sx={{ ml: 1, color: '#60746a', fontSize: 20 }}>›</Typography>
+      <ChevronIcon size={18} sx={{ ml: 1, color: '#60746a' }} />
     </Button>
     <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs" PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden' } }}>
       <DialogTitle sx={{ bgcolor: '#102841', color: '#fff', py: 2 }}><Typography fontWeight={900}>적용 날짜와 시각</Typography><Typography variant="caption" sx={{ color: '#d9ebe1' }}>매장 시간대 · {timezone}</Typography></DialogTitle>
       <DialogContent sx={{ pt: 2.5 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
-          <Button aria-label="이전 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() - 1, 1))} sx={{ minWidth: 40, fontSize: 20 }}>‹</Button>
+          <Button aria-label="이전 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() - 1, 1))} sx={{ minWidth: 40 }}><ChevronIcon size={18} sx={{ transform: 'scaleX(-1)' }} /></Button>
           <Typography fontWeight={900}>{viewDate.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long' })}</Typography>
-          <Button aria-label="다음 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() + 1, 1))} sx={{ minWidth: 40, fontSize: 20 }}>›</Button>
+          <Button aria-label="다음 달" onClick={() => setViewDate((date) => new Date(date.getFullYear(), date.getMonth() + 1, 1))} sx={{ minWidth: 40 }}><ChevronIcon size={18} /></Button>
         </Stack>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', mb: .75 }}>{['월', '화', '수', '목', '금', '토', '일'].map((day) => <Typography key={day} variant="caption" align="center" color="text.secondary" fontWeight={800} sx={{ py: .75 }}>{day}</Typography>)}</Box>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: .5 }}>{days.map((date) => {

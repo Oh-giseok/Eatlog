@@ -7,6 +7,7 @@ import { ReportArtifacts, ReportFormatChoice } from "./crm-report-artifacts";
 import { MissingConditions } from './ai-entry-forms';
 import { MerchantResults, Avatar, ChatMessage, ChatProgress, CustomerReadView, MerchantReadView, StoreResults, SuggestionIcon, WritePreviewView } from './ai-chat-parts';
 import './ai-chat.css';
+import { ChevronIcon } from './chevron-icon';
 
 
 const suggestions = {
@@ -312,7 +313,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     <div className="eatlog-ai-composer-area">
       {mode === 'merchant' && selectedCustomerRef && <div className="eatlog-ai-reservation-note">선택한 고객 참조로 후속 질문을 이어갑니다. <button type="button" onClick={() => setSelectedCustomerRef(null)}>고객 선택 해제</button></div>}
       {!workspace && !panelOpen && <div className={mode === 'merchant' ? 'eatlog-ai-mode-row' : undefined}><button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
-        {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <span aria-hidden="true">›</span>
+        {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <ChevronIcon size={13} />
       </button>
         {mode === 'merchant' && <>
           <button type="button" className="eatlog-ai-mode-button" aria-haspopup="menu" aria-expanded={Boolean(modeAnchor)} disabled={busy || loading || externalBusy} onClick={event => setModeAnchor(event.currentTarget)}>
@@ -354,7 +355,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             {[1, 3, 2, 4].map(index => {
               const [category, example] = suggestions.merchant[index];
               return <Button variant="outlined" key={category} className="crm-ai-question" disabled={loading || busy || Boolean(blocked) || Boolean(attempt)}
-                startIcon={<SuggestionIcon category={category} />} endIcon={<span aria-hidden>›</span>} onClick={() => chooseExample(example)}>{example}</Button>;
+                startIcon={<SuggestionIcon category={category} />} endIcon={<ChevronIcon size={14} />} onClick={() => chooseExample(example)}>{example}</Button>;
             })}
           </Stack>
         </CardContent></Card>

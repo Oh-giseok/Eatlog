@@ -32,6 +32,7 @@ import { HomeReviewPrompt } from './customer-home-review';
 import { customerColors } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
 import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
+import { ChevronIcon } from './chevron-icon';
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register';
 
@@ -71,8 +72,70 @@ const priceRanges = [
   { label: '5–10만원', band: '50000_to_100000' },
   { label: '10만원 이상', band: '100000_and_up' },
 ] as const;
-const customerHeroBanners = ['/images/eatlog-slide-01.svg', '/images/eatlog-slide-02.svg', '/images/eatlog-slide-03.svg'];
-const customerHeroSlideSequence = Array.from({ length: 3 }, () => customerHeroBanners).flat();
+// 탐색 → 예약·웨이팅 → 방문 기록 → 관심매장 소식 순서로 EatLog 이용 흐름을 보여준다.
+const customerHeroBanners = [
+  { src: '/images/eatlog-banner-01.webp', label: '맛집 탐색', title: '오늘은\n무엇을 먹을까요?', body: '내 주변 맛집을 찾아보세요' },
+  { src: '/images/eatlog-banner-02.webp', label: '예약 · 웨이팅', title: '줄 서지 말고\n앱으로 기다려요', body: '웨이팅 호출 알림까지 한 번에' },
+  { src: '/images/eatlog-banner-03.webp', label: '방문 기록', title: '다녀온 맛집\n기록으로 남겨요', body: '방문한 매장과 리뷰를 한곳에' },
+  { src: '/images/eatlog-banner-04.webp', label: '관심 매장', title: '단골 매장 소식\n놓치지 마세요', body: '관심 매장 이벤트 알림 받기' },
+] as const;
+// 첫 장은 사진 대신 EatLog 패턴 배경 위에서 단어가 바뀌는 글자 배너('promo')다.
+type HeroSlide = { kind: 'promo' } | ({ kind: 'photo' } & (typeof customerHeroBanners)[number]);
+const customerHeroSlides: HeroSlide[] = [{ kind: 'promo' }, ...customerHeroBanners.map((banner) => ({ kind: 'photo' as const, ...banner }))];
+const customerHeroSlideSequence = Array.from({ length: 3 }, () => customerHeroSlides).flat();
+
+// 글자 배너에서 밑줄 칸에 번갈아 들어가는 단어. 실제로 제공하는 기능만 적는다.
+const heroPromoWords = ['맛집 찾기', '자리 예약', '웨이팅 알림', '방문 기록'] as const;
+const heroPromoGold = '#E3C185';
+
+function HeroPromoSlide({ isActive }: { isActive: boolean }) {
+  const [wordIndex, setWordIndex] = React.useState(0);
+  // 보이는 배너일 때만 단어를 바꾼다(옆에 걸친 복제 슬라이드는 멈춰 둔다).
+  React.useEffect(() => {
+    if (!isActive) return;
+    const timer = window.setInterval(() => setWordIndex((index) => (index + 1) % heroPromoWords.length), 1300);
+    return () => window.clearInterval(timer);
+  }, [isActive]);
+  return <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', backgroundColor: customerColors.navy, backgroundImage: 'url(/images/eatlog-banner-pattern.svg)', backgroundSize: '180px auto', color: '#fff', px: 2 }}>
+    <Typography sx={{ fontSize: 14, fontWeight: 600, color: heroPromoGold, opacity: .85, letterSpacing: '-0.01em' }}>#EatLog 연말 모임 준비</Typography>
+    <Typography component={isActive ? 'h1' : 'p'} id={isActive ? 'customer-discovery-title' : undefined} sx={{ mt: 0.75, fontSize: 28, fontWeight: 800, letterSpacing: '-0.045em', lineHeight: 1.35 }}>
+      {/* 화면 읽기 프로그램에는 바뀌는 단어 대신 문장 하나로 읽힌다. */}
+      <Box component="span" sx={visuallyHidden}>EatLog 하나로 맛집 찾기부터 방문 기록까지</Box>
+      <Box component="span" aria-hidden sx={{ display: 'block', color: heroPromoGold }}>EatLog 하나로</Box>
+      <Box component="span" aria-hidden sx={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: 1 }}>
+        <Box component="span" sx={{ position: 'relative', width: 170, height: '1.35em', overflow: 'hidden', borderBottom: '1.5px solid rgba(255,255,255,.85)' }}>
+          <Box component="span" key={wordIndex} sx={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap',
+            animation: 'heroPromoWordIn .45s cubic-bezier(.2,.8,.2,1) both',
+            '@keyframes heroPromoWordIn': { from: { transform: 'translateY(100%)', opacity: 0 }, to: { transform: 'translateY(0)', opacity: 1 } },
+            '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }}>
+            {heroPromoWords[wordIndex]}
+          </Box>
+        </Box>
+        <Box component="span">까지</Box>
+      </Box>
+    </Typography>
+    <Typography sx={{ mt: 1.5, fontSize: 14, fontWeight: 500, opacity: .88 }}>내 주변 맛집 둘러보기</Typography>
+  </Box>;
+}
+
+// 배너 페이지 표시(1 / 4). 슬라이드 밖에 두어 넘길 때 같이 움직이지 않고 가운데 배너 오른쪽 아래에 고정된다.
+// 번호 상태를 여기에만 두어 배너가 넘어갈 때마다 홈 전체가 다시 그려지지 않게 한다.
+function HeroCounter({ swiperRef }: { swiperRef: React.RefObject<SwiperInstance | null> }) {
+  const [current, setCurrent] = React.useState(0);
+  React.useEffect(() => {
+    const swiper = swiperRef.current;
+    if (!swiper) return;
+    const update = () => setCurrent(swiper.realIndex % customerHeroSlides.length);
+    update();
+    swiper.on('slideChange', update);
+    return () => { swiper.off('slideChange', update); };
+  }, [swiperRef]);
+  return <Box aria-hidden sx={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', zIndex: 5, width: 'min(429px, calc(100% - 40px))', aspectRatio: '429 / 281', pointerEvents: 'none' }}>
+    <Box sx={{ position: 'absolute', right: 12, bottom: 14, px: 1, py: 0.25, borderRadius: 99, bgcolor: 'rgba(255,255,255,.16)', backdropFilter: 'blur(6px)', color: '#fff', fontSize: 11, fontWeight: 600, letterSpacing: '0.04em', fontVariantNumeric: 'tabular-nums' }}>
+      {current + 1} / {customerHeroSlides.length}
+    </Box>
+  </Box>;
+}
 
 // 검색어 상태를 홈 전체가 아닌 이 컴포넌트에만 둔다. 홈에 두면 한 글자마다 배너·카드 전체가 다시 그려져 입력이 늦게 보인다.
 const HomeSearchBox = React.memo(function HomeSearchBox({ onSearch }: { onSearch: (query: string) => void }) {
@@ -178,7 +241,7 @@ const PriceRangeSection = React.memo(function PriceRangeSection({ location, onSt
           <Button fullWidth variant="outlined" disabled={currentStores !== null && !currentStores?.length}
             onClick={() => { if (currentStores === null) { setResults(undefined); setRetry(value => value + 1); } else setExpandedBand(expanded ? null : priceRangeIndex); }}
             sx={{ mr: 2, width: 'calc(100% - 16px)', minHeight: 44, borderRadius: 2, color: customerColors.navy, borderColor: customerColors.border, fontSize: 13, fontWeight: 700 }}>
-            {currentStores === null ? '다시 시도' : expanded && currentStores?.length ? '목록 접기' : `${priceRanges[priceRangeIndex].label} 매장 ${currentStores?.length ?? 0}곳 전체보기`} <Box component="span" sx={{ ml: 0.75, fontSize: 18, lineHeight: 1 }}>›</Box>
+            {currentStores === null ? '다시 시도' : expanded && currentStores?.length ? '목록 접기' : `${priceRanges[priceRangeIndex].label} 매장 ${currentStores?.length ?? 0}곳 전체보기`} <ChevronIcon size={14} sx={{ ml: 0.5 }} />
           </Button>
         </Box>
   );
@@ -186,7 +249,8 @@ const PriceRangeSection = React.memo(function PriceRangeSection({ location, onSt
 
 type FoodCategory = (typeof foodCategories)[number];
 
-function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
+// memo: 탭을 누를 때 6개 패널(각 수십 개 매장)이 모두 다시 그려지면 슬라이드 애니메이션이 끊겨 내용이 늦게 보인다.
+const FoodCategoryStores = React.memo(function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
   category: FoodCategory; location: CustomerDiscoveryLocation | null; onStoreOpen: (id: string) => void; onReady?: () => void;
 }) {
   const region = location && 'region' in location ? location.region : undefined;
@@ -227,15 +291,16 @@ function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
   if (!result.stores.length) return <Typography role="status" variant="body2" color="text.secondary" sx={{ py: 2 }}>선택한 지역과 음식 종류에 해당하는 공개 매장이 없어요.</Typography>;
 
   const pageCount = Math.ceil(result.stores.length / 5);
-  return <Swiper key={query} slidesPerView={1} slidesPerGroup={1} spaceBetween={8} grabCursor style={{ paddingBottom: 4 }}>
+  // 다음 5개 묶음이 오른쪽에 살짝 보이도록 한 페이지를 화면보다 조금 좁게 둔다(넘길 수 있다는 신호).
+  return <Swiper key={query} slidesPerView={pageCount > 1 ? 1.14 : 1} slidesPerGroup={1} spaceBetween={12} slidesOffsetAfter={pageCount > 1 ? 16 : 0} grabCursor style={{ paddingBottom: 4 }}>
     {Array.from({ length: pageCount }, (_, pageIndex) => (
       <SwiperSlide key={pageIndex} style={{ height: 'auto' }}>
-        <Stack spacing={0.5} sx={{ pr: 2 }}>
+        <Stack spacing={0.5} sx={{ pr: pageCount > 1 ? 0 : 2 }}>
           {result.stores.slice(pageIndex * 5, pageIndex * 5 + 5).map(store => (
             <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
               sx={{ height: 68, minWidth: 0, justifyContent: 'flex-start', textAlign: 'left', gap: 1, borderRadius: 2, '&.Mui-focusVisible': { outline: `2px solid ${customerColors.navy}`, outlineOffset: -2 } }}>
               <Box aria-hidden sx={{ width: 48, height: 48, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
-                {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="pin" size={19} />}
+                {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" decoding="async" loading={pageIndex > 1 ? 'lazy' : undefined} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="pin" size={19} />}
               </Box>
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography>
@@ -247,7 +312,7 @@ function FoodCategoryStores({ category, location, onStoreOpen, onReady }: {
       </SwiperSlide>
     ))}
   </Swiper>;
-}
+});
 
 // 홈 `오늘 뭐 먹지?`. 탭 상태를 이 섹션 안에 두어 탭을 눌러도 홈 전체가 다시 그려지지 않게 한다(슬라이드 시작 지연 방지).
 // 탭을 누르면 밑줄은 바로 옮기고 패널은 옆으로 밀려 들어온다. 패널 안 매장 목록이 가로 스와이프라 바깥 패널은 탭으로만 이동한다.
@@ -297,6 +362,7 @@ const FoodCategorySection = React.memo(function FoodCategorySection({ location, 
 function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpen, location, user }: { onPageChange: (page: CustomerPage) => void; onSearch: (query: string) => void; onChooseRegion: () => void; onLocate: () => void; onStoreOpen: (id: string) => void; location: CustomerDiscoveryLocation | null; user: CurrentUser | null }) {
   const locationLabel = location && 'region' in location ? location.region : '내 주변';
   const homeSearch = <HomeSearchBox onSearch={onSearch} />;
+  const heroSwiper = React.useRef<SwiperInstance | null>(null);
   // 다가오는 일정은 홈 최상단 호출 알림과 일정 카드가 함께 쓴다(한 번만 불러온다).
   const upcoming = useUpcoming(Boolean(user));
   const openBookings = () => onPageChange('booking-list' as CustomerPage);
@@ -318,37 +384,40 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
         </Box>
         <HomeCallAlerts items={upcoming} onOpen={openBookings} />
         <Box component="section" aria-label="메인 배너">
-          <Box sx={{ ml: -2, mr: 0, overflow: 'hidden' }}>
+          <Box sx={{ position: 'relative', ml: -2, mr: 0, overflow: 'hidden' }}>
             <Swiper
+              onSwiper={(swiper) => { heroSwiper.current = swiper; }}
               className="customer-hero-swiper"
               modules={[Autoplay]}
-              slidesPerView={1.1}
+              slidesPerView="auto"
               centeredSlides
               spaceBetween={8}
               loop
-              initialSlide={3}
+              initialSlide={customerHeroSlides.length}
               loopAdditionalSlides={3}
               autoplay={{ delay: 4200, disableOnInteraction: false, pauseOnMouseEnter: true }}
               grabCursor
               style={{ width: '100%' }}
               aria-label="EatLog 추천 배너"
             >
-              {customerHeroSlideSequence.map((src, index) => <SwiperSlide key={`hero-${index}`}>
-                {({ isActive }) => <Box sx={{ position: 'relative', width: '100%', aspectRatio: '960 / 520', overflow: 'hidden', borderRadius: '10px' }}>
-                  <Box component="img" src={src} alt={`EatLog 메인 배너 ${(index % customerHeroBanners.length) + 1}`} sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
-                  {isActive && <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', px: 2, py: 2, pointerEvents: 'none', background: 'linear-gradient(0deg, rgba(16,40,65,.68), transparent 70%)' }}>
-                    <Box sx={{ pr: 2, color: 'common.white', textShadow: '0 1px 3px rgba(0,0,0,.55)' }}>
-                      <Typography component="h1" id="customer-discovery-title" sx={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.055em', lineHeight: 1.25 }}>
-                        오늘은 무엇을 먹을까요?
-                      </Typography>
-                      <Typography variant="body2" sx={{ mt: 0.65, fontSize: 13 }}>
-                        내 주변 맛집과 취향에 맞는 메뉴를 찾아보세요.
-                      </Typography>
-                    </Box>
-                  </Box>}
+              {customerHeroSlideSequence.map((banner, index) => <SwiperSlide key={`hero-${index}`} style={{ width: 'min(429px, calc(100% - 40px))' }}>
+                {({ isActive }) => <Box sx={{ position: 'relative', width: '100%', aspectRatio: '429 / 281', overflow: 'hidden', borderRadius: '10px' }}>
+                  {banner.kind === 'promo' ? <HeroPromoSlide isActive={isActive} /> : <>
+                  <Box component="img" src={banner.src} alt="" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', px: 2, pt: 2, pb: 2.25, pointerEvents: 'none', color: 'common.white', background: 'linear-gradient(90deg, rgba(10,8,6,.55) 0%, rgba(10,8,6,.15) 60%, transparent 85%), linear-gradient(0deg, rgba(10,8,6,.6) 0%, transparent 60%)', textShadow: '0 1px 8px rgba(0,0,0,.3)' }}>
+                    <Stack direction="row" alignItems="center" gap={0.75} sx={{ opacity: .9 }}><Box sx={{ width: 14, height: '1px', bgcolor: 'currentColor' }} /><Typography sx={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.08em' }}>{banner.label}</Typography></Stack>
+                    <Typography component={isActive ? 'h1' : 'p'} id={isActive ? 'customer-discovery-title' : undefined} sx={{ mt: 0.75, fontSize: 22, fontWeight: 700, letterSpacing: '-0.04em', lineHeight: 1.3, whiteSpace: 'pre-line', wordBreak: 'keep-all' }}>
+                      {banner.title}
+                    </Typography>
+                    <Typography sx={{ mt: 0.75, fontSize: 12.5, fontWeight: 400, opacity: .82, letterSpacing: '-0.01em', wordBreak: 'keep-all' }}>
+                      {banner.body}
+                    </Typography>
+                  </Box>
+                  </>}
                 </Box>}
               </SwiperSlide>)}
             </Swiper>
+            <HeroCounter swiperRef={heroSwiper} />
           </Box>
         </Box>
 

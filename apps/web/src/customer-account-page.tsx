@@ -3,6 +3,7 @@ import { Box, ButtonBase, Collapse, Stack, Typography } from '@mui/material';
 import type { CurrentUser, SocialProvider, StoreAccess } from './auth-client';
 import { linkSocialLogin } from './auth-client';
 import { customerColors } from './theme';
+import { ChevronIcon } from './chevron-icon';
 
 // 고객 마이페이지(account). 활동 숫자는 본인 조회 API만 쓰고, 실패하면 숫자 대신 '-'를 보여 준다.
 type Summary = { booking: number | null; visits: number | null; reviews: number | null };
@@ -33,7 +34,7 @@ function useAccountSummary(enabled: boolean) {
   return summary;
 }
 
-const Chevron = () => <Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText }}>›</Typography>;
+const Chevron = () => <ChevronIcon size={16} sx={{ color: customerColors.disabledText }} />;
 const SoonTag = () => <Box component="span" sx={{ ml: 0.75, px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: customerColors.secondaryBackground, color: customerColors.secondaryText }}>준비 중</Box>;
 
 type RowIcon = 'membership' | 'coupon' | 'heart' | 'link' | 'store' | 'support';
@@ -128,7 +129,7 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
     <MenuGroup title="설정">
       <MenuRow icon="heart" label="관심매장 · 홍보 수신" onClick={() => go('preferences')} />
       <Box>
-        <MenuRow icon="link" label="로그인 수단 연결" onClick={() => setLinkOpen((open) => !open)} trailing={<Typography component="span" aria-hidden sx={{ fontSize: 20, lineHeight: 1, color: customerColors.disabledText, transform: linkOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}>›</Typography>} />
+        <MenuRow icon="link" label="로그인 수단 연결" onClick={() => setLinkOpen((open) => !open)} trailing={<ChevronIcon size={16} sx={{ color: customerColors.disabledText, transform: linkOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }} />} />
         <Collapse in={linkOpen}>
           <Stack direction="row" gap={1} sx={{ px: 2, pb: 1.75 }}>
             {providers.map((provider) => <ButtonBase key={provider.key} onClick={() => linkSocialLogin(provider.key)} aria-label={`${provider.label} 계정 연결`} sx={{ flex: 1, flexDirection: 'column', gap: 0.6, py: 1.25, borderRadius: 2.5, bgcolor: customerColors.secondaryBackground }}>

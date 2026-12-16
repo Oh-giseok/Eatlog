@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Box, ButtonBase, Stack, Typography } from '@mui/material';
 import { customerColors } from './theme';
 import { CustomerReviewWriteDialog, type WrittenReview } from './customer-review-write';
+import { ChevronIcon } from './chevron-icon';
 
 // C08 홈 '리뷰를 기다리는 방문': 로그인 고객 본인의 확인된 방문 중 아직 리뷰가 없는 최근 방문을 보여 준다.
 // 작성 기한 정책은 정해지지 않았으므로 기간으로 거르지 않는다. 등록·중복 거부는 서버가 다시 확인한다.
@@ -43,7 +44,7 @@ export function HomeReviewPrompt({ enabled, onStoreOpen, onSeeAll }: { enabled: 
     <Stack direction="row" alignItems="center" justifyContent="space-between">
       <Typography id="home-review-title" variant="subtitle1" fontWeight={800}>리뷰를 기다리는 방문</Typography>
       {pending.length > MAX_ITEMS && <ButtonBase onClick={onSeeAll} aria-label={`리뷰를 기다리는 방문 ${pending.length}곳 전체 보기`} sx={{ display: 'inline-flex', alignItems: 'center', gap: '2px', p: 0, borderRadius: 1, fontSize: 12, fontWeight: 600, color: 'text.secondary', '&&:hover': { bgcolor: 'transparent', color: customerColors.text } }}>
-        전체 {pending.length}곳 보기<Box component="span" aria-hidden sx={{ fontSize: 15, lineHeight: 1 }}>›</Box>
+        전체 {pending.length}곳 보기<ChevronIcon size={12} />
       </ButtonBase>}
     </Stack>
     <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>다녀온 곳은 어떠셨어요? 리뷰가 다른 분들의 선택에 도움이 돼요.</Typography>

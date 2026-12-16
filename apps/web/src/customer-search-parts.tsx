@@ -6,6 +6,7 @@ import { FreeMode, Mousewheel } from 'swiper/modules';
 import 'swiper/css';
 import 'swiper/css/free-mode';
 import { customerColors } from './theme';
+import { ChevronIcon } from './chevron-icon';
 
 // 최근 검색어는 이 기기 브라우저에만 저장한다(서버·계정에 보내지 않음).
 const RECENT_KEY = 'eatlog.customer.recentSearches';
@@ -95,7 +96,7 @@ export function SearchPlaceCard({ place, onOpen }: { place: SearchPlace; onOpen:
       {foodTypeOf(place.category) && <Typography noWrap sx={{ mt: 0.35, fontSize: 13, color: customerColors.secondaryText }}>{foodTypeOf(place.category)}</Typography>}
       <Typography noWrap sx={{ mt: 0.25, fontSize: 12, color: customerColors.disabledText }}>{place.address}</Typography>
     </Box>
-    <Typography aria-hidden sx={{ flexShrink: 0, fontSize: 20, color: customerColors.disabledText }}>›</Typography>
+    <ChevronIcon size={16} sx={{ color: customerColors.disabledText }} />
   </Stack>;
   const sx = { display: 'flex', width: '100%', py: 1.5, borderBottom: `1px solid ${customerColors.border}` };
   if (eatlog) return <ButtonBase onClick={onOpen} aria-label={`${place.name} 상세 보기`} sx={sx}>{content}</ButtonBase>;
