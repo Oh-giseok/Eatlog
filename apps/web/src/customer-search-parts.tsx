@@ -6,6 +6,7 @@ import { FreeMode, Mousewheel } from 'swiper/modules';
 import 'swiper/css';
 import 'swiper/css/free-mode';
 import { customerColors } from './theme';
+import { kakaoFoodImage } from './kakao-food-image';
 import { ChevronIcon } from './chevron-icon';
 
 // 최근 검색어는 이 기기 브라우저에만 저장한다(서버·계정에 보내지 않음).
@@ -84,14 +85,20 @@ const foodTypeOf = (category: string | null) => {
 
 export function SearchPlaceCard({ place, onOpen }: { place: SearchPlace; onOpen: () => void }) {
   const eatlog = place.source === 'eatlog';
+  const src = eatlog
+    ? (place.thumbnail_url ? `/api${place.thumbnail_url}` : null)
+    : kakaoFoodImage(place.id, place.name, place.category);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const showPhoto = src !== null && src !== failed;
   const content = <Stack direction="row" alignItems="center" gap={1.5} sx={{ width: '100%', textAlign: 'left' }}>
     <Box sx={{ width: 64, height: 64, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: eatlog ? customerColors.selected : customerColors.secondaryBackground, color: eatlog ? customerColors.navy : customerColors.secondaryText, fontSize: 22, fontWeight: 800 }}>
-      {eatlog && place.thumbnail_url ? <Box component="img" decoding="async" loading="lazy" src={`/api${place.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : place.name.slice(0, 1)}
+      {showPhoto ? <Box component="img" decoding="async" loading="lazy" src={src} alt="" onError={() => setFailed(src)}
+        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} /> : place.name.slice(0, 1)}
     </Box>
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" alignItems="center" gap={0.75}>
         <Typography fontWeight={800} noWrap sx={{ fontSize: 16, letterSpacing: '-0.02em', minWidth: 0 }}>{place.name}</Typography>
-        <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: eatlog ? customerColors.successBackground : customerColors.secondaryBackground, color: eatlog ? customerColors.success : customerColors.secondaryText }}>{eatlog ? 'EatLog' : '카카오'}</Box>
+        <Box component="span" sx={{ flexShrink: 0, px: 0.75, py: '1px', borderRadius: 1, fontSize: 11, fontWeight: 700, bgcolor: eatlog ? customerColors.successBackground : customerColors.secondaryBackground, color: eatlog ? customerColors.success : customerColors.secondaryText }}>{eatlog ? 'EatLog' : '카카오맵 ↗'}</Box>
       </Stack>
       {foodTypeOf(place.category) && <Typography noWrap sx={{ mt: 0.35, fontSize: 13, color: customerColors.secondaryText }}>{foodTypeOf(place.category)}</Typography>}
       <Typography noWrap sx={{ mt: 0.25, fontSize: 12, color: customerColors.disabledText }}>{place.address}</Typography>

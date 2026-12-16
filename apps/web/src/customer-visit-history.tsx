@@ -10,6 +10,7 @@ type Visit = {
   id: string;
   store_id: string;
   store_name: string;
+  thumbnail_url?: string | null;
   visited_at: string;
   menu_items: { name: string }[];
   personal_payments: { currency: string; amount: string | number }[];
@@ -68,12 +69,22 @@ export function CustomerVisitHistory({ onStoreOpen }: { onStoreOpen?: (storeId: 
         const review = reviewsByVisit[visit.id];
         // 리뷰 상태는 매장 이름 줄 오른쪽 끝에 둔다(예약 내역의 취소 버튼과 같은 자리).
         return <RecordRow key={visit.id} name={visit.store_name} onOpen={onStoreOpen && (() => onStoreOpen(visit.store_id))}
+          tile={visit.thumbnail_url && <StoreThumbnail key={visit.thumbnail_url} name={visit.store_name} url={visit.thumbnail_url} />}
           trailing={<VisitReviewAction review={review} onWrite={() => setWritingVisit(visit)} onView={() => setViewingVisit(visit)} />} trailingSpace={review?.status === 'published' ? 12 : 11} meta={new Date(visit.visited_at).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}>
           {visit.menu_items.length > 0 && <Typography noWrap sx={{ mt: 0.25, fontSize: 13, color: customerColors.text }}>{visit.menu_items.map((item) => item.name).join(', ')}</Typography>}
           {paid && <Typography sx={{ mt: 1, fontSize: 15, fontWeight: 800, color: customerColors.text }}>{paid}</Typography>}
         </RecordRow>;
       })}
     </RecordSection>
+  </Box>;
+}
+
+function StoreThumbnail({ name, url }: { name: string; url: string }) {
+  const [failed, setFailed] = React.useState(false);
+  return <Box aria-hidden sx={{ width: 52, height: 52, flexShrink: 0, borderRadius: '10px', overflow: 'hidden',
+    display: 'grid', placeItems: 'center', bgcolor: customerColors.selected, color: customerColors.navy, fontSize: 20, fontWeight: 800 }}>
+    {failed ? name.slice(0, 1) : <Box component="img" src={`/api${url}`} alt="" loading="lazy" decoding="async"
+      onError={() => setFailed(true)} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
   </Box>;
 }
 

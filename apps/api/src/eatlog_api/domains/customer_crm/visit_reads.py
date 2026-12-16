@@ -2,6 +2,7 @@ from uuid import UUID
 
 from ... import auth
 from ..booking.reservation_reads import require_customer_account_id
+from ..discovery.store_reads import representative_image_sql
 from .visit_history import VisitHistoryEntry, VisitHistoryLookup, create_visit_history_router
 
 
@@ -11,8 +12,9 @@ def load_visit_history(account_id: UUID) -> list[VisitHistoryEntry]:
     # visits that predate that link.
     with auth.connection() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT v.id, v.store_id, s.name AS store_name, v.arrived_at AS visited_at,
+                   {representative_image_sql("CASE WHEN s.status='active' AND s.is_published THEN s.id END")},
                    coalesce(menu.items, '[]'::jsonb) AS menu_items,
                    coalesce(paid.totals, '[]'::jsonb) AS personal_payments
             FROM visit_customers AS vc

@@ -289,6 +289,26 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         self.assertEqual(history.status_code, 200)
         self.assertEqual([row["id"] for row in history.json()], [str(visits[1])])
         self.assertEqual(history.json()[0]["menu_items"], [{"name": "Personal meal"}])
+        self.assertIsNone(history.json()[0]["thumbnail_url"])
+        asset = uuid4()
+        self.conn.execute(
+            """INSERT INTO media_assets(id, store_id, storage_key, mime_type, byte_size, original_name, status)
+               VALUES (%s, %s, %s, 'image/webp', 100, 'store.webp', 'ready')""",
+            (asset, store, f"menu/{asset}"),
+        )
+        self.conn.execute(
+            "INSERT INTO store_images(id, store_id, asset_id, display_order) VALUES (%s, %s, %s, 0)",
+            (uuid4(), store, asset),
+        )
+        for published, status, expected in (
+            (True, "active", f"/customer/store-images/{asset}/thumb"),
+            (False, "active", None), (True, "inactive", None),
+        ):
+            self.conn.execute("UPDATE stores SET is_published=%s, status=%s WHERE id=%s",
+                              (published, status, store))
+            rows = self.client.get("/customer/me/visits").json()
+            self.assertEqual([(row["id"], row["thumbnail_url"]) for row in rows], [(str(visits[1]), expected)])
+        self.conn.execute("UPDATE stores SET status='active',is_published=true WHERE id=%s", (store,))
         self.conn.execute(
             "UPDATE waitlist_entries SET status='called',called_at=now()-interval '8 minutes' WHERE id=%s",
             (entries[1],),

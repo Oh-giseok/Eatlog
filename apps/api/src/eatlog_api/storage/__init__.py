@@ -49,7 +49,8 @@ def image_response(key: str, variant: Variant, *, public: bool,
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["CDN-Cache-Control"] = "no-store"
         return response
-    response.headers["Cache-Control"] = "public, max-age=300"
+    # Asset UUIDs change on replacement. Shared caches keep their shorter lifetime.
+    response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=300"
     response.headers["CDN-Cache-Control"] = "public, max-age=300"
     etag = response.headers.get("etag")
     if etag and if_none_match and any(

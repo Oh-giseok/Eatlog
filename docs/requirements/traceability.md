@@ -1,3 +1,7 @@
+**2026-12-16 C01·C02·C08 브라우저 캐시.** 화면·DB 변경 없이 `storage.image_response`에서 공개 매장·메뉴 WebP의 브라우저 캐시를 24시간으로 적용한다. `test_media_storage.py`, `test_r2_storage.py`로 200·304와 비공개 응답을 검증한다. 카카오 공통 음식 사진은 Vite 해시 URL과 Vercel 헤더를 사용한다. [배포 검증](../team/deployment-plan.md)
+
+**2026-12-16 C01·C02·C08 검색과 이용기록 사진.** 카카오 검색 결과는 `customer-search-parts.tsx`와 `kakao-food-image.ts`에서 업종·이름·장소 ID로 공통 WebP를 선택하고 카카오맵으로 연결한다. `GET /customer/me/visits`는 `visit_reads.py`에서 본인 방문과 공개 매장의 `store_images`, `media_assets`를 대조해 `thumbnail_url`을 반환한다. `customer-visit-history.tsx`에서 사진이 없거나 로드에 실패하면 매장명 첫 글자를 표시한다. `tests/customer/test_postgres_reads.py`에서 공개·비공개·휴면 및 계정 격리를 검증한다.
+
 **2026-12-16 M01·C01·C02·CX02 이미지 저장소 분리.** CRM 대표 사진·메뉴 설정 → 고객 목록·상세 및 POS, 이용 기록 → 리뷰 사진·영수증의 화면과 API 경로를 유지한다. `store_media.py`와 `review_media.py`가 `storage/`를 통해 `media_assets.storage_key`별 두 파일을 관리한다. `tests/test_media_storage.py`에서 경로·롤백·캐시를, `test_store_onboarding.py`와 `test_feedback.py`에서 공개 전후 노출과 영수증 접근을 검증한다. [환경 분리와 이관 기준](../team/deployment-plan.md) R2 저장소 구현은 `storage/r2.py`에 두고 `tests/test_r2_storage.py`에서 비공개 응답, 중복 차단, 부분 업로드·DB 실패 복구와 권한 오류를 검증한다. `hybrid`에서 매장·메뉴만 R2로 전환하고 리뷰·영수증은 로컬에 둔다. `test_catalog_copy.py`는 복사 범위와 중복을 검증한다. 홈·검색·예약 카드·상세·CRM의 썸네일과 확대 사진, ETag 재검증, 캐시 만료와 비공개 처리도 확인한다.
 
 **2026-12-15 M16 CRM 등록명 조회.** 매장 AI 고객 목록·방문 이력에서 sessions의 전송·재전송·대화 복원 시 crm.customers.read를 재검사하고 해당 매장의 store_customers.display_name만 카드에 표시한다. 모델 입력과 보고서에는 이 표시값을 추가하지 않는다. test_ai_merchant_stage04와 ai-store-results.test.mjs에서 권한·매장 격리, 등록명 변경, 카드 표시를 확인한다.

@@ -40,7 +40,7 @@ class MediaStorageTests(unittest.TestCase):
         storage = get_storage(self.key)
         storage.save(self.key, b"full", b"thumb")
         for variant, public, cache in (("full", False, "private, no-store"),
-                                      ("thumb", True, "public, max-age=300")):
+                                      ("thumb", True, "public, max-age=86400, s-maxage=300")):
             response = image_response(self.key, variant, public=public)
             self.assertEqual(Path(response.path).read_bytes(), variant.encode())
             self.assertEqual(response.headers["cache-control"], cache)

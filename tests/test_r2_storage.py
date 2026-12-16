@@ -120,9 +120,12 @@ class R2StorageTests(unittest.TestCase):
         self.key = f"menu/{uuid4()}"
         self.stub.add_response("get_object", {"Body": io.BytesIO(b"image")}, self.params("thumb"))
         result = image_response(self.key, "thumb", public=True)
+        self.assertEqual(result.headers["cache-control"], "public, max-age=86400, s-maxage=300")
         self.assertEqual(result.headers["cdn-cache-control"], "public, max-age=300")
         cached = image_response(self.key, "thumb", public=True, if_none_match=result.headers["etag"])
         self.assertEqual((cached.status_code, cached.body), (304, b""))
+        self.assertEqual(cached.headers["cache-control"], result.headers["cache-control"])
+        self.assertEqual(cached.headers["cdn-cache-control"], result.headers["cdn-cache-control"])
         self.stub.add_response("get_object", {"Body": io.BytesIO(b"image")}, self.params("thumb"))
         private = image_response(self.key, "thumb", public=False)
         self.assertEqual(private.headers["cache-control"], "private, no-store")

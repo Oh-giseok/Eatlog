@@ -21,6 +21,7 @@ class VisitHistoryEntry(BaseModel):
     id: UUID
     store_id: UUID
     store_name: str
+    thumbnail_url: str | None = None
     visited_at: datetime
     menu_items: list[PersonalMenuItem]
     personal_payments: list[PersonalPaymentTotal] = Field(default_factory=list)

@@ -137,7 +137,9 @@ Vercel에서 다음 두 경로를 **rewrite**해 브라우저 주소가 발표�
 
 대상 DB와 같은 이미지 키를 복사한 뒤 `hybrid`를 지정하고 API를 재시작한다. 매장·메뉴는 업로드, 조회, 삭제 모두 해당 버킷을 사용한다. 누락 시 404, 저장소 오류 시 503을 반환한다. 복사 이후 새로 올린 사진은 로컬에 없으므로 다시 로컬로 변경하기 전에 신규 파일을 대조한다. 시드 등록과 이관 도구는 별도의 `local` 프로세스에서만 실행한다. 리뷰를 유지하려면 배포 호스트에 지속 디스크를 연결한다.
 
-- 공개 매장·메뉴 이미지 URL만 브라우저와 공유 캐시에서 최대 300초 재사용한다. 공개 해제 후 이미 캐시된 사진이 최대 5분 동안 남을 수 있다. FastAPI는 공개 조건 확인 후 프로세스당 최대 16 MiB의 R2 이미지 캐시를 사용한다. ETag가 일치하면 304로 응답한다.
+- 공개 매장 대표 사진과 메뉴의 큰 이미지·썸네일에 `Cache-Control: public, max-age=86400, s-maxage=300`과 `CDN-Cache-Control: public, max-age=300`을 보낸다. 브라우저는 24시간, 공유 캐시는 5분 동안 재사용한다. FastAPI의 프로세스별 R2 캐시는 16 MiB·5분을 유지한다. 재검증 시 공개 조건을 먼저 검사하고 ETag가 같으면 304를 반환한다.
+- 사진을 교체하면 새 UUID로 URL이 바뀐다. 공개 해제 후 새 목록에는 사진이 빠지지만 이미 본 사진의 이전 URL은 브라우저 캐시에 최대 24시간 남을 수 있다.
+- 카카오 검색 카드용 공통 WebP 37장은 Vite가 내용 해시를 붙여 빌드한다. 오기석은 Vercel 프로젝트 루트가 `apps/web`인지 확인하고 [vercel.json](../../apps/web/vercel.json)의 `/assets/food-examples/:path*` 헤더를 API rewrite 설정과 함께 유지한다. 배포 후 실제 해당 파일 응답에서 `max-age=2592000, immutable`(30일)을 확인한다. 개발 서버에는 이 30일 정책이 적용되지 않는다. 일반 배너와 HTML은 대상에서 제외한다.
 - CRM, POS, 리뷰 및 영수증 응답은 `private, no-store`와 `CDN-Cache-Control: no-store`를 사용한다. 버킷 공개 주소와 R2 키는 웹에 전달하지 않는다.
 - 배포 후 [Vercel 외부 rewrite 캐싱](https://vercel.com/docs/rewrites#caching-rewrites-to-external-origins) 설정을 확인한다. 공개 이미지 경로에 한해 원본의 `CDN-Cache-Control`을 적용하고, 같은 주소를 반복 요청해 `x-vercel-cache`의 HIT 여부를 확인한다. [Cloudflare 캐시 헤더](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/)도 같은 응답 정책을 사용한다. 현재 검증 범위는 로컬 웹과 실제 R2까지이며 외부 CDN HIT는 미검증이다.
 

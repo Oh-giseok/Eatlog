@@ -4,6 +4,15 @@ import react from '@vitejs/plugin-react';
 const webRoot = decodeURIComponent(new URL('.', import.meta.url).pathname).replace(/^\/(?=[A-Za-z]:\/)/, '');
 
 export default defineConfig(({ mode }) => ({
+  build: {
+    rollupOptions: {
+      output: {
+        assetFileNames: asset => asset.originalFileNames.some(path => path.includes('food-examples/'))
+          ? 'assets/food-examples/[name]-[hash][extname]'
+          : 'assets/[name]-[hash][extname]',
+      },
+    },
+  },
   plugins: [react(), {
     name: 'eatlog-card-gallery',
     apply: 'serve',
