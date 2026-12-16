@@ -429,6 +429,7 @@ class StoreOnboardingTests(unittest.TestCase):
                 preview = owner.get(uploaded.json()["preview_url"])
                 self.assertEqual(preview.status_code, 200, preview.text)
                 self.assertEqual(preview.headers["content-type"], "image/webp")
+                self.assertEqual(preview.headers["cdn-cache-control"], "no-store")
                 self.assertLessEqual(max(Image.open(io.BytesIO(preview.content)).size), 480)
                 self.assertTrue((Path(folder) / "menu" / asset_id / "full.webp").is_file())
                 with psycopg.connect(self.dsn) as conn:
@@ -532,8 +533,12 @@ class StoreOnboardingTests(unittest.TestCase):
                 detail = owner.get(f"/customer/stores/{store_id}")
                 self.assertEqual(detail.status_code, 200, detail.text)
                 self.assertEqual(detail.json()["image_urls"], [public_url])
-                self.assertEqual(owner.get(public_url).status_code, 200)
+                photo = owner.get(public_url)
+                self.assertEqual(photo.status_code, 200)
+                conditional = {"If-None-Match": photo.headers["etag"]}
+                self.assertEqual(owner.get(public_url, headers=conditional).status_code, 304)
                 self.assertEqual(owner.delete(f"/stores/{store_id}/settings/representative-image").status_code, 204)
+                self.assertEqual(owner.get(public_url, headers=conditional).status_code, 404)
                 self.assertEqual(owner.get(public_url).status_code, 404)
                 self.assertEqual(owner.get(f"/customer/stores/{store_id}").json()["image_urls"], [])
         finally:

@@ -6,11 +6,11 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse
 
 from eatlog_api import auth
-from eatlog_api.domains.store_media import ALLOWED_TYPES, MAX_UPLOAD_BYTES, convert_image, media_root
+from eatlog_api.domains.store_media import ALLOWED_TYPES, MAX_UPLOAD_BYTES, convert_image
 from eatlog_api.domains.store_visit_writes import authorize
+from eatlog_api.storage import image_response, staged_image
 
 
 router = APIRouter(tags=["review-images"])
@@ -33,11 +33,8 @@ def owns_visit(conn, account_id: UUID, store_id: UUID, visit_id: UUID) -> bool:
 def save_image(account_id: UUID, store_id: UUID, visit_id: UUID, name: str,
                full: bytes, thumb: bytes) -> UUID:
     asset_id = uuid4()
-    folder = media_root() / "review" / str(asset_id)
-    folder.mkdir(parents=True, exist_ok=False)
-    try:
-        (folder / "full.webp").write_bytes(full)
-        (folder / "thumb.webp").write_bytes(thumb)
+    key = f"review/{asset_id}"
+    with staged_image(key, full, thumb):
         with auth.connection() as conn, conn.transaction():
             if not owns_visit(conn, account_id, store_id, visit_id):
                 raise HTTPException(404, detail={"code": "VISIT_NOT_FOUND"})
@@ -46,7 +43,7 @@ def save_image(account_id: UUID, store_id: UUID, visit_id: UUID, name: str,
                    (id,owner_account_id,store_id,storage_key,mime_type,byte_size,
                     original_name,status,expires_at)
                    VALUES (%s,%s,%s,%s,'image/webp',%s,%s,'ready',now()+interval '1 day')""",
-                (asset_id, account_id, store_id, f"review/{asset_id}",
+                (asset_id, account_id, store_id, key,
                  len(full) + len(thumb), name),
             )
             conn.execute(
@@ -54,11 +51,6 @@ def save_image(account_id: UUID, store_id: UUID, visit_id: UUID, name: str,
                 (asset_id, store_id, visit_id, account_id),
             )
         return asset_id
-    except Exception:
-        (folder / "full.webp").unlink(missing_ok=True)
-        (folder / "thumb.webp").unlink(missing_ok=True)
-        folder.rmdir()
-        raise
 
 
 @router.post("/customer/me/visits/{visit_id}/review-images", status_code=201)
@@ -117,9 +109,4 @@ def read_review_image(asset_id: UUID, variant: Literal["thumb", "full"],
                 pass
         if not (public or owner or staff):
             raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
-    path = media_root() / "review" / str(asset_id) / f"{variant}.webp"
-    if not path.is_file():
-        raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
-    return FileResponse(path, media_type="image/webp", headers={
-        "Cache-Control": "public, max-age=300" if public else "private, max-age=60",
-    })
+    return image_response(f"review/{asset_id}", variant, public=public)

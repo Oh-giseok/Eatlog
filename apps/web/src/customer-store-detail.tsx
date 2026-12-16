@@ -153,7 +153,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
         <Swiper key={detail?.id} slidesPerView={1} allowTouchMove={heroImages.length > 1} grabCursor={heroImages.length > 1} onSlideChange={(swiper) => setHeroIndex(swiper.activeIndex)} onSwiper={() => setHeroIndex(0)} style={{ height: '100%' }} aria-label={`${name} 사진`}>
           {heroImages.map((src, index) => <SwiperSlide key={src}>
             <ButtonBase aria-label={`${name} 사진 ${index + 1} 확대`} onClick={() => openGallery(heroImages, index)} sx={{ width: '100%', height: '100%', cursor: 'zoom-in' }}>
-              <Box component="img" src={src} alt={`${name} 사진 ${index + 1}`} loading={index === 0 ? 'eager' : 'lazy'} draggable={false} sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+              <Box component="img" src={src} alt={`${name} 사진 ${index + 1}`} loading={index === 0 ? 'eager' : 'lazy'} fetchPriority={index === 0 ? 'high' : 'auto'} decoding="async" draggable={false} sx={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
             </ButtonBase>
           </SwiperSlide>)}
         </Swiper>
@@ -238,9 +238,9 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
         {photoCount === 0 ? <Typography variant="body2" color="text.secondary">아직 등록된 사진이 없어요.</Typography>
           : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '3px', borderRadius: 2, overflow: 'hidden' }}>
             {storeImages.map((src, index) => <ButtonBase key={src} aria-label={`매장 사진 ${index + 1} 확대`} onClick={() => openGallery(storeImages, index)} sx={{ cursor: 'zoom-in' }}>
-              <Box component="img" src={src} alt="매장 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />
+              <Box component="img" decoding="async" loading="lazy" src={src.replace(/\/full$/, '/thumb')} alt="매장 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />
             </ButtonBase>)}
-            {reviewPhotos.map((id) => <Box key={id} component="img" src={`/api/review-images/${encodeURIComponent(id)}/thumb`} alt="방문 리뷰 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />)}
+            {reviewPhotos.map((id) => <Box key={id} component="img" decoding="async" loading="lazy" src={`/api/review-images/${encodeURIComponent(id)}/thumb`} alt="방문 리뷰 사진" sx={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />)}
           </Box>}
       </>}
 
@@ -289,7 +289,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
           <Swiper initialSlide={gallery.index} onSwiper={(swiper) => { gallerySwiper.current = swiper; }}
             onSlideChange={(swiper) => setGalleryIndex(swiper.activeIndex)} allowTouchMove={gallery.sources.length > 1}>
             {gallery.sources.map((src, index) => <SwiperSlide key={`${src}:${index}`}>
-              <Box component="img" src={src.replace(/\/thumb$/, '/full')} alt={`확대 사진 ${index + 1}`} sx={{ display: 'block', width: '100%', height: 'min(60dvh, 600px)', objectFit: 'contain', bgcolor: customerColors.secondaryBackground }} />
+              {Math.abs(index - galleryIndex) <= 1 && <Box component="img" decoding="async" loading="lazy" src={src.replace(/\/thumb$/, '/full')} alt={`확대 사진 ${index + 1}`} sx={{ display: 'block', width: '100%', height: 'min(60dvh, 600px)', objectFit: 'contain', bgcolor: customerColors.secondaryBackground }} />}
             </SwiperSlide>)}
           </Swiper>
           {gallery.sources.length > 1 && <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 1 }}>
@@ -325,7 +325,7 @@ function MenuList({ items, onPhoto }: { items: CustomerStoreDetailData['menu']; 
   const renderItem = (item: CustomerStoreDetailData['menu'][number]) =>
     <Stack key={item.id} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.5 }}>
       {item.image_url && <ButtonBase aria-label={`${item.name} 사진 확대`} onClick={() => onPhoto(`/api${item.image_url}`)} sx={{ flexShrink: 0, borderRadius: '10px', cursor: 'zoom-in' }}>
-        <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: { xs: 90, sm: 112 }, aspectRatio: '1.5', borderRadius: '10px', objectFit: 'cover' }} />
+        <Box component="img" decoding="async" loading="lazy" src={`/api${item.image_url}`} alt="" sx={{ width: { xs: 90, sm: 112 }, aspectRatio: '1.5', borderRadius: '10px', objectFit: 'cover' }} />
       </ButtonBase>}
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" alignItems="center" gap={0.75} flexWrap="wrap">

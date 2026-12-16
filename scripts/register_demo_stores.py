@@ -35,7 +35,7 @@ def local_env():
     if source.is_file():
         for line in source.read_text(encoding="utf-8-sig").splitlines():
             key, _, value = line.partition("=")
-            if key.strip() in {"DATABASE_URL", "EATLOG_MEDIA_ROOT"}:
+            if key.strip() in {"DATABASE_URL", "EATLOG_MEDIA_ROOT", "EATLOG_MEDIA_STORAGE"}:
                 os.environ[key.strip()] = value.strip().strip('"').strip("'")
 
 

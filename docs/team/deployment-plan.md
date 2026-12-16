@@ -1,10 +1,17 @@
 # EatLog 발표 환경 배포 계획
 
-기록일: 2026-12-14 (Asia/Seoul)
+최초 작성 2026-12-14 · 이미지 저장소 운영 기준 갱신 2026-12-16 (Asia/Seoul)
 
 이 문서는 **합의한 배포 방향**을 공유한다. 배포 완료 기록이 아니다. 현재 코드에서 확인된 내용과 발표 환경에서 아직 확인해야 할 내용을 분리한다.
 
 2026-12-14 결정: 기석이 제안한 ECS Fargate·RDS·S3·CloudFront 중심 배포안은 폐기했다. Vercel·Neon 구성을 발표 방향으로 유지하며, **FastAPI 배포 사이트는 미확정**이다. Railway는 검토할 우선 후보일 뿐이다.
+
+## 최신본을 받는 팀원 안내
+
+1. 오기석·권문정·홍지수는 기존 작업 폴더에서 최신 `main`을 반영한다. **루트 `.env`, `apps/web/.env.local`, PostgreSQL 데이터 볼륨, `var/media`를 그대로 유지한다.** 별도 `EATLOG_MEDIA_ROOT`를 사용한다면 해당 경로와 파일도 유지한다. Git에는 생성된 이미지와 실제 환경변수가 포함되지 않는다.
+2. `EATLOG_MEDIA_STORAGE`는 생략하거나 `local`을 사용한다. 팀 R2 키가 필요 없다. 동규의 개발 환경만 매장·메뉴에 팀 R2를 쓰는 `hybrid`로 설정했다.
+3. 저장소 루트에서 `uv sync --project apps/api --locked --inexact`를 실행한 뒤 기존 방식으로 API와 웹을 다시 시작한다. 이번 이미지 변경만으로는 신규 DB 마이그레이션, 시드 재생성, 이미지 이관이 필요 없다.
+4. 고객 홈·검색 썸네일, 상세 확대 이미지, CRM 메뉴 사진과 기존 리뷰를 확인한다. 사진이 누락되면 DB 연결 대상, 미디어 루트와 파일을 먼저 확인한다. 새 PC로 옮길 때는 같은 시점의 DB와 미디어 폴더를 함께 복원한다. 신규 설치는 [로컬 시드 안내](../../scripts/demo_reservation_stores.md)를 따른다.
 
 ## 현재 구현
 
@@ -71,7 +78,7 @@ Vercel에서 다음 두 경로를 **rewrite**해 브라우저 주소가 발표�
 | 순서 | 담당 | 수행·인계할 내용 | 확인 기준 |
 | --- | --- | --- | --- |
 | 1 | 오기석 | 팀 Vercel 프로젝트에 React/Vite 저장소를 연결하고 발표용 고정 HTTPS 주소를 확정해 김동규에게 전달한다. `/api/:path*`와 `/auth/:provider/callback`의 rewrite 대상을 김동규의 백엔드 주소로 설정한다. | 발표 주소에서 웹 화면이 열리고 API·콜백 요청의 브라우저 주소가 발표 주소로 유지된다. |
-| 2 | 김동규 | FastAPI 실행 호스트를 결정하고 Docker 이미지·실행 설정을 준비한다. 팀 Neon DB를 연결한 뒤 저장소의 마이그레이션과 동일한 가상 데이터 시드를 적용한다. `.env.team.example`의 변수 이름을 기준으로 호스트의 비공개 환경변수를 설정한다. | API가 팀 Neon DB를 사용하고 최신 스키마와 시드 매장이 조회된다. 실제 키·DB 암호는 저장소에 남지 않는다. |
+| 2 | 김동규 | FastAPI 호스트·Docker 실행 환경을 준비하고 팀 Neon에 스키마와 발표용 데이터를 이관한다. 팀 R2에 복사한 사진의 `media_assets.id`, `storage_key`, `store_images.asset_id`, `menu_items.image_asset_id`를 보존한다. 호스트에 팀 전용 키, `hybrid`, 리뷰용 영구 디스크 경로를 설정한다. | 팀 Neon의 이미지 키가 R2 파일과 일치하며 대표 사진과 메뉴가 표시된다. 재시작 후 리뷰 사진과 영수증의 권한·보존을 확인한다. |
 | 3 | 김동규 | 전달받은 Vercel 주소를 `EATLOG_API_PUBLIC_URL`(기본 주소, `/api` 제외), `EATLOG_WEB_AUTH_URL`, `EATLOG_WEB_ORIGINS`에 반영하고 소셜 제공자의 콜백 URI를 등록한다. 배포 환경에서 Secure 세션 쿠키를 유지한다. | 카카오 로그인 왕복과 `/api/auth/me`의 동일 계정 조회가 된다. |
 | 4 | 오기석·김동규 | 발표 주소 하나로 고객 예약·웨이팅부터 CRM 조회까지 함께 시연한다. 시드 매장 예약은 전용 API, CRM 등록 매장 예약은 기존 API로 각각 확인한다. | 고객 기록과 CRM 기록이 매장 유형에 맞게 표시되고 배포 후 새로고침에도 로그인 상태가 유지된다. |
 
@@ -91,3 +98,56 @@ Vercel에서 다음 두 경로를 **rewrite**해 브라우저 주소가 발표�
 - 개발용 mock 본인확인을 공개 환경에서 끈 상태로 **신규 소셜 가입**을 시연하는 방법은 별도 결정이 필요하다. 위 완료 검증은 이미 연결된 가상 계정의 로그인에 한정한다.
 
 확인 근거: 저장소 `README.md`, `compose.yaml`, `apps/web/vite.config.ts`, `apps/web/src/auth-client.ts`, `apps/api/src/eatlog_api/social.py`, `apps/api/src/eatlog_api/auth.py`, `.env.example` (2026-12-14 읽기 전용 확인).
+
+## 이미지 저장소 준비 단계 (2026-12-16)
+
+로컬·팀·개인 예시 모두 `EATLOG_MEDIA_STORAGE=local`이다. 기존 환경에서는 생략해도 같다. `EATLOG_MEDIA_ROOT`가 비어 있으면 저장소의 `var/media`를 사용한다. 배포 호스트의 디스크가 초기화되면 로컬 파일이 유실될 수 있다.
+
+| 용도 | media_assets.storage_key | 권한 확인 |
+|---|---|---|
+| 대표 사진·메뉴 | `menu/{UUID}` | 매장 설정·POS 권한 또는 공개 매장과 이미지 연결 여부 |
+| 리뷰 사진·영수증 | `review/{UUID}` | 공개 매장의 게시된 방문 사진만 공개. 영수증은 소유자 또는 해당 리뷰 조회 권한을 가진 직원만 접근 |
+
+각 키 아래에 `full.webp`, `thumb.webp`를 둔다. API 경로와 DB 스키마는 유지한다. 로컬 시드 도구는 기존 파일과 지문을 관리한다. 시드의 `byte_size`는 full 크기이고 API 업로드는 두 파일 크기의 합이다. 이관 시 각 파일의 크기와 해시를 따로 대조한다.
+
+### R2 저장소 구현 및 전환 조건
+
+- 동규가 팀 발표용과 개인용 버킷을 각각 준비한다. 예시 이름은 `eatlog-team-media`, `eatlog-personal-media`다. 다른 팀원의 개인 환경은 각자 설정한다.
+- FastAPI 호스트에 환경별 `R2_ACCOUNT_ID`, `R2_ENDPOINT_URL`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`를 설정할 예정이다. 키는 해당 버킷 범위로 제한하고 프론트에 전달하지 않는다.
+- `R2_PUBLIC_URL`은 향후 공개 이미지 전용 주소 예시다. 영수증과 비공개 이미지가 섞인 버킷 전체를 공개하지 않는다.
+- API 패키지는 저장소 루트에서 `uv sync --project apps/api --locked --inexact`로 동기화한다. `EATLOG_MEDIA_STORAGE=r2`는 모든 이미지 읽기·쓰기·삭제를 해당 버킷으로 전환한다. 로컬 파일로 자동 전환하지 않는다. 로컬 시드 등록 도구는 `local`에서만 실행한다.
+- R2는 비공개로 두고 서버가 권한 확인 후 이미지를 전달한다. 현재 `R2_PUBLIC_URL`은 사용하지 않는다. S3 호환 기본 주소는 `https://<account-id>.r2.cloudflarestorage.com`이다. 팀 버킷 범위의 Object Read & Write 권한으로 테스트 이미지 두 크기의 등록·조회·중복 거부·삭제를 검증한다.
+- 2026-12-16 팀 버킷 권한 갱신 후 임시 WebP 두 크기로 업로드·조회·중복 거부·삭제 및 삭제 후 미존재를 확인했다. 홈 배너 4장은 `apps/web/public/images`에서 웹과 함께 배포한다.
+
+### 매장 대표·메뉴 이미지 복사
+
+2026-12-16 팀 버킷에 매장 대표·메뉴 1,670건의 WebP 파일 3,340개(120,190,262바이트)를 복사했다. 전체 파일을 다시 읽어 원본과 일치함을 확인했다. 충돌·실패는 0건이다. 동규 개발 환경은 복사 검증 후 `hybrid`로 전환했다. 팀 발표 환경의 배포는 아직 남아 있다.
+
+시드 등록 시 이미지마다 새 UUID가 생성된다. 같은 시드 원본을 Neon에서 다시 등록하면 팀 버킷과 경로가 달라질 수 있다. 김동규는 발표용 가상 데이터와 이미지 참조를 함께 옮기고, 기존 개발 세션이나 비공개 영수증은 발표 데이터에서 제외한다. 이후 추가된 사진까지 대조하고, 오기석과 발표 주소에서 캐시 및 화면을 검증한다. Redis는 현재 이미지 조회에 필요하지 않으며 도입 여부는 미정이다.
+
+로컬 DB와 저장소를 기준으로 영구 등록된 `menu/{UUID}` WebP만 복사한다. `review/` 아래의 방문 사진과 영수증은 모두 제외한다. 기존 로컬 파일과 DB는 변경하지 않는다. **리뷰를 로컬에 유지하는 동안에는 전체 저장소 설정을 `r2`로 전환하지 않는다.**
+
+### 매장·메뉴 R2 연결과 캐시 운영
+
+| EATLOG_MEDIA_STORAGE | 매장 대표·메뉴 | 리뷰 사진·영수증 |
+|---|---|---|
+| `local` (예시 기본값) | 로컬 | 로컬 |
+| `hybrid` (동규 개발 환경 적용) | 팀 또는 개인 R2 | 로컬 |
+| `r2` | R2 | R2 (현재 사용하지 않음) |
+
+대상 DB와 같은 이미지 키를 복사한 뒤 `hybrid`를 지정하고 API를 재시작한다. 매장·메뉴는 업로드, 조회, 삭제 모두 해당 버킷을 사용한다. 누락 시 404, 저장소 오류 시 503을 반환한다. 복사 이후 새로 올린 사진은 로컬에 없으므로 다시 로컬로 변경하기 전에 신규 파일을 대조한다. 시드 등록과 이관 도구는 별도의 `local` 프로세스에서만 실행한다. 리뷰를 유지하려면 배포 호스트에 지속 디스크를 연결한다.
+
+- 공개 매장·메뉴 이미지 URL만 브라우저와 공유 캐시에서 최대 300초 재사용한다. 공개 해제 후 이미 캐시된 사진이 최대 5분 동안 남을 수 있다. FastAPI는 공개 조건 확인 후 프로세스당 최대 16 MiB의 R2 이미지 캐시를 사용한다. ETag가 일치하면 304로 응답한다.
+- CRM, POS, 리뷰 및 영수증 응답은 `private, no-store`와 `CDN-Cache-Control: no-store`를 사용한다. 버킷 공개 주소와 R2 키는 웹에 전달하지 않는다.
+- 배포 후 [Vercel 외부 rewrite 캐싱](https://vercel.com/docs/rewrites#caching-rewrites-to-external-origins) 설정을 확인한다. 공개 이미지 경로에 한해 원본의 `CDN-Cache-Control`을 적용하고, 같은 주소를 반복 요청해 `x-vercel-cache`의 HIT 여부를 확인한다. [Cloudflare 캐시 헤더](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/)도 같은 응답 정책을 사용한다. 현재 검증 범위는 로컬 웹과 실제 R2까지이며 외부 CDN HIT는 미검증이다.
+
+### 재실행 방법
+
+저장소 루트에서 API 가상환경과 로컬용 환경변수를 준비한다. `DATABASE_URL`은 로컬 PostgreSQL, `EATLOG_MEDIA_STORAGE`는 `local`, R2 인증정보와 대상 버킷은 프로세스 환경에 설정한다. 스크립트는 `.env`를 직접 읽지 않는다.
+
+```powershell
+apps/api/.venv/Scripts/python.exe scripts/copy_catalog_media.py --bucket eatlog-team-media
+apps/api/.venv/Scripts/python.exe scripts/copy_catalog_media.py --bucket eatlog-team-media --apply
+```
+
+첫 명령은 대상 수와 기존 파일 일치 여부만 확인한다. 두 번째 명령은 누락분만 조건부 생성하고 R2에서 다시 읽어 크기와 SHA-256을 대조한다. 중단 시 같은 명령을 재실행한다. `conflict`는 기존 객체와 원본이 다른 경우다. `changed`는 복사 전에 로컬 내용이 바뀐 경우이며 `failed`는 읽기·쓰기 오류다. 이 세 상태는 원인 확인 전까지 완료로 집계하지 않는다.

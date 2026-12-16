@@ -575,9 +575,9 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
 }
 
 function BookingPhoto({ store, sx }: { store?: StoreDetail | null; sx: SxProps<Theme> }) {
-  const url = store?.image_urls?.[0];
+  const url = store?.image_urls?.[0]?.replace(/\/full$/, '/thumb');
   return <Box sx={sx}>
-    {url ? <Box component="img" src={`/api${url}`} alt={`${store.name} 대표 사진`} loading="lazy" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+    {store && url ? <Box component="img" decoding="async" src={`/api${url}`} alt={`${store.name} 대표 사진`} loading="lazy" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
       : <Box aria-hidden sx={{ width: '100%', height: '100%', bgcolor: customerColors.secondaryBackground }} />}
   </Box>;
 }

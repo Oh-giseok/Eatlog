@@ -2,24 +2,22 @@
 
 import asyncio
 import io
-import logging
-import os
 import warnings
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from eatlog_api import auth
 from eatlog_api.domains.store_visit_writes import authorize
+from eatlog_api.storage import get_storage, image_response, remove_files, staged_image
+from eatlog_api.storage.factory import media_root as media_root
 
 
 router = APIRouter(tags=["store-menu-images"])
-logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
@@ -29,25 +27,9 @@ class RepresentativeImageUpdate(BaseModel):
 Image.MAX_IMAGE_PIXELS = 20_000_000
 
 
-def media_root() -> Path:
-    configured = os.environ.get("EATLOG_MEDIA_ROOT")
-    return Path(configured).resolve() if configured else Path(__file__).resolve().parents[5] / "var" / "media"
-
-
 def remove_asset_files(asset_id: UUID) -> None:
-    """Remove only the two generated variants under the configured media root."""
-    root = media_root().resolve()
-    folder = (root / "menu" / str(asset_id)).resolve()
-    if not folder.is_relative_to(root):
-        raise ValueError("Image path escapes the media root")
-    try:
-        (folder / "full.webp").unlink(missing_ok=True)
-        (folder / "thumb.webp").unlink(missing_ok=True)
-        folder.rmdir()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        logger.warning("Could not remove orphaned menu image files for asset %s", asset_id)
+    key = f"menu/{asset_id}"
+    remove_files(get_storage(key), key)
 
 
 def convert_image(data: bytes, declared_type: str) -> tuple[bytes, bytes]:
@@ -86,12 +68,8 @@ def check_upload_access(account_id: UUID, store_id: UUID):
 def persist_image(account_id: UUID, store_id: UUID, original_name: str,
                   full: bytes, preview: bytes) -> UUID:
     asset_id = uuid4()
-    folder = media_root() / "menu" / str(asset_id)
-    folder.mkdir(parents=True, exist_ok=False)
-    full_path, preview_path = folder / "full.webp", folder / "thumb.webp"
-    try:
-        full_path.write_bytes(full)
-        preview_path.write_bytes(preview)
+    key = f"menu/{asset_id}"
+    with staged_image(key, full, preview):
         with auth.connection() as conn, conn.transaction():
             authorize(conn, account_id, store_id, "stores.settings.manage")
             conn.execute(
@@ -99,15 +77,10 @@ def persist_image(account_id: UUID, store_id: UUID, original_name: str,
                    (id,owner_account_id,store_id,storage_key,mime_type,byte_size,
                     original_name,status,expires_at)
                    VALUES (%s,%s,%s,%s,'image/webp',%s,%s,'ready',now()+interval '1 day')""",
-                (asset_id, account_id, store_id, f"menu/{asset_id}",
+                (asset_id, account_id, store_id, key,
                  len(full) + len(preview), original_name),
             )
         return asset_id
-    except Exception:
-        full_path.unlink(missing_ok=True)
-        preview_path.unlink(missing_ok=True)
-        folder.rmdir()
-        raise
 
 
 @router.post("/stores/{store_id}/settings/menu-images", status_code=201)
@@ -206,7 +179,7 @@ def get_settings_store_image(store_id: UUID, asset_id: UUID, variant: Literal["t
 
 
 @router.get("/customer/store-images/{asset_id}/{variant}")
-def get_public_store_image(asset_id: UUID, variant: Literal["thumb", "full"]):
+def get_public_store_image(asset_id: UUID, variant: Literal["thumb", "full"], request: Request):
     with auth.connection() as conn:
         exists = conn.execute(
             """SELECT 1 FROM store_images si JOIN media_assets a
@@ -218,16 +191,12 @@ def get_public_store_image(asset_id: UUID, variant: Literal["thumb", "full"]):
         ).fetchone()
     if not exists:
         raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
-    return send_image(asset_id, variant, public=True)
+    return image_response(f"menu/{asset_id}", variant, public=True,
+                          if_none_match=request.headers.get("if-none-match"))
 
 
-def send_image(asset_id: UUID, variant: Literal["thumb", "full"], *, public: bool) -> FileResponse:
-    path = media_root() / "menu" / str(asset_id) / f"{variant}.webp"
-    if not path.is_file():
-        raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
-    return FileResponse(path, media_type="image/webp", headers={
-        "Cache-Control": "public, max-age=300" if public else "private, max-age=60",
-    })
+def send_image(asset_id: UUID, variant: Literal["thumb", "full"], *, public: bool):
+    return image_response(f"menu/{asset_id}", variant, public=public)
 
 
 @router.get("/stores/{store_id}/settings/menu-images/{asset_id}/{variant}")
@@ -261,7 +230,7 @@ def get_pos_image(store_id: UUID, asset_id: UUID, variant: Literal["thumb", "ful
 
 
 @router.get("/customer/menu-images/{asset_id}/{variant}")
-def get_public_image(asset_id: UUID, variant: Literal["thumb", "full"]):
+def get_public_image(asset_id: UUID, variant: Literal["thumb", "full"], request: Request):
     with auth.connection() as conn:
         exists = conn.execute(
             """SELECT 1 FROM media_assets a JOIN menu_items m
@@ -273,4 +242,5 @@ def get_public_image(asset_id: UUID, variant: Literal["thumb", "full"]):
         ).fetchone()
     if not exists:
         raise HTTPException(404, detail={"code": "IMAGE_NOT_FOUND"})
-    return send_image(asset_id, variant, public=True)
+    return image_response(f"menu/{asset_id}", variant, public=True,
+                          if_none_match=request.headers.get("if-none-match"))

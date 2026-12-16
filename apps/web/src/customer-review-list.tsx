@@ -35,7 +35,7 @@ export function CustomerReviewList({ storeId }: { storeId: string }) {
             <Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={800} color="primary.main">{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</Typography><Typography variant="caption" color="text.secondary">{new Date(review.created_at).toLocaleDateString('ko-KR')}</Typography></Stack>
             <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mt: .75 }}>{review.body}</Typography>
             {review.media.filter((item) => item.kind === 'visit_photo').length > 0 && <Stack direction="row" gap={1} sx={{ mt: 1, overflowX: 'auto' }}>
-              {review.media.filter((item) => item.kind === 'visit_photo').map((item) => <Box key={item.asset_id} component="img" src={`/api/review-images/${encodeURIComponent(item.asset_id)}/thumb`} alt="방문 사진" sx={{ width: 70, height: 70, objectFit: 'cover', borderRadius: 1 }} />)}
+              {review.media.filter((item) => item.kind === 'visit_photo').map((item) => <Box key={item.asset_id} component="img" decoding="async" loading="lazy" src={`/api/review-images/${encodeURIComponent(item.asset_id)}/thumb`} alt="방문 사진" sx={{ width: 70, height: 70, objectFit: 'cover', borderRadius: 1 }} />)}
             </Stack>}
             {review.store_reply && <Box sx={{ mt: 1.25, p: 1.25, bgcolor: '#f4f7f8', borderRadius: 1.5 }}><Typography variant="caption" fontWeight={800}>매장 답변</Typography><Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{review.store_reply.body}</Typography></Box>}
           </Paper>)}

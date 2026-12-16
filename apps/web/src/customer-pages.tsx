@@ -159,7 +159,7 @@ const PriceRangeSlide = React.memo(function PriceRangeSlide({ stores, expanded, 
       <ButtonBase key={store.id} onClick={() => onStoreOpen(store.id)} aria-label={`${store.name} 상세 보기`}
         sx={{ minHeight: 62, justifyContent: 'flex-start', textAlign: 'left', gap: 1 }}>
         <Box aria-hidden="true" sx={{ width: 42, height: 42, flexShrink: 0, display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, borderRadius: 2, color: customerColors.navy }}>
-          {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="plate" size={19} />}
+          {store.thumbnail_url ? <Box component="img" decoding="async" loading="lazy" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Icon name="plate" size={19} />}
         </Box>
         <Box sx={{ minWidth: 0 }}><Typography variant="body2" fontWeight={800} noWrap>{store.name}</Typography><Typography variant="caption" color="text.secondary" noWrap>{[store.category, store.address].filter(Boolean).join(' · ')}</Typography></Box>
       </ButtonBase>)}
@@ -403,7 +403,7 @@ function HomePage({ onPageChange, onSearch, onChooseRegion, onLocate, onStoreOpe
               {customerHeroSlideSequence.map((banner, index) => <SwiperSlide key={`hero-${index}`} style={{ width: 'min(429px, calc(100% - 40px))' }}>
                 {({ isActive }) => <Box sx={{ position: 'relative', width: '100%', aspectRatio: '429 / 281', overflow: 'hidden', borderRadius: '10px' }}>
                   {banner.kind === 'promo' ? <HeroPromoSlide isActive={isActive} /> : <>
-                  <Box component="img" src={banner.src} alt="" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <Box component="img" src={banner.src} loading={isActive ? 'eager' : 'lazy'} fetchPriority={isActive ? 'high' : 'low'} decoding="async" alt="" sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
                   <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', px: 2, pt: 2, pb: 2.25, pointerEvents: 'none', color: 'common.white', background: 'linear-gradient(90deg, rgba(10,8,6,.55) 0%, rgba(10,8,6,.15) 60%, transparent 85%), linear-gradient(0deg, rgba(10,8,6,.6) 0%, transparent 60%)', textShadow: '0 1px 8px rgba(0,0,0,.3)' }}>
                     <Stack direction="row" alignItems="center" gap={0.75} sx={{ opacity: .9 }}><Box sx={{ width: 14, height: '1px', bgcolor: 'currentColor' }} /><Typography sx={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.08em' }}>{banner.label}</Typography></Stack>
                     <Typography component={isActive ? 'h1' : 'p'} id={isActive ? 'customer-discovery-title' : undefined} sx={{ mt: 0.75, fontSize: 22, fontWeight: 700, letterSpacing: '-0.04em', lineHeight: 1.3, whiteSpace: 'pre-line', wordBreak: 'keep-all' }}>
@@ -446,7 +446,7 @@ function NearbyStoreCard({ store, onOpen }: { store: NearbyStore; onOpen: (id: s
   return <Box component="article">
     <ButtonBase onClick={() => onOpen(store.id)} aria-label={`${store.name} 매장 보기`} sx={{ display: 'block', width: '100%', textAlign: 'left', borderRadius: '10px' }}>
       <Box sx={{ width: '100%', aspectRatio: '1 / 1', borderRadius: '10px', overflow: 'hidden', bgcolor: customerColors.secondaryBackground, display: 'grid', placeItems: 'center' }}>
-        {store.thumbnail_url ? <Box component="img" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>🍽️</Typography>}
+        {store.thumbnail_url ? <Box component="img" decoding="async" loading="lazy" src={`/api${store.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography aria-hidden sx={{ fontSize: 44 }}>🍽️</Typography>}
       </Box>
       <Typography variant="body2" fontWeight={800} noWrap sx={{ mt: 1 }}>{store.name}</Typography>
       {subtitle && <Typography variant="caption" color="text.secondary" noWrap component="p" sx={{ mt: .25 }}>{subtitle}</Typography>}

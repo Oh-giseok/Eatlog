@@ -581,7 +581,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
       <Stack spacing={1}>
         <Box sx={{ minHeight: 150, aspectRatio: '1.2', bgcolor: settingsColors.background, borderRadius: 2, display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
           {settings?.representative_image_url
-            ? <Box component="img" src={`/api${settings.representative_image_url}`} alt={`${settings.name} 대표 사진`} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            ? <Box component="img" decoding="async" loading="lazy" src={`/api${settings.representative_image_url}`} alt={`${settings.name} 대표 사진`} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             : <CrmEmptyState title="대표 사진을 등록해 주세요" />}
         </Box>
         <Typography variant="h6" fontWeight={900}>{settings?.name || store?.name || '등록된 매장 정보 없음'}</Typography>
@@ -636,7 +636,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
           {['메뉴명', '설명', '가격', '판매 상태', '관리'].map((label) => <TableCell key={label}>{label}</TableCell>)}
         </TableRow></TableHead><TableBody>
           {shownMenus.map((item) => <TableRow key={item.localId}><TableCell><Stack direction="row" gap={1} alignItems="center">
-            {item.image_url && <Box component="img" src={`/api${item.image_url}`} alt="" sx={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 0.5 }} />}
+            {item.image_url && <Box component="img" decoding="async" loading="lazy" src={`/api${item.image_url}`} alt="" sx={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 0.5 }} />}
             {item.name}{item.is_representative && <Chip size="small" label="대표 메뉴" sx={{ bgcolor: '#102841', color: '#fff' }} />}
             {item.is_best && <Chip size="small" label="BEST" sx={{ bgcolor: '#FFEBD8', color: '#934611' }} />}
           </Stack></TableCell><TableCell>{item.description}</TableCell><TableCell>{Number(item.current_price).toLocaleString('ko-KR')} {item.currency}</TableCell><TableCell>{item.is_active ? '판매 중' : '판매 중지'}</TableCell><TableCell><Button variant="outlined" size="small" onClick={() => editMenu(item)}>수정</Button></TableCell></TableRow>)}
@@ -644,7 +644,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         </TableBody></Table></TableContainer>
       </> : menus.filter((item) => item.localId === menuSelection).map((item) => <Box key={item.localId} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
         <Stack spacing={1}>
-          {item.image_url ? <Box component="img" src={`/api${item.image_url}`} alt={`${item.name || '메뉴'} 이미지`} sx={{ width: '100%', aspectRatio: '1.2', objectFit: 'cover', borderRadius: 1 }} /> : <Box sx={{ aspectRatio: '1.2', bgcolor: settingsColors.selected, display: 'grid', placeItems: 'center', borderRadius: 1 }}><Typography color="text.secondary">메뉴 사진</Typography></Box>}
+          {item.image_url ? <Box component="img" decoding="async" loading="lazy" src={`/api${item.image_url}`} alt={`${item.name || '메뉴'} 이미지`} sx={{ width: '100%', aspectRatio: '1.2', objectFit: 'cover', borderRadius: 1 }} /> : <Box sx={{ aspectRatio: '1.2', bgcolor: settingsColors.selected, display: 'grid', placeItems: 'center', borderRadius: 1 }}><Typography color="text.secondary">메뉴 사진</Typography></Box>}
           <Button variant="outlined" component="label" disabled={!canWrite}>사진 변경<input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => uploadImage(item, event.target.files?.[0])} /></Button>
           {item.image_asset_id && <Button onClick={() => changeMenu(item.localId, { image_asset_id: null, image_url: null })}>이미지 연결 해제</Button>}
         </Stack>

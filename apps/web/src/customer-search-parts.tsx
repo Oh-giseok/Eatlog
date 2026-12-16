@@ -86,7 +86,7 @@ export function SearchPlaceCard({ place, onOpen }: { place: SearchPlace; onOpen:
   const eatlog = place.source === 'eatlog';
   const content = <Stack direction="row" alignItems="center" gap={1.5} sx={{ width: '100%', textAlign: 'left' }}>
     <Box sx={{ width: 64, height: 64, flexShrink: 0, borderRadius: '10px', display: 'grid', placeItems: 'center', overflow: 'hidden', bgcolor: eatlog ? customerColors.selected : customerColors.secondaryBackground, color: eatlog ? customerColors.navy : customerColors.secondaryText, fontSize: 22, fontWeight: 800 }}>
-      {eatlog && place.thumbnail_url ? <Box component="img" src={`/api${place.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : place.name.slice(0, 1)}
+      {eatlog && place.thumbnail_url ? <Box component="img" decoding="async" loading="lazy" src={`/api${place.thumbnail_url}`} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : place.name.slice(0, 1)}
     </Box>
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" alignItems="center" gap={0.75}>
