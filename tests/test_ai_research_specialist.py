@@ -1,4 +1,5 @@
 """Offline transport contract for optional merchant delegation."""
+import asyncio
 import json
 import os
 from time import monotonic
@@ -9,9 +10,10 @@ from uuid import uuid4
 import httpx
 
 import test_ai_research_activation as activation
-from eatlog_api.domains.ai import agent, business_decision, conversation_reports, specialist
+from eatlog_api.domains.ai import agent, business_decision, conversation_reports, specialist, harness
 
-CONFIG = dict(DEEPSEEK_ENABLED="true", DEEPSEEK_MODEL=specialist.MODEL,
+MODEL = "deepseek/deepseek-v4.1-flash-free"
+CONFIG = dict(DEEPSEEK_ENABLED="true", DEEPSEEK_MODEL=MODEL,
               ORCAROUTER_API_KEY="fixture-only", ORCAROUTER_BASE_URL=specialist.BASE,
               DEEPSEEK_TIMEOUT_SECONDS="30", OPENAI_API_KEY="test-only")
 NOTES = dict(risk="수요 이탈 가능성", counterargument="대체 상품 고려", opportunity_cost="기존 고객 유지",
@@ -21,10 +23,10 @@ NOTES = dict(risk="수요 이탈 가능성", counterargument="대체 상품 고�
 @patch.dict(os.environ, CONFIG)
 class SpecialistTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(specialist, "provider_cooldown", specialist.ProviderCooldown()))
+        self.enterContext(patch.object(specialist, "_retry_until", {}))
         self.sent = []
         self.reply = NOTES
-        self.model = specialist.MODEL
+        self.model = MODEL
         client = httpx.AsyncClient
 
         def handler(req):
@@ -47,6 +49,39 @@ class SpecialistTests(unittest.TestCase):
     def advisor(self):
         return specialist.Specialist(True, monotonic()+40)
 
+    def test_versioned_response_alias_only_matches_its_free_request(self):
+        self.model = "deepseek-v4-1-flash-261214"
+        old = self.advisor()
+        self.assertIs(old.review("economics", self.outcome), self.outcome)
+        self.assertEqual(old.trace["status"], "model_mismatch")
+        self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 640)
+        with patch.dict(os.environ, DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214-free"):
+            self.assertEqual(self.advisor().review("economics", self.outcome)["specialist_review"], NOTES)
+            self.assertEqual(json.loads(self.sent[-1].content)["model"], os.environ["DEEPSEEK_MODEL"])
+            self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 2048)
+
+    def test_catalog_difference_does_not_switch_model_or_expose_key(self):
+        alias = "deepseek/deepseek-v4.1-flash-1214-free"
+        async def lookup(url, headers):
+            if url.endswith("/models"):
+                self.assertTrue(headers.get("Authorization"))
+                data = [{"id":MODEL}]
+            else:
+                self.assertEqual(headers, {})
+                data = {"active":True,"models":[{"free_alias":alias,"is_free_tier":True}]}
+            return httpx.Response(200,request=httpx.Request("GET",url),json={"data":data})
+        with patch.object(specialist.httpx, "AsyncClient") as factory:
+            factory.return_value.__aenter__.return_value.get = lookup
+            with self.assertLogs(specialist._log,level="WARNING"):
+                self.assertEqual(asyncio.run(specialist.check_catalog()),(True,False))
+        self.assertEqual(self.advisor().model, MODEL)
+        with patch.dict(os.environ,DEEPSEEK_MODEL=alias):
+            self.model = alias.removesuffix("-free")
+            self.assertEqual(self.advisor().review("economics",self.outcome)["specialist_review"],NOTES)
+            self.assertEqual(json.loads(self.sent[0].content)["model"],alias)
+        with patch.dict(os.environ,DEEPSEEK_MODEL=alias.removesuffix("-free")):
+            self.assertFalse(self.advisor().enabled)
+
     def test_free_metadata_backoff_and_private_error_body(self):
         def refusal(reason, **meta):
             response=httpx.Response(429,request=httpx.Request("POST",specialist.BASE),
@@ -61,33 +96,52 @@ class SpecialistTests(unittest.TestCase):
                 self.assertEqual(request.call_count,1)
                 self.assertEqual(a.trace["category"],"free_window")
                 self.assertEqual(a.trace["retry_after"],2403)
-                self.assertFalse(specialist.Specialist(True,monotonic()+40,cooldown=a.cooldown).enabled)
+                self.assertFalse(self.advisor().enabled)
         self.assertNotIn(self.private,str(logs.output))
         self.assertEqual(specialist._rate_limit(refusal("err_free_access_denied",retryable=False).response),
                          ("free_access_denied",None))
 
-    def test_free_saturation_retries_once_only_with_time_and_call_budget(self):
+    def test_free_saturation_is_not_retried(self):
         response=httpx.Response(429,request=httpx.Request("POST",specialist.BASE),
             json={"error":{"code":"free_rate_limited","metadata":{"reason":"err_free_rate"}}})
-        err=httpx.HTTPStatusError("limit",request=response.request,response=response)
-        with (patch.object(specialist,"_bounded",side_effect=[err,json.dumps(NOTES)]) as request,
-              patch.object(specialist,"sleep") as pause):
+        with patch.object(specialist,"_bounded",return_value=response) as request:
             a=self.advisor()
-            self.assertIn("specialist_review",a.review("economics",self.outcome))
-            self.assertEqual(request.call_count,2)
-            pause.assert_called_once_with(1)
-            a.attempts["strategy"]="accepted"
+            self.assertIs(a.review("economics",self.outcome),self.outcome)
+            self.assertEqual(request.call_count,1)
+            self.assertEqual(a.trace["category"],"free_saturation")
             self.assertFalse(a.can_attempt("ranking"))
+            self.assertTrue(self.advisor().enabled)
 
-    def test_research_cannot_consume_critique_or_final_answer_time(self):
-        with patch.object(specialist, "monotonic", return_value=100):
-            advisor = specialist.Specialist(True, 125)
+    def test_provider_unavailable_not_confused_with_rate_or_access_limit(self):
+        for status, code, category in [(503,"model_not_found","model_unavailable"),
+                                       (403,"model_access_denied","access_denied"),
+                                       (401,"invalid_api_key","authentication")]:
+            response=httpx.Response(status,request=httpx.Request("POST",specialist.BASE),
+                headers={"x-ratelimit-remaining":"0","x-ratelimit-reset":"private-header"},
+                json={"error":{"code":code,"message":self.private}})
+            with self.subTest(code=code), patch.object(specialist,"_bounded",return_value=response) as send:
+                a=self.advisor()
+                self.assertIs(a.review("economics",self.outcome),self.outcome)
+                self.assertTrue(a.trace["fallback"])
+                self.assertEqual(a.trace["http"],status)
+                self.assertEqual(a.trace["category"],category)
+                self.assertEqual(a.trace["limits"],{"x-ratelimit-remaining":"0"})
+                self.assertNotIn(self.private,str(a.trace))
+                self.assertEqual(send.call_count,1)
+                self.assertFalse(a.can_attempt("ranking"))
+                self.assertTrue(self.advisor().enabled)
+
+    def test_research_and_critique_share_one_deadline(self):
+        with patch.object(specialist, "monotonic", return_value=100) as clock:
+            advisor = specialist.Specialist(True, 220)
             advisor.reserve_economics = True
-            self.assertIsNone(advisor.strategy(["a"], {"a":MagicMock()}, {}, {"a":["x","y"]}))
-            self.assertFalse(self.sent)
-            self.assertEqual(advisor.attempts, {})
+            self.reply = dict(focus=0, variant=1)
+            advisor.strategy(["a"], {"a":MagicMock()}, {}, {"a":["x","y"]})
+            self.assertEqual(self.sent[-1].extensions["timeout"]["read"],110)
+            clock.return_value = 148
+            self.reply = NOTES
             self.assertIn("specialist_review", advisor.review("economics", self.outcome))
-            self.assertEqual(self.sent[-1].extensions["timeout"]["read"],15)
+            self.assertEqual(self.sent[-1].extensions["timeout"]["read"],62)
             self.assertFalse(advisor.can_attempt("report"))
 
     def test_no_duplicate_task_and_rate_limit_stops_remaining_delegations(self):
@@ -113,33 +167,19 @@ class SpecialistTests(unittest.TestCase):
         self.assertIs(specialist.Specialist(True, monotonic()+9).review("report", self.outcome), self.outcome)
         self.assertFalse(self.sent)
 
-    def test_mock_transport_429_suppresses_next_turn_and_reopens_once(self):
-        now = self.enterContext(patch.object(specialist, "monotonic", return_value=10.0))
-        gate = specialist.provider_cooldown
-
-        def turn():
-            return specialist.Specialist(True, 5000, cooldown=gate)
-
+    def test_mock_transport_429_does_not_block_other_conversations(self):
         self.reply = 429
-        first, concurrent = turn(), turn()
-        with self.assertLogs(specialist._log, level="WARNING") as logged:
+        first, concurrent = self.advisor(), self.advisor()
+        with self.assertLogs(specialist._log,level="WARNING") as logged:
             self.assertIs(first.review("economics", self.outcome), self.outcome)
-        self.assertIn("category=unspecified wait_s=60", str(logged.output))
-        self.assertFalse(turn().enabled)
-        self.assertIs(concurrent.review("economics", self.outcome), self.outcome)
-        self.assertEqual(len(self.sent), 1)
-        with patch.dict(os.environ, ORCAROUTER_API_KEY="second-fixture"):
-            self.assertTrue(turn().enabled)
-        now.return_value = 70
-        with self.assertLogs(specialist._log, level="WARNING") as logged:
-            turn().review("economics", self.outcome)
-        self.assertIn("wait_s=120", str(logged.output))
-        self.assertFalse(turn().enabled)
-        now.return_value = 190
+        self.assertIn("http_429", str(logged.output))
+        self.assertEqual(first.trace["requests"],1)
+        self.assertIsNone(first.trace["retry_after"])
+        self.assertFalse(first.can_attempt("strategy"))
         self.reply = NOTES
-        self.assertIn("specialist_review", turn().review("economics", self.outcome))
-        self.assertEqual(len(self.sent), 3)
-        self.assertEqual(gate.failures, 0)
+        for turn in (concurrent,self.advisor()):
+            self.assertIn("specialist_review",turn.review("economics",self.outcome))
+        self.assertEqual(len(self.sent),3)
 
     def test_rate_limit_details_are_closed_and_retry_after_honored(self):
         import email.utils
@@ -154,23 +194,51 @@ class SpecialistTests(unittest.TestCase):
                 self.assertEqual(specialist._rate_limit(response),("quota",delay))
         for body in (b"not-json",b'{"error":{"code":"secret-key-value"}}',b'[]'):
             self.assertEqual(specialist._rate_limit(httpx.Response(429,content=body)),("unspecified",None))
-        gate=specialist.ProviderCooldown()
-        with patch.object(specialist,"monotonic",return_value=12) as now:
-            gate.finish("a","http_429",180)
-            now.return_value=191
-            self.assertFalse(gate.available("a"))
-            now.return_value=192
-            self.assertTrue(gate.available("a",acquire=True))
-            self.assertFalse(gate.available("a",acquire=True))
-            gate.finish("a","timeout")
-            self.assertFalse(gate.available("a"))
+        with patch.object(specialist,"monotonic",return_value=10) as clock:
+            first = self.advisor()
+            specialist._provider_delay(first.identity,180)
+            self.assertFalse(self.advisor().enabled)
+            with patch.dict(os.environ, ORCAROUTER_API_KEY="different-key"):
+                self.assertTrue(self.advisor().enabled)
+            clock.return_value=190
+            self.assertTrue(self.advisor().enabled)
+            self.reply=429
+            self.advisor().review("report", self.outcome)
+            self.assertTrue(self.advisor().enabled)
+
+    def test_harness_deadline_from_original_start(self):
+        with patch.object(harness.time,"monotonic",return_value=100) as clock:
+            for mode,eligible in [("customer",True),("merchant",False)]:
+                self.assertEqual(harness.Budget().allow_analysis(mode,eligible=eligible),145)
+            budget=harness.Budget()
+            clock.return_value=115
+            self.assertEqual(budget.allow_analysis("merchant",eligible=True),220)
+            clock.return_value=185
+            self.assertEqual(budget.allow_analysis("merchant",eligible=True),220)
+            clock.return_value=221
+            with self.assertRaises(harness.HTTPException) as caught:
+                budget.check_time()
+            self.assertEqual(caught.exception.status_code,504)
+
+    def test_over_30_second_response_without_timeout_setting(self):
+        with patch.dict(os.environ), patch.object(specialist,"monotonic",return_value=100) as clock:
+            os.environ.pop("DEEPSEEK_TIMEOUT_SECONDS",None)
+            async def delayed(*args):
+                clock.return_value=142
+                return httpx.Response(200, request=httpx.Request("POST",specialist.BASE),json={
+                    "model":MODEL,"choices":[{"finish_reason":"stop","message":{"content":json.dumps(NOTES)}}]})
+            with patch.object(specialist,"_bounded",side_effect=delayed) as send:
+                a=specialist.Specialist(True,220)
+                self.assertIn("specialist_review",a.review("economics",self.outcome))
+                self.assertEqual(send.call_args.args[-1],110)
+                self.assertEqual(a.trace["ms"],42000)
 
     def test_task_timeout_respects_configuration_and_final_answer_budget(self):
         with patch.object(specialist, "monotonic", return_value=100):
             for task, remaining, configured, expected in (
-                ("economics", 45, 30, 20), ("report", 45, 30, 30),
+                ("economics", 45, 30, 35), ("report", 45, 30, 35),
                   ("economics", 45, 50, 35),
-                ("economics", 17, 30, 7), ("report", 45, 5, 5),
+                ("economics", 17, 30, 7), ("report", 45, 5, 35),
             ):
                 with self.subTest(task=task, remaining=remaining, configured=configured), patch.dict(
                     os.environ, DEEPSEEK_TIMEOUT_SECONDS=str(configured)
@@ -194,12 +262,12 @@ class SpecialistTests(unittest.TestCase):
         req = self.sent[0]
         self.assertEqual(str(req.url), specialist.BASE+"/chat/completions")
         body = json.loads(req.content)
-        self.assertEqual(body["model"], specialist.MODEL)
+        self.assertEqual(body["model"], MODEL)
         self.assertNotIn("tools", body)
         self.assertEqual(json.loads(body["messages"][1]["content"]),
                          {"수요와 공급":"관측", "price_scenario":True, "scope":"hour",
                           "margin_threshold_available":False})
-        self.assertLessEqual(req.extensions["timeout"]["read"], 6)
+        self.assertGreater(req.extensions["timeout"]["read"], 25)
 
     def test_successful_transport_is_not_necessarily_a_valid_critique(self):
         self.reply = "```json\n" + json.dumps(NOTES) + "\n```"
@@ -316,8 +384,7 @@ class SpecialistTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(queries, actual)
         self.assertEqual(before["answer"], after["answer"])
-        # A new turn in the same worker skips the unavailable specialist,
-        # leaving the main model and the default search strategy intact.
+        # No provider wait was supplied. A new turn may delegate but need not do so.
         captured = []
         build = agent._model_request
         def capture(*args, **kwargs):
@@ -329,7 +396,7 @@ class SpecialistTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(queries, actual)
         self.assertEqual(before["answer"], following["answer"])
-        self.assertNotIn("specialist_task", captured[0])
+        self.assertIn("specialist_task", captured[0])
 
     def test_all_modes_share_search_budget_and_keep_internal_evidence(self):
         self.reply = dict(focus=0, variant=2)
@@ -383,9 +450,19 @@ class SpecialistTests(unittest.TestCase):
             calls.clear()
             enabled = True
             result = run()
+            success_calls = calls.copy()
+            calls.clear()
+            self.reply = 429
+            fallback = run()
+            self.assertEqual(fallback["answer"],baseline["answer"])
+            self.assertNotIn("specialist_review",str(calls[-1]["input"]))
+            self.assertEqual(len(self.sent),2)
+            calls[:] = success_calls
         self.assertEqual(len(calls),before)
         self.assertEqual(result["answer"], baseline["answer"])
-        self.assertEqual(len(self.sent),1)
+        self.assertEqual(len(self.sent),2)
+        self.assertGreater(self.sent[0].extensions["timeout"]["read"], 45)
+        self.assertLessEqual(self.sent[0].extensions["timeout"]["read"], 110)
         self.assertIn("specialist_review",str(calls[-1]["input"]))
         self.assertNotIn(self.private,self.sent[0].content.decode())
         self.assertNotIn(NOTES["risk"],str(result))

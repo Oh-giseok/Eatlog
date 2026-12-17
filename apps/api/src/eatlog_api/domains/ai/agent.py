@@ -811,7 +811,7 @@ def _published_area(observations, account_id, store_id, budget, audit, used):
 def _reserve_synthesis(payload, budget, iteration, rounds, *, attempted, failed, repeated, pending):
     """Preserve the final model turn even on repeated reads or slow providers."""
     exhausted = iteration == rounds-1 or budget.calls >= budget.max_calls
-    late = iteration and budget.deadline - time.monotonic() < 7
+    late = iteration and budget.deadline - time.monotonic() <= external_search.research_loop.SYNTHESIS_RESERVE
     stalled = repeated or (iteration >= 3 and (attempted or failed))
     if exhausted or late or (stalled and not pending):
         payload["tool_choice"] = "none"
@@ -1465,7 +1465,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         and not selection_tool and preferred_tool != write_preview.TOOL_NAME)
     if consultation:
         boundary.pin_advice_people()
-    advisor = specialist.Specialist(consultation, budget.deadline, cooldown=specialist.provider_cooldown)
+    advisor = specialist.Specialist(consultation, budget.deadline)
     if advisor.enabled:
         payload["instructions"] += specialist.GUIDANCE
     decision = None
@@ -1508,6 +1508,12 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
             if (scope.greeting or scope.prose) and model == "gpt-6-luna":
                 # No executable business tools. An expansion resets the tool temperature.
                 payload["temperature"] = desired_temperature
+    def analysis_deadline():
+        advisor.deadline = budget.allow_analysis(mode, eligible=consultation and purpose != "prepare"
+                                                and classification != "reservation_write")
+
+    if promotion or (scope and not scope.simple and purpose == "advice"):
+        analysis_deadline()
     dates = (merchant_routing.reporting_dates(message, scope, local_now.date())
              if mode == "merchant" and store_id and zone_row else {})
     if dates:
@@ -1908,6 +1914,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             slot_turn.bind(business_decision.TOOL,params,business_decision.DecisionPlan.model_json_schema())
                         budget.take(business_decision.TOOL, params)
                         plan = business_decision.DecisionPlan.model_validate(params)
+                        analysis_deadline()
                         slot_turn.finish(business_decision.TOOL,{"status":"ok"})
                         if audit is not None:
                             audit.tool(business_decision.TOOL,"completed",plan_started)
@@ -1958,6 +1965,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         args=json.loads(calls[0]["arguments"])
                         budget.take(harness.PLAN_REPORT,args)
                         scheduled_report=harness.dispatch(harness.PLAN_REPORT,args,account_id,mode,store_id,report_format="plan")
+                        analysis_deadline()
                     except (TypeError,ValueError) as exc:
                         raise HTTPException(422,detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
                     payload["input"].append({"type":"function_call_output","call_id":calls[0]["call_id"],
@@ -2210,6 +2218,10 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     search_attempted = True
                                     search_failed = True
                                     session = write_preview.current_scope(account_id, mode, store_id)
+                                    if (decision or promotion or classification == "advice" or
+                                            len(args.get("tasks", [])) > 1 or args.get("comparisons") or
+                                            len(args.get("aspects", [])) > 1 or research_task):
+                                        analysis_deadline()
                                     with external_search.research_loop.scope(
                                         session, budget.deadline, request_id=getattr(audit, "id", None),
                                         strategy=bool(decision or promotion or classification in ("advice", "creative"))

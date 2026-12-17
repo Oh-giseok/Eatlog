@@ -155,7 +155,7 @@ class SemanticTransport(unittest.TestCase):
         self.assertEqual(len(self.mock.sent),1)
         wire = json.loads(self.mock.sent[0].content)
         self.assertEqual(wire["max_tokens"],640)
-        self.assertEqual(wire["model"],specialist.MODEL)
+        self.assertEqual(wire["model"],base.MODEL)
         payload = json.loads(wire["messages"][1]["content"])
         self.assertNotIn("private-url",str(payload))
         self.assertEqual(payload[1]["title"],["냉장설비 공식 요금표"])

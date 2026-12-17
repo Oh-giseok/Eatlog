@@ -227,7 +227,18 @@ def definitions(mode, *, include_navigation=True, research=False, report_format=
 
 class Budget:
     def __init__(self, max_calls=8, max_seconds=45):
-        self.max_calls=max_calls; self.deadline=time.monotonic()+max_seconds; self.calls=0; self.seen=set()
+        self.started = time.monotonic()
+        self.deadline = self.started + max_seconds
+        self.max_calls = max_calls
+        self.calls = 0
+        self.seen = set()
+
+    def allow_analysis(self, mode, *, eligible):
+        """Extend only an active merchant analysis from the ORIGINAL start."""
+        if mode == "merchant" and eligible:
+            self.check_time()
+            self.deadline = self.started + 120
+        return self.deadline
 
     def check_time(self):
         if time.monotonic() >= self.deadline:

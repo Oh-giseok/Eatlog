@@ -58,7 +58,7 @@ class Market(unittest.TestCase):
                     reply = dict(order=[1,0],grades=["direct","direct"])
                 else:
                     reply = spec.NOTES
-                return httpx.Response(200,json=dict(model=spec.specialist.MODEL,choices=[
+                return httpx.Response(200,json=dict(model=spec.MODEL,choices=[
                     dict(finish_reason="stop",message=dict(content=json.dumps(reply)))]))
             if save and not inputs and any(t["name"]==harness.PLAN_REPORT for t in body["tools"]):
                 call=dict(type="function_call",name=harness.PLAN_REPORT,call_id="file",
