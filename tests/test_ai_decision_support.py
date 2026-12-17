@@ -31,6 +31,17 @@ def evaluate(message, history=(), units=12, **kwargs):
 
 
 class Support(unittest.TestCase):
+    def test_unpriced_options_keep_their_links_for_model_review(self):
+        state = b.reasoning_input(evaluate("가격을 변경하는 게 좋을까?", units=None))
+        rows = {r["stage"]: r["result"] for r in state["economic_analysis"]}
+        self.assertEqual(len(rows), 8)
+        for i, option in enumerate(rows["소비자 선택"], 1):
+            self.assertIn("substitution", option)
+            cost = rows["한계분석"]["exposure"][i-1]
+            self.assertEqual(cost["option_index"], option["option_index"])
+            self.assertEqual(cost["option_index"], i)
+            self.assertIsNone(cost["break_even"])
+
     def test_current_item_goal_uses_line_amount_even_with_store_payments(self):
         plan = b.DecisionPlan(goal="성장", proposal="확대", menu_name="꽃다발", alternatives=[BASE,PILOT])
         d = b.Decision(plan,"꽃다발 매출을 30% 늘리려면?",[])
@@ -47,6 +58,27 @@ class Support(unittest.TestCase):
                          ("2340000","540000",16,4))
         self.assertEqual(state["economic_analysis"][-1]["result"]["status_quo"]["gap_if_unchanged_krw"],"540000")
         self.assertEqual(m.answer_values(outcome)["item.additional_units"],"4개")
+        stages = {row["stage"]:row.get("result") for row in state["economic_analysis"]}
+        self.assertEqual(stages["수요와 공급"]["additional_item_units"],4)
+        self.assertFalse(stages["게임이론"]["competitor_response_verified"])
+        trade = next(t for t in stages["기회비용"]["tradeoffs"] if t.get("scope")=="item")
+        self.assertEqual(trade["demand_options"],stages["게임이론"]["substitution_options"])
+        self.assertEqual(trade["demand_options"],[1,2])
+        self.assertEqual([r["counter_test"]["measure"] for r in stages["행동경제학"]],["주문","공헌이익"])
+        self.assertEqual((trade["required_units"],trade["additional_units"]),(16,4))
+        self.assertNotIn("additional_orders",trade)
+        self.assertEqual(b.metric_mentions("234만원, 추가 4개",facts),["target","additional_units"])
+
+    def test_contribution_threshold_distinct_from_revenue_on_wire(self):
+        result=evaluate("20만원 8만원 19만원",proposed_price="20만원",unit_cost="8만원",new_unit_cost="19만원")
+        scenario=b.reasoning_input(result)["price_scenario"]
+        rows={row["units"]:row for row in scenario["scenarios"]}
+        self.assertEqual(rows[9]["revenue_delta"],0)
+        self.assertEqual(rows[83]["incremental_result"],-10000)
+        self.assertEqual(rows[84]["incremental_result"],0)
+        values=m.answer_values(result)
+        self.assertEqual(values["proposal.integer_volume_loss_pct"],"25%")
+        self.assertEqual(values["proposal.new_unit_contribution"],"10,000원")
 
     def test_segment_goal_excludes_unselected_hours_and_unquoted_rates(self):
         def run(rate, buckets):
@@ -139,6 +171,7 @@ class Support(unittest.TestCase):
         alt=dict(PILOT,investment="3천만원",periodic_cash="100만원",comparison_period="월",target_periods=24)
         result=evaluate("3천만원 투자 24개월 월 순현금 유입 100만원",alternatives=[BASE,alt])
         self.assertEqual(result["alternatives_as_hypotheses"][1]["recovery"]["periods_to_recover"],30)
+        self.assertEqual(m.answer_values(result)["trial_2.periods_to_recover"],"30개월")
 
     def test_arc_guard(self):
         x=dict(store="a",menu="x",currency="KRW",open_days=30,hours=200,promotion=False,season="winter",supply="normal",

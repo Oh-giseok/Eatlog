@@ -31,6 +31,43 @@ def fixture(request, answer, view=None, mode="auto"):
 
 
 class ReportContentTests(TestCase):
+    def test_scoped_card_drives_cumulative_growth_in_all_formats(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        from docx import Document
+        import json
+        from eatlog_api.domains.ai import report_files
+        period = dict(start_date="2026-11-18",end_date="2026-12-17")
+        date = "2026-12-17T01:00:00+00:00"
+        goal = dict(period=period,field="item_amount",scope="item",menu_name="과일 타르트",
+                    baseline="1800000",target="2340000",difference="540000",unit="KRW",
+                    percent="30",direction="성장",baseline_units=12,required_units=16,additional_units=4)
+        card = dict(kind="decision_options",sales_goal=goal,selected_index=1,
+                    options=[dict(action="포장 판매 시험",measure="추가 판매량")])
+        rows = [dict(role="user",content="전체 매출 분석"),
+                dict(role="assistant",created_at=date,content="결제 실적입니다.",read_views=[
+                    dict(kind="store_recorded_payments",period=period,
+                         comparison_label="이번 기간",current=[dict(currency="KRW",paid_amount="2400000",refund_amount="0",net_amount="2400000")])]),
+                dict(role="user",content="과일 타르트만 매출을 30% 늘리려면?"),
+                dict(role="assistant",created_at=date,content="포장 판매 시험을 권합니다.",read_views=[card])]
+        def build():
+            return reports.get_report(uuid4(),uuid4(),uuid4(),"검수 매장",reports.evidence(rows),use_saved_evidence=True)
+        report = build()
+        g = report["growth_goal"]
+        self.assertEqual((g["scope"],g["target"],g["additional_units"]),("item","2340000",4))
+        self.assertEqual(report["metrics"][g["metric_index"]]["field"],"item_amount")
+        self.assertIn("포장 판매 시험",report["summary"])
+        self.assertEqual(json.loads(report_files.render(report,"json"))["growth_goal"],g)
+        pdf = " ".join(p.extract_text() for p in PdfReader(BytesIO(report_files.render(report,"pdf"))).pages)
+        word = Document(BytesIO(report_files.render(report,"docx")))
+        for output in (pdf, " ".join(word.element.body.itertext())):
+            s = "".join(output.split())
+            for value in ("2,340,000원","540,000원","16개","4개추가"):
+                self.assertIn(value,s)
+            self.assertNotIn("720,000원",s)
+        goal["target"]="3120000"
+        self.assertNotIn("growth_goal",build())
+
     def test_calendar_totals_not_the_largest_read_drive_the_sales_summary(self):
         def amounts(n):
             return [dict(currency="KRW",paid_amount=str(n),refund_amount="0",net_amount=str(n))]

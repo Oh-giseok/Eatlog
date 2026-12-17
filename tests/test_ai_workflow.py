@@ -50,7 +50,7 @@ class WorkflowTests(unittest.TestCase):
             current=[] if p["end_date"].endswith("30") else [dict(currency="KRW",paid_amount="0.00",refund_amount="0",net_amount="0.00")]
             return dict(status="ok",current=current,period=p,segments=[],hourly_arrivals=[],guest_count=0,visit_count=0)
         with patch.object(harness,"dispatch",side_effect=read) as call:
-            report=workflow.month_comparison("이번달 순결제와 전월 매출 비교",None,None,date(2026,12,14))
+            report=workflow.calendar_comparison(None,None,date(2026,12,14),harness.Budget(),orders=False,visits=False)
         self.assertEqual(call.call_count,3)
         self.assertIn("기록 없음",report["answer"])
         self.assertIn("0원",report["answer"])
@@ -69,6 +69,6 @@ class WorkflowTests(unittest.TestCase):
                 segments=[dict(bucket=10,orders=1,units="17.000",currency="KRW")],
                 hourly_arrivals=[dict(hour=13,guest_count=2,visit_count=1)],visit_count=1,guest_count=2)
         with patch.object(harness,"dispatch",side_effect=read):
-            report=workflow.month_comparison("지난달과 이번 달 매출 비교, 시간대별 주문 및 방문",None,None,date(2026,12,14))
+            report=workflow.calendar_comparison(None,None,date(2026,12,14),harness.Budget(),orders=True,visits=True)
         for term in ["최다 10시 1건","최다 13시 2명","판매 17개","2026-11-14"]:
             self.assertIn(term,report["answer"])

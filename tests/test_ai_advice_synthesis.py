@@ -254,6 +254,16 @@ class Advice(unittest.TestCase):
         boundary.minimize_text("고객 이름은 김민서")
         self.assertNotIn("김민서",boundary.display("김민서 고객 반응"))
 
+    def test_untrusted_source_only_removes_its_own_claim(self):
+        sources = [{"url":"https://verified.invalid/a"}]
+        local = "원가를 모르면 인상은 보류하세요."
+        cited = "공개 자료입니다. https://verified.invalid/a"
+        bad = "평균 가격은 9만원입니다. https://unknown.invalid/q"
+        text = local + " " + bad + "\n\n" + cited
+        self.assertEqual(search.retain_cited_lines(text, sources), local + "\n\n" + cited)
+        self.assertNotIn("9만원", search.retain_cited_lines(bad, sources))
+        self.assertEqual(search.retain_cited_lines(cited, sources), cited)
+
     @patch.dict(os.environ, DEEPSEEK_ENABLED="false", TAVILY_API_KEY="fixture", OPENAI_API_KEY="fixture")
     def test_merchant_transport_uses_one_narrative(self):
         from eatlog_api.domains.ai import harness, market_comparison
@@ -263,9 +273,14 @@ class Advice(unittest.TestCase):
             ("수선권", "수선권 이용료를 높여도 괜찮을까요?", "repair"),
             ("필름 현상", "필름 현상 요금을 인상할까요?", "film"),
             ("화분 분갈이", "화분 분갈이 단가 올리는 건 어때?", "garden"),
+            ("촬영권", "촬영권 가격을 인상할까요?", "metadata"),
+            ("강습권", "강습권 가격을 인상할까요?", "partial"),
+            ("수강권", "수강권 가격을 높여도 될까요?", "alternative"),
         ]:
             with self.subTest(industry=proposal):
                 message = f"{product} 가격을 더 올리는 데 반대합니다. 제공 범위를 재설계하세요. 외부 시세는 확인되지 않았습니다."
+                if proposal == "alternative":
+                    message = "인상보다 시간대별 정원 조정과 대기 등록을 함께 검토하세요."
                 steps = []
                 def transport(req):
                     data = json.loads(req.content)
@@ -274,7 +289,7 @@ class Advice(unittest.TestCase):
                     self.assertEqual(req.url.host,"api.openai.com")
                     steps.append(data)
                     if len(steps)==1:
-                        params=dict(goal="수익 개선",proposal="가격 인상",price_question="raise",
+                        params=dict(goal="수익 개선",economic_focus=["소비자 선택","기회비용"],proposal="가격 인상",price_question="raise",
                             menu_name=product,market_basis="local_offer",
                             alternatives=[BASE,dict(BASE,scope="review",action="구성 재설계")])
                         call=dict(type="function_call",name=b.TOOL,arguments=json.dumps(params),call_id="plan")
@@ -288,9 +303,32 @@ class Advice(unittest.TestCase):
                         self.assertIn("status_quo",str(data["input"]))
                         self.assertIn("forgone_benefits",str(data["input"]))
                         self.assertIn("registered_matches_all_pos_units",str(data["input"]))
-                        answer=dict(answer=message,option=2,price_assessment=True,next_step="review",display_tools=[],
+                        outputs = [json.loads(item["output"]) for item in data["input"]
+                                   if item.get("type") == "function_call_output"]
+                        snapshots = [row.get("economic_decision",row) for row in outputs
+                                     if isinstance(row,dict) and ("economic_analysis" in row or "economic_decision" in row)]
+                        self.assertEqual(len(snapshots),1)
+                        self.assertEqual(snapshots[0]["economic_focus"],["소비자 선택","기회비용"])
+                        self.assertTrue(all("result" in r for r in snapshots[0]["economic_analysis"]))
+                        self.assertEqual(len(snapshots[0]["economic_analysis"]),8)
+                        registered = int(snapshots[0]["verified_facts"]["registered_price"])
+                        self.assertIn("{{item.registered_price}}="+f"{registered:,}원",schema["properties"]["answer"]["description"])
+                        answer=dict(answer=message,option=2,price_assessment=True,redesign=None,display_tools=[],
                                     public_claims=[])
                         self.assertEqual(set(answer),set(schema["required"]))
+                        if proposal == "alternative":
+                            self.assertNotIn("next_step", schema["properties"])
+                            revision = dict(action="시간대별 정원조정과 대기 등록", cost_or_risk="수요 불일치",
+                                            benefit_hypothesis="빈자리 감소",measure="참석 인원",
+                                            stop_condition="취소 증가",opportunity_cost="다른 강좌 개설")
+                            answer.update(option=0,redesign=revision)
+                        if proposal == "metadata":
+                            del answer["option"]
+                            answer["display_tools"]=False
+                        if proposal == "partial":
+                            answer.update(display_tools=[{}],public_claims={"url":"https://unknown.invalid"},
+                                          answer=message+" 기준 금액 {{item.registered_price}}원. 직원 이름: 김가상. "
+                                          "전국 평균은 9만원입니다. https://unknown.invalid")
                         call=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
                     return httpx.Response(200,json=dict(status="completed",output=[call]))
 
@@ -311,8 +349,31 @@ class Advice(unittest.TestCase):
                      patch.object(harness,"dispatch",side_effect=read), \
                      patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(transport))):
                     result=agent.respond(question,[],"merchant",uuid4(),uuid4())
-                self.assertEqual(message,result["answer"])
-                self.assertEqual(result["read_views"][0]["selected_index"],2)
+                if proposal == "partial":
+                    self.assertTrue(result["answer"].startswith(message+" 기준 금액 8,000원."))
+                    self.assertNotIn("김가상", result["answer"])
+                    self.assertNotIn("unknown.invalid", result["answer"])
+                    self.assertNotIn("9만원", result["answer"])
+                    trace = result["_slots"]["analysis_trace"]
+                    self.assertEqual(trace["rejected_fields"], ["display_tools","public_claims"])
+                    self.assertTrue(trace["render_changed"] and trace["finalization_changed"])
+                    self.assertNotIn("김가상", str(trace))
+                else:
+                    self.assertEqual(message,result["answer"])
+                card = result["read_views"][0]
+                if proposal == "metadata":
+                    self.assertEqual(result["_slots"]["analysis_trace"]["rejected_fields"],["display_tools","option"])
+                    self.assertEqual(result["_display_tools"],[])
+                    self.assertEqual(card["selected_index"],0)
+                    self.assertFalse(result["confirmations"])
+                elif proposal == "alternative":
+                    self.assertEqual(card["selected_index"],3)
+                    self.assertEqual(card["recommendation"],"시간대별 정원조정과 대기 등록")
+                    self.assertEqual(b.owner_options(card)[0][1]["scope"],"review")
+                    self.assertIsNone(card["experiment"])
+                    self.assertFalse(result["confirmations"])
+                else:
+                    self.assertEqual(card["selected_index"],2)
                 self.assertNotIn("권장 가격이나",result["answer"])
                 self.assertLessEqual(len(steps),4)
 

@@ -1,4 +1,5 @@
 """Request-local weekday promotion analysis. All observations come from authorized READs."""
+from . import report_fields
 
 import re
 from datetime import date
@@ -99,7 +100,7 @@ class PromotionAnalysis:
                     visits=sum(r["visit_count"] for r in weekdays),
                     guests=sum(r["visitor_count"] for r in weekdays),
                     period=[result.get("period_start"), result.get("period_end")],
-                    basis="조회 창의 평일만 합산. 진행 중인 날 포함 가능. 점심 전용·고유 고객 수 아님")
+                    basis=report_fields.WEEKDAY_BASIS)
         elif name in MENU:
             self.observations["menu"] = [{"price":str(number(r["price"])), "currency":"KRW"}
                 for r in result.get("menus", []) if r.get("currency")=="KRW" and r.get("is_active") and r.get("price") is not None][:3]
@@ -139,16 +140,11 @@ class PromotionAnalysis:
                   "hourly":facts.get("hourly"),
                   "operating_evidence":facts.get("operating_evidence", {}),
                   "capacity":"같은 시간대의 좌석 회전·인력 처리량 미확인"}
-        options = [{"option":"현행 유지", "test":"같은 요일·시간대의 비교 기준 확보"}]
+        options = [{"option":"현행 유지", "role":"비교 기준"}]
         for rate in self.rates:
             options.append({"option":"할인", "rate":rate})
-        if "증정" in self.message or "무료" in self.message or not self.rates:
-            options.append({"option":"한정 혜택", "test":"수량·대상 한정, 제공 원가 기록"})
-        else:
-            options.append({"option":"시간대 한정 시험", "test":"전면 할인 전 동일 요일 소규모 비교"})
-        for opt in options:
-            opt["response_hypothesis"] = {"할인":"가격 기준점 하락 가능", "한정 혜택":"정상가격을 유지해도 혜택 인지가 낮을 가능",
-                "시간대 한정 시험":"기존 방문 시간 이동 가능", "현행 유지":"자연 변동 관찰 가능"}[opt["option"]]
+        if "증정" in self.message or "무료" in self.message:
+            options.append({"option":"한정 혜택"})
         price = amount(self.message, "객단가", "원")
         cost = amount(self.message, "고객당 변동비", "원")
         base = amount(self.message, "기존 고객", "명")
@@ -168,7 +164,6 @@ class PromotionAnalysis:
                 opt["registered_item_price_examples"] = [number(r["price"])*(1-rate) for r in facts.get("menu",[])]
             elif rate == 1:
                 opt["volume_basis"] = "무상 제공분만으로 양의 기존 매출을 유지할 수 없음"
-            opt["competition"] = "가격 경쟁 가능성은 가설" if rate is not None else "가격 외 차별화 또는 비교 기준"
             # A store-wide guest count and one menu price are not a comparable per-customer baseline.
             if (None not in (price,cost,base,fixed,old_share,new_share) and max(old_share,new_share) <= 100 and
                     price > 0 and base == base.to_integral_value() and
@@ -189,10 +184,8 @@ class PromotionAnalysis:
                 opt["decision"] = "공헌이익 유지에 필요한 혜택 비용과 추가 고정비가 예산 초과"
             else:
                 viable.append(opt)
-        ranked = sorted((o for o in viable if o.get("contribution_scenario")), key=lambda o:o["contribution_scenario"]["required"])
-        def label(option):
-            return f"{option['rate']*100:g}% 할인" if "rate" in option else option["option"]
-        risks = ["원가·추가 수요·기간 수용력 확인 전 수익 우위 확정 불가", "기존 고객에게도 지급되는 혜택 비용"]
+        comparable = [o for o in viable if o.get("contribution_scenario")]
+        risks = ["원가·추가 수요·기간 수용력 확인 전 수익 우위 확정 불가"]
         if demand["weekday"] and demand["weekday"]["visits"] == 0:
             risks.append("관측 기간 평일 방문 기록 0건. 방문당 매출이나 변화율을 추정할 기준 없음")
         if self.budget is not None:
@@ -202,23 +195,20 @@ class PromotionAnalysis:
                 "step_status":{"거시환경":"공개 출처 확인" if market["sources"] else "근거 부족",
                     "수요·공급":"수요 관측, 수용력 미확인" if demand["weekday"] else "추가 조회 필요",
                     "소비자 선택":"대안 구성","행동경제":"검증할 가설","가격탄력성":"근거 부족",
-                    "경쟁 대응":"가설만 비교","한계분석":"조건부 계산" if ranked else "손익 판단 보류",
-                    "기회비용":"비교 가능 대안 순위" if ranked else "정성 비교",
-                    "종합 검증":"조건부 분석 종료" if viable else "대안 수정 필요"},
+                    "경쟁 대응":"가설만 비교","한계분석":"조건부 계산" if comparable else "손익 근거 부족",
+                    "기회비용":"공헌이익 유지 조건 비교" if len(comparable)>1 else "정성 비교",
+                    "종합 검증":"제시된 수치 조건 없음" if not eligible else "조건부 분석 종료" if viable else "제약 조건 미충족"},
                 "elasticity":"비교 가능한 가격 변경 전후 판매량 미확보. 관측 탄력성 산출 불가",
-                "opportunity_cost":"현행 유지와 한정 시험을 같은 기간의 추가 공헌이익·운영 부담으로 비교",
                 "budget_ceiling":self.budget,"missing":missing,"risks":risks,
                 "revisions":self.revisions}
         if any(value is not None for value in (price,cost,base,fixed,gift,capacity)):
             result["user_assumptions"] = {k:v for k,v in {"객단가":price,"고객당 변동비":cost,
                 "기준 고객":base,"추가 고정비":fixed,"증정 원가":gift,"같은 기간 수용 인원":capacity,
                 "기존 고객 적용률":old_share,"추가 고객 적용률":new_share}.items() if v is not None}
-        if len(ranked) >= 2:
-            best, other = ranked[:2]
-            result["threshold_comparison"] = {
-                "first":label(best), "alternative":label(other),
-                "additional_customers_difference":other["contribution_scenario"]["required"] - best["contribution_scenario"]["required"],
-                "basis":"같은 기간·혜택 적용률 가정에서 기존 총공헌이익 유지에 필요한 고객 수 차이. 수요 예측 아님"}
+        if len(comparable) >= 2:
+            floor = min(o["contribution_scenario"]["required"] for o in comparable)
+            for opt in comparable:
+                opt["extra_customers_above_lowest_floor"] = opt["contribution_scenario"]["required"] - floor
         self._assessment = result
         return result
 

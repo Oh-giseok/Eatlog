@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Lock
 from xml.sax.saxutils import escape, quoteattr
 
+from .report_fields import BASIS_LABELS
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -59,16 +60,6 @@ def quantity(m):
     if "." in value:
         value = value.rstrip("0").rstrip(".")
     return value + ("원" if m["unit"] == "KRW" else (" " if m["unit"].isascii() and m["unit"] != "%" else "") + m["unit"])
-
-
-BASIS_LABELS = {
-    "confirmed_visit_arrivals": "실제 입장 기록",
-    "recorded_pos_item_quantity_excluding_cancelled; no_refund_adjustment": "취소 주문·항목 제외, 환불 미반영",
-    "payment_date_paid_minus_refund_date_refunds; recorded_virtual_pos_not_settled_revenue": "결제일·환불일 기준 POS 기록",
-    "shared_store_crm_paid_on_payment_date_refunds_on_refund_date": "결제일·환불일 기준",
-    "shared_store_crm_scheduled_date_current_status; no_rate": "예약일과 조회 시점 상태 기준",
-    "provisional_current_status_and_actual_arrival; last_valid_call_event": "조회 시점 상태·실제 입장 및 마지막 유효 호출 기준",
-}
 
 
 def daily_tables(source, items, full_detail):
@@ -175,6 +166,14 @@ def blocks(r):
         points[0]["insight"] = (f'{period_text(baseline["period"])} 기준 · 같은 기간에 {change} '
                                 + ("감축" if goal["direction"]=="감축" else "추가 필요")
                                 + " · 목표 환산값이며 실적 예측이 아닙니다.")
+        if goal.get("scope") in ("item","segment"):
+            points[0]["insight"] += f" 목표 {quantity(points[1])} · 주문 단위 혜택·환불 미반영."
+            if goal.get("buckets"):
+                tags = [f"{n}시" if goal["dimension"]=="hour" else "월화수목금토일"[n-1]+"요일" for n in goal["buckets"]]
+                points[0]["insight"] += " 대상 " + ", ".join(tags)
+        if "required_units" in goal:
+            points[0]["insight"] += (f' 동일 단가 유지 시 {goal["baseline_units"]:,}개 → '
+                f'최소 {goal["required_units"]:,}개 ({goal["additional_units"]:,}개 추가).')
         yield title, "chart", points
     def chart(spec):
         size = 8 if spec.get("labels") == "scenario" else 7

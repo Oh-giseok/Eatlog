@@ -92,6 +92,11 @@ class ResearchDepth(unittest.TestCase):
                     "https://data.go.kr/?secret=1", "https://127.0.0.1/", "https://user@data.go.kr/"):
             self.assertFalse(evidence.extractable(url))
 
+    def test_already_required_publisher_scopes_first_request(self):
+        plan = evidence.Plan("statistics", True, ("한국은행","소비자심리지수"), (),
+                             ("소비자심리지수",), False, publishers=("한국은행",))
+        self.assertIn("bok.or.kr", provider.options(plan, loop.current()).domains)
+
     def test_official_recovery(self):
         plan = evidence.Plan("statistics", True, ("소비자심리지수",), (), ("소비자심리지수",), False)
         now = date.today()

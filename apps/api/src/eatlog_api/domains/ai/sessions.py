@@ -463,6 +463,10 @@ def send_message(session_id: UUID, data: NewMessage,
                FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
                WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 10""", (session_id,),
         ).fetchall()))
+        if session["mode"] == "merchant" and not data.form:
+            from .privacy import check_merchant_input
+            previous_views = (history_rows[-1]["read_views"] or []) if history_rows else ()
+            check_merchant_input(data.message, previous_views=previous_views)
         # Capture the editable proposal before superseding it under the same session lock.
         if not file_command:
             supersede_pending(conn, session_id)

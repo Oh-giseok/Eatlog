@@ -7,6 +7,112 @@ from eatlog_api.domains.ai import agent, business_decision as b, presentation, p
 
 
 class JudgmentFlow(unittest.TestCase):
+    def test_advice_fields_keep_aggregate_language_without_creating_aliases(self):
+        lines = [
+            "재구매 고객 유지", "기존 고객", "잠재 고객", "신규 고객", "단골 고객",
+            "고객 반응", "고객 만족도", "고객 만족도와 고객 방문 수",
+            "타 매장과 비교하면 고객 선택의 이유가 보입니다.",
+            "효과가 생길 가능성이 있지만 고객 반응을 예측할 수 없습니다.",
+            "구매 이력이 없는 고객에게 안내하세요.", "유입 경로와 고객 반응을 살펴보세요.",
+            "고객 반응을 살피고 고객 이탈을 줄이세요.", "가격 저항과 고객 이탈을 비교하세요.",
+            "선택한 구성이나 직원 만족도를 점검하세요.",
+            "원가가 안정돼도 고객 반응이 약하면 중단하세요.",
+            "운영 여건과 고객 반응을 비교하세요.",
+        ]
+        boundary = privacy.ModelBoundary()
+        from unittest.mock import patch
+        with patch.object(privacy.ModelBoundary, "_alias_person", side_effect=AssertionError):
+            self.assertEqual(boundary.display(lines), lines)
+            self.assertNotIn("김가상", boundary.display("김가상 고객 방문"))
+
+    def test_advice_and_card_share_name_evidence_but_not_weak_guesses(self):
+        text = "고객 반응을 살피세요. 김가상 고객의 연락처는 010-0000-1234입니다."
+        card = {"measure": "김가상", "note": "담당자 이름은 김가상입니다. sample@example.invalid"}
+        parts = [text, card, "가상대로 999 102동 301호", "신규 고객 유입"]
+        result = presentation.decision_display(parts, privacy.ModelBoundary(), evaluate("운영"))
+        self.assertTrue(result[0].startswith("고객 반응을 살피세요."))
+        self.assertEqual(result[-1], parts[-1])
+        for protected in ("김가상", "010-0000-1234", "sample@example.invalid", "가상대로", "301호"):
+            self.assertNotIn(protected, str(result))
+            self.assertNotIn(protected, str(privacy.ModelBoundary().responses({"input": parts})))
+
+    def test_coordinated_nouns_survive_before_alias_cleanup(self):
+        lines = [
+            "유사 이름 표본은 동일한 상품이나 고객의 지불 의사를 증명하지 않습니다.",
+            "현재 자료로는 좌석·조리 여력이나 고객 반응을 확인할 수 없습니다.",
+            "변경된 일정이나 직원 만족도를 비교하세요.",
+            "필요한 예산이나 회원의 구매 빈도를 검토하세요.",
+        ]
+        boundary = privacy.ModelBoundary()
+        card = {"measure": lines, "cost_or_risk": lines[1]}
+        self.assertEqual(boundary.display(card), card)
+        self.assertEqual(presentation.decision_display(card, boundary, evaluate("운영 검토")), card)
+        for line in lines:
+            self.assertNotEqual(privacy.ModelBoundary().responses({"input": line})["input"], line)
+
+    def test_coordination_does_not_override_identity_signals(self):
+        line = "선택한 강민이나 고객 반응을 확인하세요."
+        for name in ("강민", "강민이나"):
+            boundary = privacy.ModelBoundary()
+            boundary.minimize_text("고객 이름: " + name)
+            boundary.pin_advice_people()
+            self.assertNotIn(name, boundary.display(line))
+            self.assertNotIn(name, str(privacy.ModelBoundary().display([line, "직원 이름: " + name])))
+        for name, text in [
+            ("김이나", "선택한 김이나 고객 반응을 확인하세요."),
+            ("김가은", "방문한 김가은 고객의 주문 건수"),
+            ("이하나", "방문한 이하나 고객의 주문 건수"),
+            ("강민이나", "강민이나 고객 반응을 확인하세요."),
+            ("강민이나", "선택한 강민이나 고객님에게 안내하세요."),
+            ("강민이나", "선택한 강민이나 고객 예약을 확인하세요."),
+            ("김가상", "동일한 상품이나 고객 이름: 김가상"),
+        ]:
+            self.assertNotIn(name, privacy.ModelBoundary().display(text))
+
+    def test_display_preserves_connected_prose_and_card_metrics(self):
+        lines = [
+            "가격을 정당화할 구성이나 고객 반응의 근거가 없습니다.",
+            "다른 상품을 고를 수 있는 고객에게는 부담입니다.",
+            "다른 식사와 비교하면 고객이 추가로 지출할 이유가 필요합니다.",
+            "판매 가능성이 있지만 고객 반응을 확인하세요.",
+            "다른 방법도 있습니다. 반대로 직원 한 명은 여러 일을 합니다.",
+            "운반을 도울 수 있지만 고객 응대나 정리까지 직원 한 명을 대체하지 못합니다.",
+            "장비가 줄여주는 직원 업무시간을 측정하세요.",
+            "수익을 개선할 수 없는 회원에게는 부담이 됩니다.",
+        ]
+        boundary = privacy.ModelBoundary()
+        card = {"action": lines, "measure": "반응", "benefit": "구성이나 가치를 설명합니다."}
+        self.assertEqual(presentation.decision_display(card, boundary, evaluate("가격 검토")), card)
+        self.assertEqual(boundary.display("\n".join(lines)), "\n".join(lines))
+
+    def test_coordinated_comparison_keeps_both_sides_in_display_only(self):
+        text = "평일 할인과 직원 추가 채용 중 어느 쪽이 유리한지 살펴보세요."
+        boundary = privacy.ModelBoundary()
+        self.assertEqual(boundary.display(text),text)
+        self.assertNotIn("할인과",boundary.responses({"input":text})["input"])
+        self.assertNotIn("김가상",boundary.display(text.replace("할인과","김가상")))
+        boundary.minimize_text("직원 이름: 할인")
+        boundary.pin_advice_people()
+        self.assertNotIn("할인과",boundary.display(text))
+
+    def test_display_grammar_never_exempts_identified_people_or_outbound_requests(self):
+        for name in ("김가상", "반응", "비교하면", "줄여주는"):
+            b = privacy.ModelBoundary()
+            b.minimize_text("직원 이름: " + name)
+            b.pin_advice_people()
+            for text in (f"가격과 {name} 고객이 방문", f"장비가 {name} 직원 업무", f"고객 {name}의 방문"):
+                self.assertNotIn(name, b.display(text))
+        b = privacy.ModelBoundary()
+        for key in ("고객 이름: 반응", "직원 반응님", "고객: 반응의 방문"):
+            self.assertNotIn("반응", str(b.display(["고객 반응의 변화", key])))
+        self.assertNotIn("김가상", b.display("김가상 고객이 예약했습니다."))
+        self.assertNotIn("김대로", b.display("김대로 직원 한 명이 방문했습니다."))
+        for punctuation in ".!?。！？":
+            text = "직원 이름: 김가상" + punctuation
+            self.assertNotIn("김가상", privacy.ModelBoundary().display(text))
+            self.assertNotIn("김가상", privacy.ModelBoundary().responses({"input":text})["input"])
+        self.assertNotIn("비교하면", b.responses({"input":"다른 상품과 비교하면 고객이 방문"})["input"])
+
     def test_mean_drives_economic_stages_evidence_and_report(self):
         from test_ai_decision_support import BASE, PILOT
         from eatlog_api.domains.ai import external_search, conversation_reports
@@ -293,7 +399,69 @@ class JudgmentFlow(unittest.TestCase):
         outcome["alternatives_as_hypotheses"][1]["blocked"]="불가능"
         self.assertNotIn(2,b.selectable(outcome))
         outcome["alternatives_as_hypotheses"][1].update(blocked=None,scope="rollout")
+        self.assertIn(2,b.selectable(outcome))
+        b.resolve_choice(outcome,2,"조건을 검토한 뒤 확대하세요.")
+        self.assertEqual(outcome["validation"]["selected_index"],2)
+        self.assertIsNone(outcome["action_plan"])
+        outcome["alternatives_as_hypotheses"][1]["blocked"]="회수 조건 미달"
         self.assertNotIn(2,b.selectable(outcome))
+
+    def test_scope_and_unit_do_not_change_the_recommendation(self):
+        values = {"item.units":"12개", "catalog.own_to_mean":"2배"}
+        raw = "등록가는 800원입니다. 인상에는 반대합니다.\n판매 {{item.units}}건, 가상 표본 평균의 4배입니다."
+        self.assertEqual(presentation.render_decision(raw,values,facts={"registered_price":1000}),
+                         "등록가는 1,000원입니다. 인상에는 반대합니다.\n판매 12개, 가상 표본 평균의 〔수치 미확인〕입니다.")
+
+    def test_independent_advice_survives_rejected_quote(self):
+        from eatlog_api.domains.ai import external_search as search
+        for advice in ("가격 인상에 반대합니다.", "구성 변경에 찬성합니다."):
+            result=search.unavailable_answer({"cause":"empty"}, "경쟁점 가격은 9,500원입니다; "+advice,
+                                             True, facts={"registered_price":12000}, optional=True)
+            self.assertEqual(result,advice)
+
+    def test_sentence_trace_does_not_store_prose(self):
+        from eatlog_api.domains.ai import external_search as search
+        before = "인상에 반대합니다.\n경쟁점 가격은 9,500원입니다.\n\n기본 구성을 나눠 보세요."
+        after = search.unavailable_answer({"cause":"empty"}, before, True, facts={}, optional=True)
+        self.assertEqual(after,"인상에 반대합니다.\n\n기본 구성을 나눠 보세요.")
+        self.assertEqual(search.sentence_changes(before,after),dict(kept=2,removed=1,added=0,changed=0))
+
+    def test_model_focus_does_not_filter_missing_stage_constraints(self):
+        from copy import deepcopy
+        from typing import get_args
+        out = evaluate("서비스 개선", units=None, market_basis="industry",
+                       economic_focus=["기회비용", "수요와 공급", "기회비용"])
+        original = deepcopy(out)
+        wire = b.synthesis_evidence(out)
+        self.assertEqual(out, original)
+        self.assertEqual(wire["economic_focus"],["기회비용","수요와 공급"])
+        self.assertEqual([r["stage"] for r in wire["economic_analysis"]], list(get_args(b.Lens)))
+        macro, demand, choice, risk, elasticity, game, margin, opportunity = [
+            row["result"] for row in wire["economic_analysis"]]
+        self.assertEqual(macro["source_count"],0)
+        self.assertTrue(macro["market_uncertain"])
+        self.assertFalse(macro["local_effect_verified"])
+        self.assertTrue(demand["test_without_growth"])
+        self.assertFalse(demand["capacity_verified"])
+        self.assertIn("constraint",demand)
+        self.assertEqual([r["option_index"] for r in choice],[1,2])
+        self.assertEqual([r["option_index"] for r in risk],[1,2])
+        self.assertIsNone(elasticity["observed_elasticity"])
+        self.assertFalse(game["competitor_response_verified"])
+        self.assertIsNone(margin["contribution_floor_units"])
+        self.assertIn("status_quo",opportunity)
+        self.assertNotIn("recommended_trial",opportunity)
+        self.assertNotIn("pos_units_before_refunds",wire["verified_facts"])
+
+    def test_focus_is_advisory_and_cannot_change_math_or_authorize_tools(self):
+        args=dict(proposed_price="20만원", price_question="raise")
+        normal=b.synthesis_evidence(evaluate("20만원", **args))
+        focused=b.synthesis_evidence(evaluate("20만원",economic_focus=["한계분석"], **args))
+        self.assertEqual(focused.pop("economic_focus"),["한계분석"])
+        self.assertEqual(normal,focused)
+        self.assertEqual(normal["price_scenario"]["required_units"],9)
+        with self.assertRaises(ValueError):
+            evaluate("20만원",economic_focus=["execute"], **args)
 
     def test_counterfactual_reaches_synthesis_without_market(self):
         for price, lost in (("20만원",4),("30만원",7)):
@@ -304,8 +472,32 @@ class JudgmentFlow(unittest.TestCase):
             comparison=stages[-1]["result"]["tradeoffs"][0]
             self.assertEqual(comparison["lost_units_to_miss_revenue"],lost)
             self.assertIsNone(comparison["contribution_unit_buffer"])
-            self.assertIn("가설",comparison["challenge"])
-            self.assertEqual(comparison["test_against"],stages[3]["result"][-1]["check"])
+            self.assertTrue(comparison["market_uncertain"])
+            self.assertEqual(comparison["test_against"],stages[3]["result"][comparison["option_index"]-1]["check"])
+
+    def test_independent_proposal_does_not_borrow_last_option_or_force_baseline(self):
+        from test_ai_decision_support import BASE, PILOT
+        lower = dict(PILOT,action="진입 가격 인하",measure="첫 구매",stop_condition="공헌이익 악화")
+        redesign = dict(PILOT,scope="review",action="서비스 분리",measure="선택률",
+                        stop_condition="운영 부담 증가",opportunity_cost="통합 서비스의 편의성")
+        for options in ([lower,redesign],[redesign,lower],[BASE,redesign,lower]):
+            outcome=evaluate("20만원",price_question="raise",proposed_price="20만원",alternatives=options)
+            state=b.reasoning_input(outcome)
+            steps=state["economic_analysis"]
+            last=steps[-1]["result"]
+            proposal=next(t for t in last["tradeoffs"] if t.get("scope")=="proposal")
+            self.assertNotIn("test_against",proposal)
+            self.assertEqual(proposal["revenue_unit_buffer"],3)
+            self.assertEqual(len(state["alternatives_as_hypotheses"]),len(options))
+            self.assertEqual(last["opportunity_costs"],[dict(option_index=options.index(redesign)+1,
+                                                            hypothesis=redesign["opportunity_cost"])])
+            self.assertEqual(len(last["status_quo"]["forgone_benefits"]),2)
+            for i,row in enumerate(steps[3]["result"]):
+                self.assertEqual(row["counter_test"]["stop_condition"],options[i]["stop_condition"])
+            self.assertIsNone(outcome["validation"]["recommended_trial"])
+            for i in range(len(options)+1):
+                b.resolve_choice(outcome,i,"검토")
+                self.assertEqual(outcome["validation"]["selected_index"],i)
 
     def test_absent_demand_never_creates_a_threshold(self):
         outcome=evaluate("제안 23만원",units=None,proposed_price="23만원",market_basis="local_offer")
@@ -347,6 +539,33 @@ class JudgmentFlow(unittest.TestCase):
         self.assertNotIn("stage",wire["input"][1]["output"])
         self.assertIn("자료",wire["input"][2]["output"])
         self.assertIn("latest",wire["input"][2]["output"])
+
+    def test_final_request_uses_latest_calculation_after_duplicate(self):
+        import json
+        outcome=evaluate("20만원",proposed_price="20만원")
+        outcome["verified_facts"]["phone"]="010-0000-1111"
+        stale={"economic_analysis":["stale"],"specialist_review":{"risk":"반론"}}
+        for nested in (False, True):
+            items=[dict(type="function_call",name=b.TOOL,call_id="p"),
+                   dict(type="function_call_output",call_id="p",output=json.dumps(stale))]
+            if nested:
+                items.extend([dict(type="function_call",name=b.POS,call_id="r"),
+                    dict(type="function_call_output",call_id="r",output=json.dumps(
+                        {"read":"자료","economic_decision":{"economic_analysis":["old"]}}))])
+            items.extend([dict(type="function_call",name=b.POS,call_id="d"),
+                          dict(type="function_call_output",call_id="d",output='{"status":"duplicate"}')])
+            wire=agent._model_request(dict(input=items,tool_choice="none"),privacy.ModelBoundary(),outcome,10,decision=True)
+            serialized=json.dumps(wire,ensure_ascii=False)
+            self.assertNotIn("010-0000-1111",serialized)
+            self.assertIn("stale",items[1]["output"])
+            self.assertNotIn("stale",serialized)
+            self.assertIn("반론",serialized)
+            self.assertEqual(serialized.count("economic_analysis"),1)
+            data=json.loads(wire["input"][-3]["output"])
+            state=data["economic_decision"] if nested else data
+            self.assertEqual(len(state["economic_analysis"]),8)
+            self.assertEqual(int(state["price_scenario"]["required_units"]),9)
+            self.assertNotIn("action_plan",state)
 
     def test_model_to_card_to_report(self):
         from eatlog_api.domains.ai import conversation_reports

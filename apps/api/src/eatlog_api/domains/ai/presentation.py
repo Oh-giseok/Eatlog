@@ -25,7 +25,10 @@ def response_format(names):
                            "type": "array", "items": {"type": "string", "enum": sorted(names)}}}}}}
 
 
-def decision_format(names, indices, *, review_price=False):
+REVIEW_USE = ("changes_choice", "changes_conditions", "supports", "rejected", "unresolved")
+
+
+def decision_format(names, indices, *, review_price=False, reviewed=False):
     result=response_format(names)
     fmt=result["format"]
     fmt["name"]="decision_presentation"
@@ -33,7 +36,13 @@ def decision_format(names, indices, *, review_price=False):
     if not names:
         schema["properties"]["display_tools"]={"type":"array","items":{"type":"string"},"maxItems":0}
     schema["required"].append("option")
-    schema["properties"]["option"] = {"type":"integer","enum":indices}
+    schema["properties"]["option"] = {"type":"integer","enum":indices, "description":"Advisory preference only. Never execution or approval. Use 0 to defer."}
+    if reviewed:
+        # A diagnostic signal from the final model, never a selection or execution gate.
+        schema["properties"]["review_use"] = {
+            "type":"string", "enum":list(REVIEW_USE),
+            "description":"How did the strongest specialist objection affect your independent recommendation?"}
+        schema["required"].append("review_use")
     if review_price:
         schema["properties"]["price_assessment"] = {
             "type":"boolean", "description":"Did answer assess current value per selling unit?"}
@@ -59,9 +68,12 @@ def bind_decision_format(fmt, values):
         + ", ".join("{{"+key+"}}="+value for key,value in values.items()))
 
 
-def render_decision(text, values):
+def render_decision(text, values, *, facts=None):
     """Resolve explicit references without interpreting, splitting or reconstructing advice."""
     import re
+    if facts:
+        from .research_evidence import correct_observations
+        text = "\n".join(correct_observations(line, facts) for line in text.split("\n"))
     missing = "〔수치 미확인〕"
     text = re.sub(r"https?://[^\s<>]+|www\.[^\s<>]+", "〔출처 미확인〕", text, flags=re.I)
     # Only a named price benchmark can be corrected to the catalog multiple.
@@ -71,8 +83,10 @@ def render_decision(text, values):
         expected = [v for k,v in values.items() if k in ("catalog.own_to_mean","virtual.own_to_mean")]
         if not match["basis"]:
             return match[0] if expected else match[0].replace(match["multiple"], missing)
+        if match["basis"] == "가상 표본":
+            expected = [values["virtual.own_to_mean"]] if "virtual.own_to_mean" in values else []
         if len(expected) != 1:
-            return match[0]
+            return match[0].replace(match["multiple"], missing)
         raw = match["multiple"][:-1].strip()
         precision = len(raw.partition(".")[2])
         if abs(Decimal(raw)-Decimal(expected[0][:-1].replace(",",""))) <= Decimal("0.5").scaleb(-precision):
@@ -86,18 +100,25 @@ def render_decision(text, values):
     def resolve(match):
         value = values.get(match[1].strip(), missing)
         suffix = match[2] or ""
-        return value if value.endswith(suffix) or value == missing else value + suffix
+        return value if value == missing or not value[-1:].isdigit() else value + suffix
     return re.sub(r"\{\{([^{}]*)\}\}(원|%|배|건|개(?!월)|명|곳|일)?", resolve, text)
 
 
-def unpack(text):
+def unpack(text, *, rejected=None):
     # Older response adapters can return a plain answer without a card selection.
-    if not text.lstrip().startswith("{"):
+    if isinstance(text, str) and not text.lstrip().startswith("{"):
         return text, None
-    value = json.loads(text)
-    if not isinstance(value["answer"], str) or not value["answer"].strip() or not isinstance(value["display_tools"], list):
+    value = text if isinstance(text, dict) else json.loads(text)
+    if not isinstance(value["answer"], str) or not value["answer"].strip():
         raise ValueError("Invalid read presentation")
-    return value["answer"].strip(), set(value["display_tools"])
+    cards = value.get("display_tools")
+    if not isinstance(cards, list) or not all(isinstance(name, str) for name in cards):
+        if rejected is None:
+            raise ValueError("Invalid read presentation")
+        # Presentation metadata is not authority to show more cards.
+        rejected.append("display_tools")
+        cards = []
+    return value["answer"].strip(), set(cards)
 
 
 def price_appraisal(value, boundary, registered_price=None):

@@ -1,4 +1,5 @@
 """Store-only projections. No contact details, account IDs or invitation tokens."""
+from .. import report_fields
 from collections import Counter
 from .... import auth
 from ... import store_crm, store_staff, store_visit_writes
@@ -40,7 +41,7 @@ def phone_groups(account_id, store_id):
             "reservation_count": sum(r["reservation_count"] for r in rows),
             "visit_count": sum(r["visit_count"] for r in rows),
             "repeated_groups": sum(r["visit_count"] >= 2 for r in rows),
-            "basis": "최근 최대 100개 전화·이름 그룹. 고유 고객 수가 아니며 예약 건수에는 취소 포함"}
+            "basis": report_fields.GROUP_BASIS}
 
 
 def anonymous_visits(account_id, store_id):

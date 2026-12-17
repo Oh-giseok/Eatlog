@@ -200,15 +200,13 @@ def quotes(sources, area, product, today, own_name=""):
                          rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대|부터|이상|미만|~)")
     # V107(2026-12-17): 공개 글은 단위·기준월을 거의 적지 않는다. 엄격한 방식이 실패한 글에만
     # 단위 없는 국밥류 가격(1그릇), 게시일 기준월, 따옴표 가게 이름, 6개월 기간을 허용한다.
-    loose = re.compile(rf"{re.escape(product)}[가-힣]{{0,2}}[·:：()/-]*(?:\([^()\d]{{0,20}}\))?[·:：()/-]*"
-                       rf"(?P<price>{evidence.MONEY})(?!대|부터|이상|미만|~)")
     grouped = {}
     for source in sources:
         text = source["title"] + " " + source["excerpt"]
         if (source.get("link_available") is False or SPECIAL.search(text) or evidence.AD.search(text)
                 or evidence.COMMAND.search(text) or not re.search(r"(?<!\w)"+re.escape(area)+r"(?:시|광역시|특별시)?(?!\w)",text)):
             continue
-        found = _strict_quote(source, text, pattern, product, today) or _loose_quote(source, text, loose, today)
+        found = _strict_quote(source, text, pattern, product, today) or _loose_quote(source, text, product, today)
         if not found:
             continue
         seller, (y, m), unit, raw = found
@@ -244,7 +242,7 @@ def _strict_quote(source, text, pattern, product, today):
     return sellers.pop(), (y,m), rows[0]["unit"], rows[0]["price"]
 
 
-def _loose_quote(source, text, loose, today):
+def _loose_quote(source, text, product, today):
     sellers = {a or b for a,b in SELLER.findall(text)} | set(QUOTED_SELLER.findall(source["title"]))
     months = set(evidence.reference_periods(text))
     if not months and source.get("published_date"):
@@ -253,13 +251,13 @@ def _loose_quote(source, text, loose, today):
             months = {(posted.year, posted.month)}
         except ValueError:
             pass
-    match = loose.search(re.sub(r"\s+","",text))
+    match = evidence.menu_quote((product,), text)
     if len(sellers)!=1 or len(months)!=1 or not match:
         return None
     y,m = next(iter(months))
     if not 0 <= (today.year-y)*12+today.month-m <= evidence.OFFER_MONTHS:
         return None
-    return sellers.pop(), (y,m), "1그릇", match["price"]
+    return sellers.pop(), (y,m), match["unit"] or "1그릇", match["price"]
 
 
 def catalog_reference(store_id, menu):

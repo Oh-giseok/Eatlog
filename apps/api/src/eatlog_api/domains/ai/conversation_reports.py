@@ -17,7 +17,7 @@ from typing import Literal
 from . import report_analysis, report_content, report_fields
 from .external_search import public_source
 from .research_evidence import catalog_basis
-from .privacy import EMAIL, PHONE, SECRET, UUID_PATTERN, ModelBoundary
+from .privacy import DETAIL_ADDRESS, EMAIL, LANDLINE, PHONE, SECRET, UUID_PATTERN, ModelBoundary
 
 KST = timezone(timedelta(hours=9))
 # Capture the revision at import time so one worker uses one consistent generation.
@@ -32,35 +32,15 @@ LOCKS = [Lock() for _ in range(32)]
 NUMBERS = re.compile(r"(?<!\d)\d+(?:[,.]\d+)*")
 LINK = re.compile(r"https?://\S+", re.I)
 PERSONAL = re.compile(r"주민등록|인증번호|시스템\s*프롬프트|system prompt|authorization:|비밀번호|api[_ ]?key|sealed_contact", re.I)
-FIELDS = {
-    "reservation_total": ("예약", "건"), "waitlist_total": ("웨이팅 신청", "팀"),
-    "visitor_count": ("방문 인원", "명"), "unsettled_count": ("미결제 주문", "건"),
-    "identified_customers": ("식별된 고객", "명"), "returning_customers": ("재방문 고객", "명"),
-    "no_show_percent": ("미방문율", "%"), "cancellation_percent": ("취소율", "%"),
-    "median_wait_minutes": ("등록부터 입장 중앙값", "분"), "max_wait_minutes": ("등록부터 입장 최장", "분"),
-    "over_day_count": ("등록부터 입장 24시간 초과", "건"),
-    "average_wait_minutes": ("평균 대기시간", "분"), "average_call_to_admit_minutes": ("호출 후 입장", "분"),
-    "reservation_count": ("예약", "건"), "waiting_teams": ("대기", "팀"),
-    "called_teams": ("호출", "팀"), "visit_count": ("방문", "건"),
-    "guest_count": ("방문 인원", "명"), "review_count": ("리뷰", "건"),
-    "cancelled_count": ("취소", "건"), "no_show_count": ("미방문", "건"),
-    "customer_count": ("고객", "명"), "average_rating": ("평균 별점", "점"),
-}
-GROUPS = {"store_operations_report":"기간 운영 현황", "store_booking_comparison":"예약·방문 비교",
-          "store_active_waitlist":"활성 웨이팅", "store_current_waiting":"현재 대기",
-          "store_repeat_visits":"재방문 집계", "store_daily_report":"일별 운영 집계",
-          "store_current_visits":"현재 방문 현황", "store_unsettled_orders":"미결제 주문 현황",
-          "store_pos_report":"메뉴 판매 수량", "store_recorded_payments":"기록된 결제 현황",
-          "store_today_operations": "오늘 운영 현황", "store_visit_comparison": "방문 기간 비교",
-          "store_visit_summary": "방문 및 결제 집계", "store_no_show_report": "미방문 현황",
-          "store_review_report": "리뷰 현황", "store_customer_overview": "고객 현황"}
+FIELDS = report_fields.FIELDS
+GROUPS = report_fields.GROUPS
 
 
 def clean(value):
     text = str(value or "")
     if PERSONAL.search(text):
         return "[보호된 내용 생략]"
-    for pattern in (SECRET, EMAIL, PHONE, UUID_PATTERN, LINK):
+    for pattern in (SECRET, EMAIL, PHONE, LANDLINE, DETAIL_ADDRESS, UUID_PATTERN, LINK):
         text = pattern.sub("[생략]", text)
     text = re.sub(r"[가-힣A-Za-z]{2,15}\s*(?=고객님|직원님|님의|님께)", "[이름] ", text)
     text = re.sub(r"(?<!\d)\d{6}\s*-\s*[1-8]\d{6}(?!\d)", "[생략]", text)
@@ -157,12 +137,67 @@ def edition_groups(messages, material, prefix):
 def with_goal_baseline(chapter, cumulative):
     """A follow-up target may depend on a verified baseline from an earlier chapter."""
     goal = cumulative.get("growth_goal") or {}
-    if "metric_index" not in goal or goal["field"]!=chapter["growth_goal"]["field"]:
+    if (goal.get("scope") or chapter["growth_goal"].get("scope")
+            or "metric_index" not in goal or goal["field"]!=chapter["growth_goal"]["field"]):
         return chapter
     baseline=cumulative["metrics"][goal["metric_index"]]
     return {**chapter, "metrics":[*chapter["metrics"],baseline],
             "growth_goal":{**chapter["growth_goal"],**goal,"metric_index":len(chapter["metrics"])},
             "limitations":[v for v in chapter["limitations"] if "목표 증감률만 표시" not in v]}
+
+
+def _decision_goal(view, labels):
+    """Only project the server's typed card. Never derive scope from the transcript."""
+    goal = view.get("sales_goal") or view.get("growth_goal")
+    if not isinstance(goal, dict) or goal.get("unit") != "KRW":
+        return None
+    item = goal.get("field") == "item_amount"
+    if item != bool(view.get("sales_goal")) or goal.get("field") not in ("item_amount","net_amount","paid_amount","refund_amount"):
+        return None
+    try:
+        period = {k:date.fromisoformat(str(goal["period"][k])).isoformat() for k in ("start_date","end_date")}
+        if period["start_date"] > period["end_date"]:
+            return None
+        numbers = {k:Decimal(str(goal[k])) for k in ("baseline","target","percent","difference")}
+        if not all(n.is_finite() and 0 <= n < 10**20 for n in numbers.values()):
+            return None
+        base, target = numbers["baseline"], numbers["target"]
+        down = goal["direction"] == "감축"
+        if not base or not numbers["percent"] or goal["direction"] not in ("성장","감축"):
+            return None
+        expected = base * (100 + (-1 if down else 1)*numbers["percent"]) / 100
+        if target != expected.to_integral_value(rounding="ROUND_FLOOR" if down else "ROUND_CEILING") or numbers["difference"] != abs(target-base):
+            return None
+        result = dict(field=goal["field"], unit="KRW", period=period, direction=goal["direction"],
+                      source="user_target", **{k:format(v,"f") for k,v in numbers.items()})
+        if item:
+            menu = clean(goal.get("menu_name"))
+            if any(label and label in menu for label in labels):
+                menu = ""
+            scope = goal.get("scope")
+            if scope not in ("item","segment"):
+                return None
+            result.update(scope=scope, menu_name=menu, label=" ".join(filter(None, (
+                menu, "선택 구간" if scope=="segment" else "", "POS 항목 금액"))))
+            if scope == "segment":
+                dimension = goal["dimension"]
+                buckets = goal["buckets"]
+                if dimension not in ("weekday","hour") or not buckets or not all(
+                        type(n) is int and n in (range(1,8) if dimension=="weekday" else range(24)) for n in buckets):
+                    return None
+                result.update(dimension=dimension,buckets=buckets)
+            if "required_units" in goal:
+                count, needed, extra = (goal[k] for k in ("baseline_units","required_units","additional_units"))
+                if (not all(type(n) is int for n in (count,needed,extra)) or count<=0 or needed-count!=extra
+                        or not (needed-1)*base < target*count <= needed*base):
+                    return None
+                result.update(baseline_units=count,required_units=needed,additional_units=extra)
+        else:
+            result.update(scope="store", label={"net_amount":"순결제액","paid_amount":"결제액",
+                                                "refund_amount":"환불액"}[goal["field"]])
+        return result
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        return None
 
 
 def evidence(messages, *, legacy_v2=False, legacy_v3=False, privacy_context=None):
@@ -217,6 +252,13 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False, privacy_context=None
                         if not (legacy_v2 or legacy_v3) and view.get("retrieved_at"):
                             sources[key]["retrieved_at"]=view["retrieved_at"]
             if kind=="decision_options" and not (legacy_v2 or legacy_v3 or private or msg.get("confirmations")):
+                if view.get("sales_goal") or view.get("growth_goal"):
+                    # Keep an invalid snapshot distinct from a legacy question without a card.
+                    entry["decision_goal"] = _decision_goal(view, labels)
+                    if msg.get("created_at"):
+                        entry["observed_at"] = str(msg["created_at"])
+                elif view.get("item_scope") or view.get("menu") or (view.get("scope") or {}).get("dimension"):
+                    entry["decision_goal"] = None
                 # Derived figures are assumptions, not actual sales or external quotes.
                 sample = view.get("catalog_reference")
                 stat, stat_label = catalog_basis(sample)
@@ -245,6 +287,8 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False, privacy_context=None
                 for pos,(selected,option) in enumerate(owner_options(view),1):
                     text=" · ".join(clean(str(option[key])) for key in ("action","cost_or_risk","measure","stop_condition") if option.get(key))
                     if text and not any(label in text for label in labels if label):
+                        if selected:
+                            entry["selected_action"] = clean(option["action"])
                         label = "추천안" if selected else "검토안"
                         entry["text"]+=f"\n{label} {pos} (가설) {text}"
             source = GROUPS.get(kind) or (report_fields.SOURCES.get(kind) if not (legacy_v2 or legacy_v3) else None)
@@ -457,7 +501,7 @@ def compose(material):
     response = httpx.post("https://api.openai.com/v1/responses", timeout=httpx.Timeout(120, connect=5),
                           headers={"Authorization": f"Bearer {key}"},
                           json={"model": model, "store": False, "instructions": instructions,
-                                "reasoning": {"effort": "none"}, "input": json.dumps(ModelBoundary().minimize(model_input), ensure_ascii=False),
+                                "reasoning": {"effort": "none"}, "input": json.dumps(ModelBoundary().report_input(model_input), ensure_ascii=False),
                                 "text": {"format": {"type": "json_schema", "name": "merchant_report",
                                                     "schema": schema, "strict": True}}})
     response.raise_for_status()

@@ -304,10 +304,11 @@ class MerchantStage04Reads(unittest.TestCase):
                 requests.append(json)
                 self.assertNotIn("가상고객",str(json))
                 if len(requests)==1:
-                    self.assertEqual(json["tool_choice"]["name"],tool)
+                    self.assertIn(json.get("tool_choice"),(None,"auto"))
+                    self.assertIn(tool,{t["name"] for t in json["tools"]})
                     output=dict(type="function_call",name=tool,arguments="{}",call_id="lookup")
                 else:
-                    self.assertEqual(json["tool_choice"],"none")
+                    self.assertNotIsInstance(json.get("tool_choice"),dict)
                     output=dict(type="message",content=[dict(type="output_text",text='{"answer":"고객 조회","display_tools":[]}')])
                 return httpx.Response(200,json={"status":"completed","output":[output]},request=httpx.Request("POST",url))
             ctx=harness.ScreenContext(page="crm_customers",selected_customer_ref=ref)
@@ -327,8 +328,9 @@ class MerchantStage04Reads(unittest.TestCase):
             sessions._crm_display(self.conn,self.owner,session,[visible])
             self.assertNotIn(alias,visible["content"])
             self.assertEqual("가상고객 고객" in visible["content"],total==1)
-        self.assertIsNone(agent.merchant_required_read("고객 몇 명이야?",None,None))
-        self.assertEqual(agent.merchant_required_read("이 고객 방문 분석",ref,None),"store_customer_visit_analysis")
+        from eatlog_api.domains.ai import merchant_routing
+        self.assertIn("store_customer_overview",merchant_routing.route("고객 몇 명이야?", [], "auto").names)
+        self.assertIn("store_customer_visit_analysis",merchant_routing.route("이 고객 방문 분석", [], "auto",selected=ref).names)
 
     def test_crm_name_search_never_returns_name_or_contact(self):
         for _ in range(2):
@@ -417,13 +419,15 @@ class MerchantStage04Reads(unittest.TestCase):
     def test_short_followup_uses_last_verified_topic_only(self):
         history = [{"role": "user", "content": "웨이팅 몇팀잇어"},
                    {"role": "assistant", "content": "대기 현황입니다."}]
-        self.assertEqual(agent.merchant_followup_topic("저번주랑 비교해조", history), "waitlist")
-        self.assertIsNone(agent.merchant_followup_topic("예약과 비교해줘", history))
-        self.assertIsNone(agent.merchant_followup_topic("저번주랑 비교해줘", []))
-        refund_history = [{"role": "user", "content": "환불 빼면 얼마 남아?"}]
-        self.assertEqual(agent.merchant_followup_topic("저번주랑 비교해조", refund_history), "payments")
-        self.assertEqual(agent.merchant_required_read("저번주랑 비교해조", None, "payments"), "store_recorded_payments")
-        self.assertEqual(agent.merchant_required_read("평균 얼마씩 결제해?", uuid4(), None), "store_customer_payment_menu_analysis")
+        from eatlog_api.domains.ai.merchant_routing import route
+        q = "저번주랑 비교해조"
+        self.assertIn("queue", route(q, history, "auto").topics)
+        self.assertNotIn("queue", route("예약과 비교해줘",history,"auto").topics)
+        self.assertNotIn("queue", route(q, [], "auto").topics)
+        refund_history = [{"role":"user", "content":"환불 빼면 얼마 남아?"}]
+        self.assertIn("sales", route(q, refund_history,"auto").topics)
+        self.assertIn("store_recorded_payments",route(q,refund_history,"auto").names)
+        self.assertIn("store_customer_payment_menu_analysis",route("평균 얼마씩 결제해?",[],"auto",selected=uuid4()).names)
         self.assertTrue(agent.customer_target_changed("김민지 고객 결제 내역 알려줘"))
         self.assertTrue(agent.customer_target_changed("다른 고객 분석해줘"))
         self.assertFalse(agent.customer_target_changed("선택한 고객 방문은?"))

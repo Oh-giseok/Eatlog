@@ -41,6 +41,34 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(result["answer"], "확인했습니다.")
         return requests
 
+    def test_unknown_opener_has_no_default_read_and_can_expand(self):
+        for q in ("야", "저기요", "잠시만요"):
+            first, = self.capture(q)
+            self.assertEqual([tool["name"] for tool in first["tools"]], [routing.EXPAND])
+            self.assertIn(first.get("tool_choice"), (None, "auto"))
+        for prev in ("오늘 매출 얼마야?", "순대국 가격 올릴까?"):
+            history = [{"role":"user","content":prev},{"role":"assistant","content":"확인했습니다."}]
+            followup, = self.capture("야",history=history)
+            self.assertEqual([tool["name"] for tool in followup["tools"]], [routing.EXPAND])
+        first, second = self.capture("이쪽 좀 봐줘", expand={"areas":["booking","sales"]})
+        self.assertEqual(len(first["tools"]), 1)
+        self.assertTrue({"store_reservations","store_recorded_payments"} <= {t["name"] for t in second["tools"]})
+        direct, = self.capture("오늘 매장 현황 알려줘")
+        self.assertIn("store_today_operations", {t["name"] for t in direct["tools"]})
+
+    def test_model_can_replace_mistaken_shortlist_without_granting_access(self):
+        q = "예약 현황 보여줘"
+        first, second = self.capture(q,expand={"mode":"replace","areas":["sales"]})
+        self.assertIn("store_reservations",{t["name"] for t in first["tools"]})
+        tools = {t["name"] for t in second["tools"]}
+        self.assertIn("store_recorded_payments",tools)
+        self.assertFalse(tools & {"store_reservations","prepare_write_preview",routing.EXPAND})
+        self.assertIn(second.get("tool_choice"),(None,"auto"))
+        _, added = self.capture(q,expand={"mode":"add","areas":["sales"]})
+        self.assertTrue({"store_recorded_payments","store_reservations"} <= {t["name"] for t in added["tools"]})
+        self.assertIsNone(routing.expansion('{"mode":"force","areas":["sales"]}'))
+        self.assertIsNone(routing.expansion('{"mode":"replace","areas":["sales"],"store_id":1}'))
+
     def test_one_pass_greeting_and_no_auto_rewrite(self):
         for mode in ("auto", "creative", "strategy", "analysis"):
             request, = self.capture("안녕하세요!", mode=mode)
@@ -85,6 +113,42 @@ class MerchantRoutingTests(unittest.TestCase):
         detail = {"store_visit_orders","store_order_detail"}
         self.assertFalse(names & detail)
         self.assertTrue(detail <= {t["name"] for t in second["tools"]})
+
+    def test_expansion_for_partial_coverage_keeps_private_detail_out(self):
+        first, second = self.capture("예약 현황 보여줘", {"areas":["decision"]})
+        self.assertIn(routing.EXPAND, {t["name"] for t in first["tools"]})
+        names = {t["name"] for t in second["tools"]}
+        self.assertTrue({"store_reservations","store_recorded_payments",routing.business_decision.TOOL} <= names)
+        self.assertTrue({"store_daily_report","store_sales_summary","store_visit_comparison"} <= names)
+        self.assertIn("Do not allocate refunds to menu items",second["instructions"])
+        self.assertFalse(names & {"store_current_visitor_people","store_visit_orders","store_order_detail",
+                                  "prepare_write_preview",routing.EXPAND})
+
+    def test_compound_request_can_plan_without_assuming_advice(self):
+        plan = routing.route("매출과 후기 현황 알려줘", [], "auto")
+        self.assertTrue({"store_recorded_payments","store_reviews",routing.business_decision.TOOL} <= plan.names)
+        self.assertNotIn("store_current_visitor_people",plan.names)
+        self.assertFalse(plan.sales_window)
+        self.assertNotIsInstance(self.capture("주중 손님 유치에 전체 할인은 어떨까?")[0].get("tool_choice"), dict)
+        wire = self.capture("주중 할인과 직원 채용 중 어떤 선택이 유리할까?")[0]
+        self.assertIn(routing.business_decision.TOOL,{tool["name"] for tool in wire["tools"]})
+        self.assertNotIsInstance(wire.get("tool_choice"),dict)
+
+    def test_remaining_evidence_choice_is_limited_to_outstanding_reads(self):
+        from types import SimpleNamespace
+        pending = ["store_today_operations","store_current_seats"]
+        decision = SimpleNamespace(reads=lambda available:[n for n in pending if n in available],
+                                   needs_market=lambda:False, revisions=0)
+        payload = dict(tools=[{"name":n} for n in [*pending,"store_customer","prepare_write_preview"]])
+        budget = routing.harness.Budget()
+        agent._plan_evidence(payload,decision,False,False,0,4,budget)
+        self.assertEqual(payload["tool_choice"],"required")
+        self.assertEqual([t["name"] for t in agent._decision_tools(payload)],pending)
+        pending.pop()
+        agent._plan_evidence(payload,decision,False,False,1,4,budget)
+        self.assertEqual(payload["tool_choice"]["name"],pending[0])
+        agent._plan_evidence(payload,decision,False,False,2,4,budget)
+        self.assertEqual(payload["tool_choice"],"none")
 
     def test_batched_evidence_reaches_final_request_without_another_selection(self):
         self._growth_turn(False)
@@ -173,6 +237,10 @@ class MerchantRoutingTests(unittest.TestCase):
                 store_pos_report={**pos,**changes}))
         facts=dict(growth_goal=goal())
         self.assertEqual(facts["growth_goal"]["target"],"2340000")
+        self.assertIn("초과",facts["growth_goal"]["execution"]["order_target_relation"])
+        exact = goal(orders_by_status={"paid":10})["execution"]
+        self.assertEqual(exact["extra_orders_if_net_per_order_fixed"],3)
+        self.assertEqual(exact["order_target_relation"],"목표와 일치")
         combined = facts["growth_goal"]["execution"]["combined_case"]
         self.assertEqual(combined["extra_orders"],1)
         self.assertEqual(combined["extra_krw_per_order"],35000)
@@ -291,7 +359,7 @@ class MerchantRoutingTests(unittest.TestCase):
     def test_wrong_period_or_mixed_request_keeps_options(self):
         from datetime import date
         for question in ("오늘 매출 알려줘", "오늘 매출과 환불 추이 분석해줘", "오늘 매출 확인하고 PDF 저장"):
-            plan = routing.route(question, [], "auto", "merchant_data", preferred=None, selected=None, roster=False)
+            plan = routing.route(question, [], "auto")
             self.assertFalse(plan.covers_sales("store_recorded_payments", {}, {
                 "status":"ok","current":[],"period":{"start_date":"2026-06-01","end_date":"2026-06-07"}
             }, date(2026,6,7)))
@@ -325,8 +393,19 @@ class MerchantRoutingTests(unittest.TestCase):
 
     def test_greeting_and_unrecognized_followup(self):
         self.assertFalse(self.capture("안녕")[0]["tools"])
-        self.assertIsNone(routing.route("그건?", [{}], "auto", "general",
-                                        preferred=None, selected=None, roster=False))
+        first = self.capture("그건?",history=[{"role":"assistant","content":"다시 확인할까요?"}])[0]
+        self.assertIn(routing.EXPAND, {t["name"] for t in first["tools"]})
+        self.assertNotIsInstance(first.get("tool_choice"), dict)
+
+    def test_shortlist_never_forces_a_first_read(self):
+        for q, name, limit in (("오늘 예약 몇 건이야?", "store_reservations", 20),
+                               ("오늘 매출 얼마야?", "store_recorded_payments", 13),
+                               ("지금 웨이팅 몇 팀이야?", "store_current_waiting", 17),
+                               ("미결제 주문 보여줘", "store_unsettled_orders", 26)):
+            first, = self.capture(q)
+            self.assertIn(first.get("tool_choice"), (None, "auto"))
+            self.assertLessEqual(len(first["tools"]), limit)
+            self.assertTrue({name,routing.EXPAND} <= {t["name"] for t in first["tools"]})
 
     def test_incomplete_task_retains_full_context(self):
         history = [{"role":"assistant","content":"필수 정보가 필요합니다.",
@@ -338,8 +417,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertIn("Previous scoped fields", request["instructions"])
 
     def test_preview_schema_and_final_turn_budget(self):
-        plan = routing.route("전화 예약을 등록해줘", [], "prepare", "merchant_data",
-                             preferred=None, selected=None, roster=False)
+        plan = routing.route("전화 예약을 등록해줘", [], "prepare")
         preview = {"name":"prepare_write_preview","parameters":{"required":["request"]}}
         payload = {"tools":[preview, {"name":"store_reviews"}]}
         self.assertEqual(plan.select(payload, can_expand=False), [preview])

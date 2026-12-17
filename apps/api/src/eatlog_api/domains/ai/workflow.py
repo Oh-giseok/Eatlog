@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ... import auth
 from .. import store_campaigns
-from . import merchant_records, write_preview
+from . import merchant_records, write_preview, report_fields
 
 
 class CampaignInput(BaseModel):
@@ -123,7 +123,7 @@ def campaign_draft(message,history,account,store,purpose,*,structured=False):
     if purpose in ("advice","no_write"):
         return None
     if offer is not None and purpose=="prepare" and not re.search("발급|지급|공개|삭제|취소",message):
-        if not offer or offer.get("blocked") or offer.get("scope")=="review":
+        if not offer or offer.get("blocked") or offer.get("prerequisite") or offer.get("scope")=="review":
             return result("실행할 수 있는 대안 번호와 조건을 다시 확인해 주세요. 변경한 내용은 없습니다.")
         if offer.get("trial_discount") or "%" in offer["action"]:
             return result("정률 할인은 쿠폰으로 등록할 수 없어요. 정액 할인 금액과 최소 결제액을 알려 주세요.")
@@ -168,20 +168,13 @@ def periods(today):
     first=today.replace(day=1)
     end=first-timedelta(days=1)
     prev=end.replace(day=1)
-    return [("지난달 전체",prev,end),("이번 달 진행 중",first,today),
-            ("지난달 같은 일수",prev,prev.replace(day=min(today.day,end.day)))]
+    return [(report_fields.CALENDAR_LABELS[0],prev,end),(report_fields.CALENDAR_LABELS[1],first,today),
+            (report_fields.CALENDAR_LABELS[2],prev,prev.replace(day=min(today.day,end.day)))]
 
 
-def month_comparison(message,account,store,today):
+def calendar_comparison(account, store, today, budget, *, orders, visits):
     from . import audit, harness, read_views
-    s=re.sub(r"\s+","",message)
-    if not (re.search("지난달|전월|저번달",s) and re.search("이번달|금월|이달",s)
-            and re.search("매출|결제액|순결제",s) and re.search("비교|대비|차이",s)):
-        return None
-    # Defer specific filters, exports and further actions to the normal planner.
-    if re.search("메뉴별|고객별|보고서|저장|외부|원인|전략|추천|대안|캠페인|쿠폰|주말|평일|요일별",s):
-        return None
-    budget=harness.Budget()
+    include_orders, include_visits = orders, visits
     views,used,lines=[],[],[]
     ledger=audit.current()
     def read(name,params,label):
@@ -234,8 +227,8 @@ def month_comparison(message,account,store,today):
                 for title,key in zip(("결제","환불","순결제"),("paid_amount","refund_amount","net_amount")))
         if not totals:
             line+=" · 결제·환불 기록 없음"
-        if index<2 and re.search("시간대|주문|판매량|방문|인원",s):
-            if re.search("주문|판매량|시간대",s):
+        if index<2 and (include_orders or include_visits):
+            if include_orders:
                 segments=read("store_pos_segments",{**params,"dimension":"hour"},label)["segments"]
                 if segments:
                     orders=sum(int(r["orders"]) for r in segments)
@@ -246,7 +239,7 @@ def month_comparison(message,account,store,today):
                     line+=f" · 주문 {orders:,}건"+peak(segments,"orders","bucket","건")+f" / 판매 {amount}개"
                 else:
                     line+=" · 주문 기록 없음"
-            if re.search("방문|인원|손님",s):
+            if include_visits:
                 visits=read("store_operations_report",params,label)
                 line+=f" · 방문 {visits['visit_count']:,}건 / {visits['guest_count']:,}명" if visits["visit_count"] else " · 방문 기록 없음"
                 line+=peak(visits.get("hourly_arrivals",[]),"guest_count","hour","명")

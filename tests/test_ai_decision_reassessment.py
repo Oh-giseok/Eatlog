@@ -23,7 +23,8 @@ class Reassessment(unittest.TestCase):
                         alternatives=[dict(PILOT,action="현재 가격 유지"),dict(PILOT,scope="review",action="구성 평가")])
         self.assertEqual([a["scope"] for a in result["alternatives_as_hypotheses"]],["baseline","review"])
         self.assertEqual(b.selectable(result),[0,1,2])
-        self.assertEqual(b.match_step(result,1,"review"),2)
+        self.assertEqual(b.match_step(result,1,"review"),0)  # Never infer a different choice.
+        self.assertEqual(b.match_step(result,2,"review"),2)
         self.assertEqual(b.match_step(result,2,"defer"),0)
         self.assertEqual(b.match_step(result,2,"pilot"),0)
         self.assertEqual(b.match_step(result,0,"review"),0)
@@ -122,7 +123,10 @@ class Reassessment(unittest.TestCase):
                             unit_cost="8만원",new_unit_cost=cost)
         cheap, expensive = run("6만원"),run("19만원")
         self.assertIsNone(cheap["validation"]["recommended_trial"])
-        self.assertNotIn(2, b.selectable(expensive))
+        self.assertIn(2, b.selectable(expensive))
+        self.assertIn("84개", b.choice_view(expensive)["options"][1]["cost_or_risk"])
+        gaps = b.reasoning_input(expensive)["economic_analysis"][-1]["result"]["tradeoffs"]
+        self.assertTrue(any(gap.get("goals_diverge") for gap in gaps))
         b.resolve_choice(cheap,2,"제한 시험")
         self.assertEqual(cheap["validation"]["recommended_trial"],PILOT["action"])
         self.assertEqual(cheap["action_plan"]["volume_buffer"],3)
@@ -161,8 +165,12 @@ class Reassessment(unittest.TestCase):
         b.resolve_choice(out,3,"둘째 시험")
         self.assertEqual(out["validation"]["recommended_trial"],"둘째 시험")
         self.assertIn("첫 시험",out["validation"]["reconsidered"])
-        with self.assertRaises(ValueError):
-            b.resolve_choice(out,2,"차단된 대안")
+        b.resolve_choice(out,2,"수요 증가를 검증하는 조건부 시험")
+        self.assertIn("40개",out["action_plan"]["success"])
+        self.assertIn("40개",b.choice_view(out)["options"][1]["prerequisite"])
+        from eatlog_api.domains.ai import workflow
+        history = [dict(role="assistant",read_views=[b.choice_view(out)])]
+        self.assertFalse(workflow.campaign_draft("1안으로 쿠폰 만들어줘",history,None,None,"prepare")["read_views"])
         self.assertEqual(b.reasoning_input(out)["validation"]["conflicting_metrics"],["지표"])
         stages=[s["result"] for s in out["economic_analysis"]]
         self.assertTrue(stages[0]["market_uncertain"])
@@ -181,6 +189,37 @@ class Reassessment(unittest.TestCase):
             row=next(r for r in result["alternatives_as_hypotheses"] if r["scope"]=="pilot")
             self.assertEqual(row["incremental_units_to_cover_cost"],6)
             self.assertEqual(row["coupon_exposure"]["new_orders_to_cover_fixed_only"],6)
+
+    def test_market_sample_is_context_not_a_price_ceiling(self):
+        for explicit in (True, False):
+            trial = dict(PILOT,trial_price="16000원")
+            if not explicit:
+                trial.pop("scope")
+            plan=b.DecisionPlan(goal="수익",proposal="가격 실험",menu_name="강습권",
+                                market_basis="local_offer",price_question="raise",proposed_price="16000원",
+                                alternatives=[BASE,trial])
+            d=b.Decision(plan,"16000원으로 시험하려면?",[])
+            d.observe(b.MENU,dict(status="ok",menus=[dict(name="강습권",price=12000,currency="KRW",is_active=True)]))
+            d.observe(b.POS,dict(status="ok",popular_menu=[dict(name="강습권",quantity=12,currency="KRW")]))
+            d.benchmark=dict(own=12000,high=13000,rows=[dict(price=12500),dict(price=13000)])
+            out=d.evaluate()
+            model=b.reasoning_input(out)
+            self.assertEqual(model["market_limit"],"proposal_above_sample")
+            self.assertIn(trial["action"],model["economic_analysis"][5]["result"]["above_sample"])
+            self.assertEqual(model["selectable_options"],[0,1,2])
+            self.assertIsNone(out["validation"]["recommended_trial"])
+            b.resolve_choice(out,2,"구성 차이를 설명할 수 있을 때만 시험")
+            self.assertEqual(out["action_plan"]["volume_buffer"],3)
+            b.resolve_choice(out,0,"수요 근거 부족")
+            self.assertIsNone(out["action_plan"])
+
+    def test_loss_is_not_selectable_but_its_calculation_survives(self):
+        out=evaluate("900원 원가 1200원",unit_cost="1200원",
+                     alternatives=[BASE,dict(PILOT,trial_price="900원")])
+        self.assertEqual(b.metrics.answer_values(out)["trial_2.effective_price"],"900원")
+        self.assertNotIn(2,b.selectable(out))
+        with self.assertRaises(ValueError):
+            b.resolve_choice(out,2,"손실이 발생하는 시험")
 
     def test_payback_horizon(self):
         option=dict(PILOT,investment="120만원",periodic_cash="10만원",comparison_period="월")

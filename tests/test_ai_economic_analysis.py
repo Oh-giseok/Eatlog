@@ -68,6 +68,19 @@ class PromotionTests(unittest.TestCase):
         self.assertNotIn("contribution_scenario",result["choice_and_behavior"][1])
         self.assertFalse(economy.PromotionAnalysis("평일 판촉").observations)
 
+    def test_promotion_compares_every_threshold_without_ranking_strategies(self):
+        text = ("평일 전체 고객 10% 할인 또는 20% 할인 또는 증정. 객단가 15000원, 고객당 변동비 6000원, "
+                "기존 고객 40명, 추가 고정비 0원, 증정 원가 1000원")
+        result = economy.PromotionAnalysis(text).evaluate()
+        rows = result["choice_and_behavior"]
+        self.assertEqual([row["contribution_scenario"]["required"] for row in rows[1:]], [48,60,45])
+        self.assertEqual([row["extra_customers_above_lowest_floor"] for row in rows[1:]], [3,15,0])
+        self.assertNotIn("threshold_comparison",result)
+        self.assertFalse(any("response_hypothesis" in row or "decision" in row for row in rows))
+        open_goal = economy.PromotionAnalysis("평일 고객 유치 전략").evaluate()
+        self.assertEqual(open_goal["choice_and_behavior"],[{"option":"현행 유지","role":"비교 기준"}])
+        self.assertNotIn("대안 수정 필요",str(open_goal))
+
     def test_no_feasible_discount_is_flagged(self):
         analysis=economy.PromotionAnalysis("평일 전체 고객 30% 할인. 객단가 15000원, 고객당 변동비 6000원, "
             "기존 고객 40명, 추가 고정비 0원, 행사 기간 수용 인원 60명")
@@ -109,14 +122,14 @@ class PromotionTests(unittest.TestCase):
             body=kwargs["json"]
             offered={tool["name"] for tool in body["tools"]}
             self.assertNotIn("prepare_write_preview",offered)
-            choice=body["tool_choice"]
-            if isinstance(choice,dict):
-                name=choice["name"]
+            self.assertIn(body.get("tool_choice"), (None,"auto"))
+            if len(steps)<2:
+                name=[economy.DAILY,"store_menu_settings"][len(steps)]
+                self.assertIn(name,offered)
                 steps.append(name)
                 out={"type":"function_call","name":name,"call_id":name,
                      "arguments":json.dumps({"period_days":30} if name==economy.DAILY else {})}
             else:
-                self.assertEqual(choice,"none")
                 assessment=json.loads(body["input"][-1]["output"])["promotion_analysis"]
                 self.assertEqual(assessment["demand"]["weekday"]["guests"],7)
                 out={"type":"message","content":[{"type":"output_text","text":

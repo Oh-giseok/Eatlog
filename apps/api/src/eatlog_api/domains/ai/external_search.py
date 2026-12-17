@@ -163,7 +163,7 @@ def plan_terms(concepts, purpose, recent, defaults):
     return (purpose, recent, terms)
 
 
-def rerank(sources, purpose, terms, today, recent, *, excluded=None):
+def rerank(sources, purpose, terms, today, recent, *, excluded=None, verified_periods=()):
     from difflib import SequenceMatcher
     ranked = []
     for rank, source in enumerate(sources, 1):
@@ -203,7 +203,7 @@ def rerank(sources, purpose, terms, today, recent, *, excluded=None):
             if excluded:
                 excluded(rank, source, "publication_date")
             continue
-        if recent and not published and not re.search(r"(?<!\d)"+str(today.year)+r"(?!\d)",body):
+        if recent and not published and id(source) not in verified_periods and not re.search(r"(?<!\d)"+str(today.year)+r"(?!\d)",body):
             if excluded:
                 excluded(rank, source, "undated")
             continue
@@ -380,7 +380,7 @@ def _fetch_once(topic, terms, transport, run):
                                    selection=public_provider.options(plan, run))
     run.signature = frozenset((s["url"], s["excerpt"]) for row in rows if (s := public_source(row)))
     if plan:
-        regions = [w for w in plan.must if w.endswith("역") or w == plan.area]
+        regions = [w for w in plan.must if w.endswith("역") or w == plan.area or w in plan.places]
         run.region_missing = bool(regions) and not any(
             all(w in str(row.get("title")) + str(row.get("content")) for w in regions) for row in rows)
         rows = _evidence_windows(rows, plan, today, run, transport)
@@ -441,8 +441,16 @@ def _fetch_once(topic, terms, transport, run):
     candidates = [s for _,s in sorted(ranked,key=lambda pair:pair[0],reverse=True)]
     if plan:
         # Apply hard gates before fuzzy duplicate removal or provider ranking.
-        candidates.sort(key=lambda s: len(research_loop.coverage(plan, [s], today)[1]))
-        return rerank(candidates, purpose, (), today, recent, excluded=excluded)
+        # A validated reference month can cross a calendar year. A year substring
+        # is weaker than assess() and must not veto that specific excerpt.
+        scores, dated = {}, set()
+        for source in candidates:
+            direct = [goal for goal in goals if research_evidence.assess(goal, source, today)[0] == "직접 근거"]
+            scores[id(source)] = len(direct)
+            if any(goal.fresh and not goal.period for goal in direct):
+                dated.add(id(source))
+        candidates.sort(key=lambda s: -scores[id(s)])
+        return rerank(candidates, purpose, (), today, recent, excluded=excluded, verified_periods=dated)
     return rerank(candidates,purpose,terms,today,recent) if planned else candidates
 
 
@@ -533,7 +541,7 @@ def search(account_id, store_id, topic, terms=()):
                 return {**unavailable,"cause":"not_run"} if isinstance(terms,research_evidence.Plan) else unavailable
             if planned and not terms.query(topic.value, PURPOSES, CONCEPTS, today):
                 run.record("blocked", reason=terms.diagnostics or ("query:missing_or_invalid",))
-                return {**unavailable, "cause":"missing_public_subject"}
+                return {**unavailable, "cause":"missing_public_subject", "search_stage":"before_http"}
             with _lock:
                 hit = _cache.get(cache_key)
                 if hit and hit[0] > time.monotonic():
@@ -550,6 +558,10 @@ def search(account_id, store_id, topic, terms=()):
         except SearchUnavailable as exc:
             _log.info("Public research unavailable cause=%s", exc.category)
             progress.emit(TOOL, "failed")
+            if planned and run.calls:
+                unavailable = {**unavailable, "search_stage":"provider_requested"}
+                if gaps := run.gaps():
+                    unavailable["evidence_gaps"] = gaps
             if run.undated_or_stale and exc.category in ("empty", "insufficient", "no_official"):
                 return {**unavailable, "cause":"insufficient", "indirect_only":len(run.undated_or_stale)}
             return {**unavailable,"cause":exc.category}
@@ -587,6 +599,8 @@ def search(account_id, store_id, topic, terms=()):
                     if research_evidence.assess(goal, s, today)[0] == "직접 근거"]}
                 for key, goal in research_loop.tasks(terms).items()]
         if missing:
+            if gaps := run.gaps(missing):
+                result["evidence_gaps"] = gaps
             result["coverage"] = "partial"
             result["missing_tasks"] = missing
             if terms.metrics and not terms.parts:
@@ -633,9 +647,11 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citati
     if result.get("category_basis"):
         lines.append(f"매장 고유 메뉴라 같은 메뉴가 아닌 공개 자료의 일반 {result['category_basis']} 가격과 비교했습니다. "
                      "구성·용량 차이는 반영하지 못했습니다.")
+    rejected_locations = set()
     for line in claim_lines(answer):
         if result.get("location_unverified") and re.search(
                 r"직접\s*경쟁|경쟁\s*(?:점|업체|매장)|도보|반경|\d+\s*(?:km|m\b|미터)",line,re.I):
+            rejected_locations.update(url.rstrip(".,") for url in re.findall(r'https?://[^\s<>\[\]()"]+',line))
             continue
         if any(metric in re.sub(r"\s+","",line) for metric in [*missing,*conflicts]):
             continue
@@ -681,7 +697,8 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citati
             return "\n".join(lines).strip(), None
         # V107(2026-12-17): 검증을 통과한 가격 자료가 있는데 모델 문장이 대조에서 모두 떨어지면
         # 근거가 사라지고 '확인하지 못했다'만 남는다. 서버가 가격이 있는 발췌를 직접 붙인다(모델 주장은 붙이지 않는다).
-        priced = price_excerpts(sources.values())
+        # Don't reattach a citation to a rejected distance or direct-competitor claim.
+        priced = price_excerpts(src for url, src in sources.items() if url not in rejected_locations)
         if priced:
             lines = tidy_lines(lines)
             lines.append("주변 공개 가격 자료(검색 발췌 · 같은 구성·용량인지는 별도 확인 필요)")
@@ -690,6 +707,8 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citati
                 lines.append(f"· “{snippet}” — {src['title']}{posted}")
                 used[src["url"]] = src
             return "\n".join(lines).strip(), {**view, "data":list(used.values())}
+        if rejected_locations:
+            return "\n".join(lines).strip(), None
         # Retain one actual excerpt when a model omitted citations. Never attach a
         # search result to a rejected claim or forward a rejected assertion.
         if (not re.search("공개|조사|검색|참고|자료|근거|사례",answer)
@@ -741,10 +760,57 @@ def tidy_lines(lines):
     return tidy
 
 
+def retain_cited_lines(answer, sources):
+    """Final allowlist check after grounding. Reject the claim with its link."""
+    allowed = {source["url"] for source in sources}
+
+    def supported(line):
+        return all(url.rstrip(".,") in allowed
+                   for url in re.findall(r'https?://[^\s<>\[\]()"]+', line, re.I))
+
+    if supported(answer):
+        return answer
+    kept = []
+    for line in answer.splitlines():
+        if supported(line):
+            kept.append(line)
+        else:
+            # A standalone link following punctuation still belongs to its claim.
+            parts = re.split(r'(?<=[.!?])\s+(?!\s*https?://)', line, flags=re.I)
+            remaining = " ".join(part for part in parts if supported(part))
+            if remaining:
+                kept.append(remaining)
+    return "\n".join(kept).strip() or "요청한 외부 근거를 확인하지 못했습니다."
+
+
 def claim_lines(answer):
     # Keep a trailing source URL attached to its own sentence.
     for paragraph in answer.splitlines():
         yield from re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*))\s+(?!https?://)|(?<=이며)\s+(?=주변|외부|경쟁|타사)|(?<=이고)\s+(?=주변|외부|경쟁|타사)|(?<=,)\s+(?=주변|외부|경쟁|타사)",paragraph)
+
+
+def sentence_changes(before, after):
+    """Count edits without persisting text, hashes, or customer identifiers."""
+    from difflib import SequenceMatcher
+    def lines(text):
+        return [line.strip() for line in claim_lines(text) if line.strip()]
+    counts = dict(kept=0, changed=0, removed=0, added=0)
+    for op, i, j, k, l in SequenceMatcher(None, lines(before), lines(after), autojunk=False).get_opcodes():
+        common = min(j-i, l-k)
+        counts["kept" if op=="equal" else "changed"] += common
+        counts["removed"] += j-i-common
+        counts["added"] += l-k-common
+    return counts
+
+
+def _decision_statements(paragraph):
+    for line in claim_lines(paragraph):
+        # Split independent clauses only when a market claim needs validation.
+        # Never detach a link from the statement it purports to support.
+        if research_evidence._external_claim(line) and not re.search(r"https?://|www\.|〔출처|\[\d+\]", line):
+            yield from re.split(r"[;；]\s+", line)
+        else:
+            yield line
 
 
 def _decision_evidence(answer, facts, views):
@@ -754,12 +820,15 @@ def _decision_evidence(answer, facts, views):
         if not paragraph.strip():
             yield None
             continue
-        for line in claim_lines(paragraph):
+        for line in _decision_statements(paragraph):
             if not line.strip():
                 continue
+            # Keep gaps visible to the dependency check even if a validator
+            # rejects the whole observation before yielding a claim.
             parts = research_evidence.local_clauses(line, facts, views, scoped=scoped)
             if not parts:
                 scoped = False
+                yield research_evidence.Claim(line, "UNVERIFIED", (), False)
             for part in parts:
                 if isinstance(part, research_evidence.Claim) and "catalog_reference" in part.dependencies:
                     scoped = True
@@ -790,7 +859,7 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
     kept = []
     lost_context = False
     explained = False
-    decision = mixed and bool(facts)
+    decision = mixed and facts is not None
     parts = _decision_evidence(answer, facts, views) if decision else claim_lines(answer)
     paragraphs = [[]]
     for line in parts:
@@ -803,13 +872,13 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
         if not line or re.search(r"https?://|www\.|〔출처|\[\d+\]",line):
             lost_context |= bool(line)
             continue
-        if (lost_context or not kept) and re.match(r"^(?:이는|이것은|이 수치는|이 금액은|해당 수치는)\s",line):
+        if not verified and (lost_context or not kept) and re.match(r"^(?:이는|이것은|이 수치는|이 금액은|해당 수치는)\s",line):
             continue
-        if (decision and not verified and not re.search(r"\d|[%％]",line)
-                and not research_evidence._external_claim(line)):
-            # Verification of an unrelated web source cannot veto qualitative advice.
-            verified = research_evidence.Claim(line,"HYPOTHESIS",(),True)
-        claim = verified or research_evidence.local_claim(line,views)
+        if decision and not verified and not re.search(r"\d|[%％]",line) and not research_evidence._external_claim(line):
+            # Only evidence claims require grounding. Do not classify advice by tone.
+            claim = research_evidence.Claim(line,"HYPOTHESIS",(),True)
+        else:
+            claim = verified or research_evidence.local_claim(line,views)
         if not claim.admissible:
             lost_context = True
             continue
@@ -823,13 +892,13 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
             if claim.kind != "INTERNAL_FACT":
                 continue
             line = re.sub(r"(?:이며|이고|하며)$","",line.rstrip(",，")).rstrip()+"입니다."
-        if line not in kept and line != notice:
+        if (decision or line not in kept) and line != notice:
             kept.append(line)
             paragraphs[-1].append(line)
             explained |= claim.kind == "LIMITATION" and "external_public_search" in claim.dependencies
             lost_context = False
     # Preserve model paragraphs whenever verification did not change the text.
-    original = [part.strip() for part in claim_lines(answer) if part.strip()]
+    original = [part.strip() for part in (_decision_statements(answer) if decision else claim_lines(answer)) if part.strip()]
     body = answer.strip() if kept == original else "\n".join(kept)
     if decision and kept != original:
         body = "\n\n".join(" ".join(lines) for lines in paragraphs if lines)

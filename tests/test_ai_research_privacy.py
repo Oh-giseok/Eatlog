@@ -34,6 +34,86 @@ class ResearchPrivacy(unittest.TestCase):
         self.sent.append(body)
         return body
 
+    def test_tavily_final_guard_rechecks_mutated_query_and_returned_urls(self):
+        def receive(request):
+            self.inspect(request)
+            return httpx.Response(200, json={"results":[]})
+        transport = httpx.MockTransport(receive)
+        body = dict(query="원두 시장", search_depth="basic", max_results=5, include_answer=False,
+                    include_raw_content=False, auto_parameters=False)
+        with research_loop.scope() as run:
+            for extra in ("김가상 고객", "010-4444-5555", "０１０-４４４４-５５５５", "가상대로 999",
+                          "person@example.invalid", "인물_abcdef123456", str(uuid4()), "매출 99887766원"):
+                with self.subTest(extra=extra), self.assertRaises(provider.SearchUnavailable):
+                    provider._post("search", dict(body, query="원두 "+extra), run, transport, True)
+            self.assertEqual((len(self.sent), run.calls, run.credits), (0, 0, 0))
+            provider._post("search", body, run, transport, True)
+            extract = dict(format="text", extract_depth="basic", include_usage=True)
+            good = "https://data.go.kr/research/doc"
+            run.public_links.add(good)
+            for suffix in ("010-4444-5555", "invite/hidden-invite", "user%40x", str(uuid4()),
+                           "x?email=person@example.invalid"):
+                url = "https://data.go.kr/"+suffix
+                run.public_links.add(url)
+                with self.subTest(suffix=suffix), self.assertRaises(provider.SearchUnavailable):
+                    provider._post("extract", dict(extract, urls=[good,url]), run, transport, True)
+            self.assertEqual((len(self.sent), run.extracts, run.credits), (1, 0, 1))
+            provider._post("extract", dict(extract, urls=[good]), run, transport, True)
+            self.assertEqual([body, dict(extract, urls=[good])], self.sent)
+
+    def test_measure_qualifiers_are_not_compound_identities(self):
+        from eatlog_api.domains.ai import research_evidence as ev
+        for msg, concepts, required, kind, subject in [
+            ("한국은행 소비자심리지수 최신 발표일과 기준월을 검색해줘",
+             ["소비자심리지수","최신 발표","발표일","기준월"],["한국은행 소비자심리지수"],"statistics","소비자심리지수"),
+            ("서빙로봇 렌탈 비용을 검색해줘",["서빙로봇","렌탈"],["서빙로봇 렌탈 비용"],"offer","서빙로봇"),
+            ("서빙로봇 월 렌탈료와 약정 기간을 조사",["서빙로봇","약정 기간"],["서빙로봇","약정 기간"],"offer","서빙로봇")]:
+            plan=ev.build(msg,concepts,required,kind,True,(),search.CONCEPTS)
+            self.assertFalse(plan.blocked)
+            self.assertEqual(plan.metrics or plan.must,(subject,))
+            if "약정" in msg:
+                self.assertIn("contract",plan.requirements)
+            if kind=="statistics":
+                self.assertIn("한국은행",plan.publishers)
+        private=ev.build("김가상 렌탈 비용",[],["김가상 렌탈 비용"],"offer",True,(),search.CONCEPTS)
+        self.assertTrue(private.blocked)
+
+    def test_location_and_equipment_requirements_survive_through_egress(self):
+        from datetime import date
+        from eatlog_api.domains.ai import research_evidence as ev
+        today = date(2026,12,17)
+        for field, expected in (("광교중앙역에서 커피", "광교중앙역"), ("수원시청역 인근 순대국", "수원시청역")):
+            plan = ev.build(field+" 시세", [field],[field],"offer", True, (), search.CONCEPTS)
+            query = plan.query("",search.PURPOSES,search.CONCEPTS,today)
+            self.assertTrue(provider._public_query(query))
+            self.assertIn(expected,query)
+            self.assertIn(field.split()[-1],query)
+            self.assertFalse(provider._public_query(query+" 김가상"))
+        plan = ev.build("서빙로봇 구매비와 월 유지비, 약정 기간과 월 렌탈료 조사",
+                        ["서빙로봇"],["서빙로봇"],"case",True,(),search.CONCEPTS)
+        tasks = research_loop.tasks(plan)
+        for key,term in (("monthly","약정 기간"),("cost","구매 비용"),("maintenance","유지비")):
+            query = tasks[key].query("",search.PURPOSES,search.CONCEPTS,today)
+            self.assertTrue(provider._public_query(query))
+            self.assertIn(term,query)
+        from test_ai_research_scopes import Scopes, row
+        dispatcher = Scopes()
+        docs = ["서빙로봇 구매 가격 150만원","서빙로봇 월 유지비 2만원","서빙로봇 월 임대료 5만원 약정 기간 36개월"]
+        result = dispatcher.dispatch("서빙로봇 구매비와 월 유지비, 약정 기간과 월 렌탈료 조사",
+            dict(purpose="case", required_entities=["서빙로봇"]),
+            [[row(text,key)] for text,key in zip(docs,"abc",strict=True)])
+        self.assertEqual(result["status"],"ok")
+        self.assertFalse(result.get("missing_tasks"))
+        self.assertEqual(len(dispatcher.queries),3)
+        self.assertFalse(ev.claim_supported("약정 기간 24개월",docs[-1]))
+        args = harness.PublicResearchRequest(required_entities=["별빛기술 냉장설비"],product_label="별빛기술")
+        local = ev.plan_request('제품명 "별빛기술" 냉장설비 월 렌탈 비용',args,(),search.CONCEPTS)
+        query = local.query("",search.PURPOSES,search.CONCEPTS,today)
+        self.assertTrue(provider._public_query(query))
+        self.assertIn("냉장설비", query)
+        self.assertNotIn("별빛기술", query)
+        self.assertTrue(local.product_digest)
+
     def test_direct_egress_refuses_unsafe_fields_before_charging(self):
         with research_loop.scope() as run:
             for depth in ("basic","advanced"):

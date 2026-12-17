@@ -446,7 +446,13 @@ def structure(report, turns, topics, overview, material):
     report["quality_review"] = {"turns":coverage,"retained_passages":len(editorial)}
     if "결제" in topics or any(m["source"] == "일별 운영 집계" for m in metrics):
         daily_overview(report)
-    apply_growth_goal(report, turns)
+    if turns:
+        message = turns[-1][0]
+        entry = material["conversation"][message-1]
+        action = entry.get("selected_action")
+        if action and not NUMBER.search(action) and action not in report["summary"] and "[생략]" not in action:
+            report["summary"] = "추천안 · " + action + "\n" + report["summary"]
+    apply_growth_goal(report, turns, material)
     organize_actions(report)
     validate(report)
 
@@ -469,9 +475,54 @@ def calendar_span(metric):
     return zone, tuple(sorted(p.items()))
 
 
-def apply_growth_goal(report, turns):
+def apply_growth_goal(report, turns, material=None):
     """Keep a requested relative change separate from observations and forecasts."""
     report.pop("growth_goal", None)
+    if material and turns:
+        for message, request, _ in reversed(turns):
+            entry = material["conversation"][message-1]
+            if "decision_goal" in entry:
+                saved = entry["decision_goal"]
+                if not saved:
+                    return
+                from .conversation_reports import period_bounds
+                from .report_analysis import annotate
+                goal = {**saved, "message":message}
+                metrics = report["metrics"]
+                # A period alone is not a scope. Bind item/segment baselines to their own turn.
+                basis = "POS 항목 금액 · 주문 단위 혜택 및 환불 미반영" if goal["scope"]!="store" else "매장 결제 집계"
+                period = goal["period"]
+                def same_scope(m):
+                    return (m["message"] == message and m["field"] == goal["field"]
+                            and m["unit"] == goal["unit"] and m["period"] == period
+                            and (goal["scope"] == "store" or m["source"] == "상담 기준 실적"))
+                if any(m["conflict"] and same_scope(m) for m in metrics):
+                    return
+                baseline = next((i for i,m in enumerate(metrics) if same_scope(m)
+                    and Decimal(m["exact_value"])==Decimal(goal["baseline"])), None)
+                if baseline is None:
+                    ref = next((m for m in metrics if m["message"]==message), None)
+                    if ref is None and not entry.get("observed_at"):
+                        return
+                    row = dict(name=goal["label"], field=goal["field"], unit="KRW", period=period,
+                        source="상담 기준 실적", basis=basis, period_bounds=period_bounds(period),
+                        period_role="primary", message=message, classification="actual", conflict=False,
+                        timezone="Asia/Seoul", value=goal["baseline"],
+                        recorded_at=entry.get("observed_at") or ref["recorded_at"])
+                    row["observations"]=[{k:row[k] for k in ("recorded_at","message","value")}]
+                    annotate(row)
+                    baseline = len(metrics)
+                    metrics.append(row)
+                goal["metric_index"] = baseline
+                report["growth_goal"] = goal
+                if message==turns[-1][0]:
+                    report["report_title"] = f'{goal["label"]} {goal["percent"]}% {goal["direction"]} 전략 보고서'
+                for section in report.get("analysis_scope", []):
+                    if section["message"]==message and baseline not in section["metric_indices"]:
+                        section["metric_indices"].append(baseline)
+                return
+            if "%" in request:
+                break
     result = growth_goal(turns, report["metrics"])
     if not result:
         return

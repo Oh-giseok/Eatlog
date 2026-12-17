@@ -11,7 +11,7 @@ from uuid import uuid4
 from . import research_evidence as evidence
 
 
-POLICY = "public-v9-scoped-evidence"
+POLICY = "public-v10-scoped-evidence"
 MAX_SEARCHES = 3
 SYNTHESIS_RESERVE = 10
 _current = ContextVar("public_research", default=None)
@@ -42,6 +42,19 @@ class Run:
     validated_plan: evidence.Plan | None = None
     refinement_advisor: Callable | None = None
     refined_by_advisor: bool = False
+
+    def gaps(self, missing=None):
+        """Only server reason codes leave this boundary, never rejected snippets or links."""
+        grades = {}
+        for task, reasons in (self.reasons or {}).items():
+            if missing is not None and task not in missing:
+                continue
+            for reason in sorted(reasons):
+                grade = evidence.classify(reason)
+                if grade in ("직접 근거", "무관 자료", "확인 불가") or reason == "광고 또는 외부 지시":
+                    continue
+                grades.setdefault(grade, set()).add(reason)
+        return {key: sorted(values)[:5] for key, values in grades.items()}
 
     def remaining(self):
         return self.deadline - monotonic()
@@ -119,9 +132,11 @@ def coverage(plan, sources, today, run=None):
 def refine(task, attempt, reasons):
     terms = tuple(dict.fromkeys((*task.must, *task.publishers, *task.metrics, *task.comparisons)))
     if "monthly" in task.requirements:
-        labels = ("렌탈료 약정", "요금표")
+        labels = ("요금표", "렌탈료 약정") if "월 요금 귀속 미확인" in reasons else ("렌탈료 약정", "요금표")
     elif task.metrics:
         labels = ("공식 발표", "기준월 단위")
+    elif task.local and task.purpose == "offer" and set(reasons).intersection({"판매 단위 미확인", "가격·기준월 미확인"}):
+        labels = ("메뉴판 판매가", "공식 메뉴판 주소")
     elif task.local:
         labels = ("공식 메뉴판 주소", "메뉴판 판매가") if task.purpose=="offer" else ("상호 주소", "공식 자료")
     elif "최근 기준월 미확인" in reasons:

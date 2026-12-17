@@ -37,6 +37,10 @@ class Market(unittest.TestCase):
                 request["alternatives"][0].update(scope="pilot",action="현재 가격 유지")
             if "9천원" in question:
                 request.update(proposed_price="9천원")
+        else:
+            # A selectable control must be proposed by the planner itself.
+            request["alternatives"].append(dict(scope="baseline",action="현행 조건 유지",
+                benefit_hypothesis="전환 비용 절감",cost_or_risk="수요 이탈",measure="재구매",stop_condition="재구매 감소"))
         if not ranking:
             request["specialist_task"]="adaptive" if adaptive else "economics"
         def transport(req):
@@ -69,6 +73,7 @@ class Market(unittest.TestCase):
                 if save:
                     self.assertIn(business.TOOL,[t["name"] for t in body["tools"]])
                     self.assertIn(harness.PLAN_REPORT,str(body["input"]))
+                    self.assertNotIn("store_customer_name_candidates", [t["name"] for t in body["tools"]])
                 call = dict(type="function_call",name=business.TOOL,arguments=json.dumps(request),call_id="plan")
             elif len(inputs)==2:
                 self.assertEqual(body["tool_choice"]["name"],search.TOOL)
@@ -82,12 +87,15 @@ class Market(unittest.TestCase):
                     schema=body["text"]["format"]["schema"]
                     self.assertIn("price_assessment",schema["required"])
                     self.assertIn(2,schema["properties"]["option"]["enum"])
-                    self.assertIn("review",schema["properties"]["next_step"]["enum"])
+                    self.assertNotIn("next_step",schema["properties"])
+                    self.assertIn("2: review",schema["properties"]["option"]["description"])
                     answer=json.dumps(dict(price_assessment="기본 한 잔이라면 9,000원은 대체 음료에 비해 부담이 클 수 있습니다.",
                         option=1 if history is not None else 2,next_step="review",
                         judgment="구성별 지불 의사를 먼저 확인하세요.",answer=answer,display_tools=[]))
                 elif structured:
-                    self.assertEqual(body["text"]["format"]["schema"]["properties"]["option"]["enum"],[0,2])
+                    option = body["text"]["format"]["schema"]["properties"]["option"]
+                    self.assertEqual(option["enum"],[0,1,2])
+                    self.assertIn("1: review", option["description"])
                     if structured=="numeric":
                         answer=json.dumps(dict(answer="추가 인상은 보류하고 원가를 확인하세요.",option=2,
                                                judgment="30만 원은 권하지 않습니다.",display_tools=[]))
@@ -137,6 +145,11 @@ class Market(unittest.TestCase):
                                  dict(strategy="accepted", ranking="accepted", economics="accepted"))
         self.assertEqual(len(final["economic_analysis"]),8)
         self.assertEqual(final["verified_facts"]["registered_price"],"9000")
+        if not valuation:
+            self.assertIn("재구매 고객 유지",str(final["economic_analysis"]))
+            self.assertIn("고유 고객 수",final["basis"])
+            self.assertNotIn("인물_",str(final))
+            self.assertNotIn("재구매 고객 유지",str(reviews))
         if valuation:
             self.assertTrue(result["answer"].startswith("기본 한 잔이라면"),result["answer"])
             card=result["read_views"][0]
@@ -240,7 +253,7 @@ class Market(unittest.TestCase):
 
     def test_internal_only_plan_has_no_search_directive(self):
         payload=dict(instructions="",tools=[])
-        agent._offer_decision(payload,"merchant",None,may_research=False)
+        agent._offer_decision(payload,"merchant",may_research=False)
         self.assertNotIn(search.TOOL,payload["instructions"])
         self.assertEqual([t["name"] for t in payload["tools"]],[business.TOOL])
         self.assertNotIn("store_pos_report",agent._read_instructions("customer",None))
@@ -272,7 +285,9 @@ class Market(unittest.TestCase):
             decision.observe(search.TOOL,dict(status="unavailable",cause="missing_public_subject"))
             result=decision.evaluate()
             self.assertEqual(len(result["economic_analysis"]),8)
-            self.assertGreaterEqual(len(result["alternatives_as_hypotheses"]),2)
+            self.assertEqual([r["action"] for r in result["alternatives_as_hypotheses"]],["일부 구역 전환"])
+            self.assertIsNone(result["validation"]["baseline"])
+            self.assertEqual(result["validation"]["status_quo"]["forgone_benefits"][0]["hypothesis"],"편의")
             self.assertFalse(business.reasoning_input(result)["economic_analysis"][-1]["result"]["status_quo"]["capacity_verified"])
             self.assertFalse(result["external_sources"])
             self.assertIsNone(result["market_sample"])

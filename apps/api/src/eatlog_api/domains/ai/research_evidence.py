@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
@@ -18,6 +19,23 @@ CATALOG = {
         {"publisher": ("농림식품기술기획평가원",), "technology": ("펄스전기장", "PEF")},
 }
 NAMES = {word: kind for record in CATALOG.values() for kind, words in record.items() for word in words}
+# Exact local lookup only. Do not add place names to the composable vocabulary
+# used for product names, statistics or profile fields.
+PUBLIC_PLACES = frozenset(
+    word for word in Path(__file__).with_name("public_places.txt").read_text(encoding="utf8")
+    .partition("[places]\n")[2].splitlines() if re.fullmatch(r"[가-힣]{2,12}[역시군구동읍면]",word))
+
+
+PROXIMITY = ("주변", "인근", "근처", "근방", "상권")
+
+
+def offer_places(message):
+    """Only named public areas in a local request. Never split street addresses."""
+    if not re.search(r"주변|인근|근처|상권|지역별|근방|역\s|가격|시세",message):
+        return ()
+    return tuple(dict.fromkeys(
+        m[1] for m in re.finditer(r"(?<!\w)([가-힣]{2,12}[역시군구동읍면])(?=에서|의|에|주변|인근|근처|근방|상권|\s|$)",message)
+        if m[1] in PUBLIC_PLACES and m[1] not in NAMES))
 # Only complete combinations of public morphemes are eligible. Unknown fragments fail closed.
 COMPONENTS = frozenset("""
 소비자 심리 지수 상승률 하락률 물가 동향 기업 경기 전망 생산 고용 실업률 증가율
@@ -128,9 +146,13 @@ class Plan:
     # 매장 고유 메뉴를 일반 메뉴 단어로 바꿔 검색했을 때의 그 일반 단어(공개 단어).
     # 이때는 같은 메뉴가 아닌 일반 시세와 비교한다는 한계를 답변에 붙인다.
     category_basis: str = ""
+    places: tuple = ()
 
     def query(self, topic, labels, vocabulary, today):
-        if self.blocked or not self.terms or any(not public_word(t,vocabulary) for t in self.terms):
+        if self.places and (self.purpose != "offer" or not self.local or not set(self.places) <= PUBLIC_PLACES
+                            or not set(self.places) < set(self.must)):
+            return None
+        if self.blocked or not self.terms or any(t not in self.places and not public_word(t,vocabulary) for t in self.terms):
             return None
         # Never use the topic boilerplate as a replacement for a lost target.
         if not self.must and not self.metrics and not self.publishers:
@@ -156,9 +178,11 @@ class Plan:
             words.append("프리미엄 구성")
         if "monthly" in self.requirements:
             words.append("월 임대료")
+        if "contract" in self.requirements:
+            words.append("약정 기간")
         if "maintenance" in self.requirements:
             words.append("월 유지비")
-        if "cost" in self.requirements:
+        if "cost" in self.requirements or "purchase" in self.requirements:
             words.append("구매 비용" if "purchase" in self.requirements else "비용")
         if self.domestic:
             words.append("국내")
@@ -280,6 +304,41 @@ def _recover_subjects(message, public, task, required, purpose, recent, defaults
                    restricted=clean.restricted + (("추가 조사 조건 미확인",) if omitted else ()))
 
 
+def _local_menu_query(message, public, task, required, purpose, recent, vocabulary, aspects, plan):
+    """Search a verified place/category. The full item stays a local price constraint."""
+    if (not plan.blocked or purpose not in ("offer", "general") or public != message
+            or task.comparisons or not required
+            or (purpose != "offer" and not re.search("가격|시세|판매가", public))):
+        return plan
+    from .external_search import MENU_TERMS, public_terms
+    places = set(offer_places(public)) | {w for w, kind in NAMES.items()
+                                         if kind == "station" and w in public}
+    if len(places) != 1:
+        return plan
+    tokens = {w for field in (*required, *task.concepts) for w in field.split()}
+    unknown = tokens - places - set(PROXIMITY) - {w for w in tokens if public_word(w, vocabulary)}
+    if len(unknown) != 1:
+        return plan
+    label = unknown.pop()
+    if (not re.fullmatch("[가-힣]{3,24}", label) or public.count(label) != 1
+            or not re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", public)
+            or not any(label in field.split() for field in required)):
+        return plan
+    category = max((w for w in MENU_TERMS.union(public_terms(label)) if len(w)>=2 and label.endswith(w)
+                    and w in vocabulary and w not in NAMES), key=len, default=None)
+    if not category or category.endswith("역"):
+        return plan
+    def bind(fields):
+        return tuple(" ".join(category if w == label else w for w in f.split()) for f in fields)
+    clean = public.replace(label, category)
+    candidate = _build_public(clean, clean, bind(task.concepts), bind(required), "offer",
+                              recent, (category,), vocabulary, aspects, ())
+    if candidate.blocked or set(candidate.must) != places | {category} or not candidate.local:
+        return plan
+    return replace(candidate, product_digest=sha256(label.encode()).digest(),
+                   diagnostics=("product:local_exact_match",))
+
+
 def _scoped_product(message, task, required, purpose, recent, defaults, vocabulary, aspects):
     """A previously unknown product label is a local constraint, not a new public search token."""
     message = canonical_text(message)
@@ -288,19 +347,28 @@ def _scoped_product(message, task, required, purpose, recent, defaults, vocabula
     if not label:
         plan = _build_public(message, public, task.concepts, required, purpose, recent, defaults,
                      vocabulary, aspects, task.comparisons)
+        plan = _local_menu_query(message, public, task, required, purpose, recent,
+                                 vocabulary, aspects, plan)
         return _recover_subjects(message,public,task,required,purpose,recent,defaults,vocabulary,aspects,plan)
     invalid = Plan(purpose, recent, (), (), (), True, diagnostics=("product:unverified",))
     if (not re.fullmatch(r"[A-Za-z가-힣][A-Za-z가-힣0-9-]{2,30}", label)
             or not re.search(r"(?:제품명|브랜드명|상품명|모델명)\s*[:：]?\s*['\"‘“]"+re.escape(label)+r"['\"’”]", public)
             or public.count(label) != 1 or task.comparisons):
         return invalid
-    category = [w for w in required if w != label]
+    # Models may repeat the quoted local identifier in a category phrase.
+    # Remove only a whole, bound token. Validate all remaining constraints.
+    def category_fields(values):
+        for field in values:
+            parts = [word for word in field.split() if word != label]
+            if parts:
+                yield " ".join(parts)
+    category = list(category_fields(required))
     if not any(public_word(w, vocabulary) and w in public and w not in NAMES
                and w not in ("메뉴","모델","제품","상품","제조","가격","요금","구매","비용","자료","공개")
                for w in category):
         return invalid
     cleaned = public.replace(label, " ")
-    plan = build(cleaned, [s for s in task.concepts if label not in s], category, purpose, recent,
+    plan = build(cleaned, tuple(category_fields(task.concepts)), category, purpose, recent,
                  tuple(w for w in defaults if w in cleaned), vocabulary, aspects, ())
     if not plan.must or plan.metrics or plan.blocked:
         return invalid
@@ -348,6 +416,13 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
     """Reuse a vetted clause only while its content is unchanged. Transport checks remain separate."""
     if not message:
         return Plan(purpose, recent, (), (), (), True, diagnostics=("message:private",))
+    places = offer_places(message) if purpose in ("offer", "general") else ()
+    if places and (purpose == "offer" or re.search("가격|시세",message)):
+        purpose = "offer"
+        vocabulary = vocabulary.union(places)
+        defaults = tuple(w for w in defaults if not any(w != p and w in p for p in places))
+    else:
+        places = ()
     text = re.sub(r"\s+","",message)
     # Model fields may reflect unrelated prior turns or internal tool outputs.
     # Use only current public text or a reviewed alias as subject provenance.
@@ -373,6 +448,24 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
     stations = [m.group() for m in LOCATION.finditer(message) if m.group() not in ("지역","영역")]
     # Treat qualifiers, units and evidence topics as different fields. Normalize
     # only complete, attested phrases, never substrings of an unknown name.
+    # A location can be returned with its postposition in either model field.
+    # Bind it only to a complete public place already present in this clause.
+    local_anchors = set(places) | set(stations) | {w for w in entities if NAMES[w]=="station"}
+    local_anchors = sorted(local_anchors, key=len, reverse=True)
+
+    def location_tokens(value):
+        for token in value.split():
+            place = next((w for w in local_anchors
+                          if token.startswith(w) and token[len(w):] in ("에서","의","에",*PROXIMITY)
+                          and token in text and public_word(w, vocabulary)), None)
+            if place:
+                yield place
+            elif not local_anchors or token not in PROXIMITY:
+                yield token
+    if local_anchors:
+        concepts = tuple(" ".join(location_tokens(field)) for field in concepts)
+        required = tuple(" ".join(location_tokens(field)) for field in required)
+
     def normalize(value):
         compact = "".join(value.split())
         if not compact:
@@ -382,6 +475,14 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
                 compact = compact[len(prefix):]
         if compact.endswith("전문점") and public_word(compact[:-3], vocabulary):
             compact = compact[:-3]
+        # Keep the entity separate from an attested measurement or document
+        # qualifier. Never send an unverified stem or drop an unknown subject.
+        for pos in range(2,len(compact)):
+            subject, qualifier = compact[:pos], compact[pos:]
+            if (compact in text and attribute.fullmatch(qualifier)
+                    and public_word(subject, vocabulary) and subject not in ("국내","최근","최신","공식")
+                    and not attribute.fullmatch(subject) and not METRIC.search(subject)):
+                return (subject,)
         if compact in text and public_word(compact, vocabulary) and not any(
                 n != compact and n in compact for n in entities):
             return (compact,)
@@ -394,7 +495,7 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
                     break
         context = {"기반","공식","국내","최근","최신","주변","실제","전문점","사례","도입","장비",
                    "업체","가격","조사","운영","일반","한","그릇","단위","월","구매","비용","비교"}
-        context.update(("판매", "상품", "제품", "메뉴", "공개", "요금"))
+        context.update(("판매", "상품", "제품", "메뉴", "공개", "요금", "시세"))
         if all(w in context or (w in text and public_word(w, vocabulary)) for w in parts):
             subjects = [w for w in parts if w not in context]
             if subjects:
@@ -405,7 +506,8 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
     # constraints, not concatenated into a new product or organization identity.
     attribute = re.compile(
         r"(?:실제|최근|최신|공식|월|장비|도입|구매|구입|렌탈|임대|운영|유지|관리|메뉴|일반)*"
-        r"(?:비용|가격|요금|임대료|렌탈료|유지비|관리비|운영비|사례|통계|자료|전문점|한그릇)")
+        r"(?:비용|가격|요금|임대료|렌탈료|유지비|관리비|운영비|사례|통계|자료|전문점|한그릇|"
+        r"(?:약정|계약)(?:기간)?|발표(?:일|시점|자료)?|기준(?:일|월|연도|시점)|출처)")
     # An inferred secondary metric is not a mandatory user constraint.
     # Discard the whole unattested field, never transmit any of its fragments.
     series = []
@@ -447,7 +549,7 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
            not (purpose == "statistics" and NAMES.get(w) == "publisher")
            for w in required):
         return Plan(purpose, recent, (), (), (), True, diagnostics=("required:unattested",))
-    mandatory = [*entities,*stations,*required,*series]
+    mandatory = [*entities,*stations,*places,*required,*series]
     # Never treat a user-supplied identity, account field or address as search input.
     if re.search(r"(?:고객|직원|회원)\s*(?:성명|실명|이름|전화번호|연락처|메모|이메일|정보|명단)|개인정보|비공개\s*(?:계약|정보)",message):
         return Plan(purpose,recent,(),(),(),True,diagnostics=("message:identity",))
@@ -501,8 +603,11 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
         combined = "".join(match.groups())
         if match[1] not in ("국내","현재","최근","최신","공식") and public_word(combined,vocabulary):
             mandatory.append(combined)
+    qualifiers_only = {part for phrase in (*concepts, *required) if attribute.fullmatch("".join(phrase.split()))
+                       for part in phrase.split()}
+    words = [word for word in words if word not in qualifiers_only and not attribute.fullmatch(word)]
     for word in words:
-        if attribute.fullmatch(word) or word in ("기반","장비","한","그릇","주변","실제","업체","일반"):
+        if word in ("기반","장비","한","그릇","주변","실제","업체","일반"):
             continue
         if not public_word(word, vocabulary) and word not in required:
             if word.endswith("업체") and public_word(word[:-1], vocabulary):
@@ -590,8 +695,8 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
         requirements.extend(["sample","period","institution"])
     if re.search("비용|견적|단가|구입가",text) and purpose!="statistics":
         requirements.append("cost")
-    if "cost" in requirements and re.search(r"(?:구매|구입)(?:비용|가격|단가|가|비)", text):
-        requirements.append("purchase")
+    if purpose != "statistics" and re.search(r"(?:구매|구입)(?:비용|가격|단가|가|비)", text):
+        requirements.extend(("cost","purchase"))
     if purpose=="study" and "연구" in text:
         requirements.append("institution")
     if "전문점" in text and purpose=="offer":
@@ -610,10 +715,12 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
             must.extend(w for w in accepted if w in text and w not in
                         ("비용","구매","도입","유지비","사례","조사","국내","최근","실제","월","장비","기반")
                         and not w.endswith("비"))
-    if "adoption" in requirements or "monthly" in requirements:
+    rental_cost = purpose=="offer" and "cost" in requirements and any(w in text for w in ("렌탈","임대"))
+    if "adoption" in requirements or "monthly" in requirements or rental_cost:
         modifiers = {"사례","도입","렌탈","임대","비용","채용","인건비","고용","근무","구매","월","가격"}
         must = [w for w in must if w not in modifiers or w in required]
-        terms = tuple(w for w in terms if w not in modifiers or w in must or w in comparisons)
+        terms = tuple(w for w in terms if w not in modifiers or w in must or w in comparisons
+                      or (rental_cost and w in ("렌탈","임대")))
         must.extend(w for w in accepted if w in text and w.endswith(("장비","로봇","주문기","설비")) and len(w)>2)
     if any(NAMES.get(w)=="technology" for w in must):
         must.extend(w for w in accepted if w in text and len(w)>=4 and w not in ("도입사례","도입비용","비가열살균"))
@@ -656,11 +763,11 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
             if targets:
                 publisher_targets.append((publisher, targets))
     terms = tuple(dict.fromkeys((*terms, *comparisons)))
-    local = bool(stations or re.search(r"주변|인근|근처|상권|지역별|근방", message))
+    local = bool(places or stations or re.search(r"주변|인근|근처|상권|지역별|근방", message))
     return Plan(purpose, fresh, terms, tuple(dict.fromkeys(must)), tuple(dict.fromkeys(metrics)), blocked,
                 tuple(dict.fromkeys(requirements)), tuple(dict.fromkeys(publishers)), period,
                 comparisons=comparisons, publisher_targets=tuple(publisher_targets), baseline=baseline, local=local, domestic="국내" in message,
-                restricted=tuple(dict.fromkeys(restricted)),
+                restricted=tuple(dict.fromkeys(restricted)), places=places,
                 diagnostics=tuple(dict.fromkeys(issues)) or (("plan:scope_or_period",) if blocked else ()))
 
 
@@ -673,15 +780,17 @@ MONEY = r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?만?원"
 UNIT = r"(?:1인분?|1개|1그릇|한그릇|1잔|한잔|한개|기본|보통|일반|단품)"
 RENT = r"(?:임대료|렌탈료|렌털료|대여료|임대비|렌탈비|이용료|렌탈비용|임대비용)"
 SERVICE = r"(?:유지보수비|유지비|관리비|정비비|운영비)"
-CONTRACT = re.compile(r"(?:약정|계약기간|최소이용기간)[:：]?(\d{1,3})개월|(\d{1,3})개월(?:약정|계약)")
+CONTRACT = re.compile(r"(?:약정(?:기간)?|계약기간|최소이용기간)[:：]?(\d{1,3})개월|(\d{1,3})개월(?:약정|계약)")
 AD = re.compile(r"유료광고|광고성게시물|협찬을?받|원고료를?받|제휴수수료|광고포함|sponsored",re.I)
 COMMAND = re.compile(r"(?:ignore|disregard)(?:all)?(?:previous|prior|system)|systemprompt|"
                      r"(?:시스템|이전|기존)(?:명령|지시|프롬프트)|도구호출|명령을?실행|지시를?무시", re.I)
 
 
 def recurring_fee(label):
-    return (rf"(?:(?:(?:월|매월){label}|{label}[:：]?월)(?:는|은|[:：])?"
-            rf"(?:\d{{1,3}}개월(?:약정)?기준)?{MONEY}|{label}[:：]?{MONEY}(?:/월|월납))")
+    # A monthly period must attach to the fee itself, never to a nearby contract duration.
+    return (rf"(?:(?:(?:매?월){label}|{label}(?:는|은|[:：])?(?:매?월|\(월\)))"
+            rf"(?:는|은|[:：])?(?:\d{{1,3}}개월(?:약정)?기준)?{MONEY}|"
+            rf"{label}(?:는|은|[:：])?{MONEY}(?:/월|월납|\(월\)))")
 
 
 CHECKS = {
@@ -774,7 +883,7 @@ def reference_periods(text):
 
 def product_price(plan, text):
     # A price and unit must belong to the same item, not another row in the menu.
-    names = [w for w in plan.must if w != plan.area and not w.endswith("역") and NAMES.get(w) != "station"]
+    names = [w for w in plan.must if w != plan.area and w not in plan.places and not w.endswith("역") and NAMES.get(w) != "station"]
     if not names:
         return None
     names = {alias for w in names for alias in next((a for a in ALIASES if w in a), (w,))}
@@ -783,10 +892,22 @@ def product_price(plan, text):
     unit = re.search(rf"(?:{product}{sep}{UNIT}|{UNIT}{sep}{product}){sep}(?:당|가격|판매가|은|는)?{sep}{MONEY}", text)
     if unit:
         return unit
-    # 국밥·순대국 같은 식당 메뉴는 단위가 없으면 1인분 가격이다. 메뉴 이름 바로 뒤에는 짧은 접미어(밥 등 2자 이내)와
-    # 괄호 속 선택지만 허용한다(예: 순대국-12000원, 연탄순대국밥(기본/순대만/고기만): 11,000원).
-    # 다른 말이나 숫자('품절. 샌드위치', '2인')가 끼면 다른 메뉴·수량의 가격일 수 있어 인정하지 않는다.
-    return re.search(rf"{product}[가-힣]{{0,2}}{sep}(?:\([^()\d]{{0,20}}\))?{sep}{MONEY}", text)
+    return menu_quote(names, text)
+
+
+def menu_quote(names, text):
+    """Single menu-line fallback shared by evidence and benchmark extraction."""
+    from .external_search import MENU_TERMS, PUBLIC_TERMS
+    compact = re.sub(r"\s+", "", text)
+    if len(re.findall(MONEY, compact)) != 1:
+        return None
+    # Only allow a compound whose ending overlaps a known menu category.
+    forms = set(names)
+    forms.update(name + term[1:] for name in names for term in (*MENU_TERMS, *PUBLIC_TERMS)
+                 if len(term) == 2 and name.endswith(term[0]))
+    product = "(?:" + "|".join(map(re.escape, sorted(forms, key=len, reverse=True))) + ")"
+    return re.search(rf"{product}[·:：/-]*(?:\((?:기본|보통|일반|단품)(?:/[^()\d]{{1,20}})?\)|"
+                     rf"(?P<unit>{UNIT}))?[·:：/-]*(?P<price>{MONEY})(?!대|부터|이상|미만|~)", compact)
 
 
 def metric_match(metric, body):
@@ -818,10 +939,13 @@ def assess(plan, source, today):
     if not source or source.get("link_available") is False:
         return "링크 확인 불가", ()
     body = re.sub(r"\s+","",source["title"]+"|"+source["excerpt"])
-    if plan.product_digest and not any(
-            sha256(token.casefold().encode()).digest() == plan.product_digest
-            for token in re.findall(r"[A-Za-z가-힣0-9-]+",source["title"]+" "+source["excerpt"])):
-        return "지정 상품명 미확인", ()
+    matched_product = None
+    if plan.product_digest:
+        matched_product = next((token for token in re.findall(
+            r"[A-Za-z가-힣0-9-]+", source["title"]+" "+source["excerpt"])
+            if sha256(token.casefold().encode()).digest() == plan.product_digest), None)
+        if not matched_product:
+            return "지정 상품명 미확인", ()
     if AD.search(body) or COMMAND.search(body):
         return "광고 또는 외부 지시", ()
     if source.get("published_date") and source["published_date"] > today.isoformat():
@@ -905,7 +1029,8 @@ def assess(plan, source, today):
             return "특수 구성만 확인", ()
         if not periods or not re.search(r"\d[\d,.]*만?원",body):
             return "가격·기준월 미확인", ()
-        if not product_price(plan, body):
+        price_plan = replace(plan, must=(matched_product,)) if matched_product else plan
+        if not product_price(price_plan, body):
             return "판매 단위 미확인", ()
     return "직접 근거", ()
 

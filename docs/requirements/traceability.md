@@ -1,3 +1,9 @@
+**M16 매장 AI · 도구 후보 정정과 미등록 인명 보호**  `agent.respond`에서 `merchant_routing.Plan.extend`를 통해 모델이 후보 그룹을 한 번 추가하거나 교체한다. 실행 시 소속·권한과 승인 검증을 유지한다. `privacy.ModelBoundary`는 명시한 이름과 반복 언급을 요청 범위에서 가명으로 연결한다. 기존 매장·예약·매출 엔터티를 사용하고 인명 등록은 하지 않는다. `test_ai_privacy`와 `test_ai_merchant_routing`에서 미등록 이름 보호 및 후보 추가·교체를 확인한다.
+
+**M16 매장 경영 상담 · 독립 검토**  `specialist.review`가 경제 분석의 대안별 매출·공헌이익 문턱 충족 여부만 상대적으로 표시하며 원수량과 원금액은 제외한다. 반론 채택 여부는 `agent.respond`의 마지막 OpenAI 응답에서 결정한다. 기존 대화 상태의 `analysis_trace.model_reported_review_use`에 모델 자체 보고 분류만 남기며 새 DB 엔터티나 별도 실행 권한은 없다. `test_ai_research_specialist.py`에서 대안 연결, 비용 미확인, 반론 기각과 429 복귀를 검증한다.
+
+**2026-12-17 M16 매장 AI 도구 선택과 검토.** 매장 채팅에서 `merchant_routing.route`가 최초 도구 후보를 줄이고 OpenAI가 업무 영역 확장과 위임 여부를 결정한다. `agent._prepare_offers`는 조회와 조사 후 최종 근거로 `specialist.review`를 실행한다. 매장 메뉴·POS 주문 원금액과 인명은 검토용 상대 지표에서 제외한다. `research_evidence`는 확인한 지명과 비용 조건을 분리하고 `public_provider`가 전송값을 검사한다. `test_ai_merchant_routing`, `test_ai_research_specialist`, `test_ai_research_privacy`로 도구 확장·목표 범위·전송 안전성을 검증한다. 기존 엔터티와 승인 절차를 유지한다.
+
 **2026-12-16 C01·C02·C08 브라우저 캐시.** 화면·DB 변경 없이 `storage.image_response`에서 공개 매장·메뉴 WebP의 브라우저 캐시를 24시간으로 적용한다. `test_media_storage.py`, `test_r2_storage.py`로 200·304와 비공개 응답을 검증한다. 카카오 공통 음식 사진은 Vite 해시 URL과 Vercel 헤더를 사용한다. [배포 검증](../team/deployment-plan.md)
 
 **2026-12-16 C01·C02·C08 검색과 이용기록 사진.** 카카오 검색 결과는 `customer-search-parts.tsx`와 `kakao-food-image.ts`에서 업종·이름·장소 ID로 공통 WebP를 선택하고 카카오맵으로 연결한다. `GET /customer/me/visits`는 `visit_reads.py`에서 본인 방문과 공개 매장의 `store_images`, `media_assets`를 대조해 `thumbnail_url`을 반환한다. `customer-visit-history.tsx`에서 사진이 없거나 로드에 실패하면 매장명 첫 글자를 표시한다. `tests/customer/test_postgres_reads.py`에서 공개·비공개·휴면 및 계정 격리를 검증한다.
@@ -465,3 +471,26 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 **C06 고객 AI 예약 카드** — 고객 AI 내 예약 목록(ai-chat-parts.tsx)은 my_reservations 결과의 매장명·일시·인원과 예약 상태를 분리 표시한다. 취소하기는 기존 selected_booking_ref로 본인 예약 취소 확인 흐름을 연다.
 
 **M16 매장 상담의 수치와 해석 분리** — 매장 AI 경영 상담 → agent._prepare_offers → decision_metrics.answer_values → presentation.render_decision → 기존 ai_turns·카드·보고서. OpenAI는 해석과 추천을 작성하고 서버는 해당 턴 수치·단위와 외부 인용을 분리 검증한다.
+
+**M16 경영 상담 추천과 실행 구분** — 매장 AI 상담 → agent._prepare_offers → business_decision.resolve_choice → ai_turns의 대안 카드와 보고서 근거. 최종 모델은 기존 대안 하나를 선택하거나 추천을 보류하거나 새 검토안을 제안할 수 있다. decision_metrics는 기각된 안의 계산 근거도 제공한다. workflow.campaign_draft는 선행 검증이 필요한 안을 실행 준비에 사용하지 않는다. test_ai_decision_reassessment, test_ai_research_market, test_ai_advice_synthesis에서 표본 상한 초과, 공헌이익 유지 조건, 손실안 차단, 재설계와 기존 응답 호환을 검사한다.
+
+**M16 경제 분석 근거 전달** — 매장 상담 → agent._model_request → business_decision.reasoning_input 및 decision_metrics.answer_values → ai_turns 분석 기록과 카드. 마지막 조회가 중복이어도 동일한 평가에서 8단계 근거와 수치 목록을 구성한다. test_ai_decision_support, test_ai_judgment_flow, test_ai_advice_synthesis에서 메뉴·구간 목표, 매출과 공헌이익 유지 문턱, 이전 반론 보존, 개인정보 제거 및 모의 HTTP 요청을 확인한다.
+
+**M16 복합 상담 도구 선택** — 매장 채팅 → merchant_routing.route·Plan.extend → agent._plan_evidence → 기존 권한별 조회와 ai_turns. test_ai_merchant_routing에서 여러 영역을 묻는 조회, 평일 판촉과 인력 비교, 선택적 집계 확장, 조회 예산과 목표 도달 여부를 검사한다. test_ai_judgment_flow에서 대안 비교 문구와 인명 보호를 함께 검사한다.
+
+**M16 경영 대안 독립 평가** — 매장 상담 → business_decision.Decision.evaluate·economic_analysis.PromotionAnalysis.evaluate → agent 최종 요청 → ai_turns 및 대안 카드. 현행 유지의 기회비용은 추천 후보 유무와 독립적으로 평가한다. test_ai_judgment_flow·test_ai_decision_support·test_ai_research_market에서 대안 순서 변경, 단일 제안, 명시적 유지안과 판단 보류를 검증한다. test_ai_economic_analysis에서 판촉별 공헌이익 유지 조건과 수용 한도를 검증한다.
+
+**M16 상담 문장 보존** — 매장 상담 본문·대안 카드 → presentation.decision_display → privacy.ModelBoundary.display → 기존 ai_turns. test_ai_judgment_flow에서 병렬 명사구 보존과 명시된 인명·이전 문맥의 이름·외부 전송 보호를 각각 검사한다.
+
+**M16 매장 대화 도구 선택** — 매장 채팅 → sessions.send_message / stream_message → agent.respond → merchant_routing.Plan → harness.dispatch → 기존 ai_turns·매장 조회 카드. 단독 인사는 도구 없이 응답한다. 업무별 최초 후보에서 모델이 필요한 영역을 추가 요청할 수 있다. 월간 비교는 모델이 선택한 주문·방문 범위로 기존 권한 검사와 공통 조회 예산을 사용한다. test_ai_merchant_routing, test_ai_merchant_stage04, test_ai_customer_decisions_db, test_ai_external_search, test_ai_economic_analysis에서 도구 수·선택·확장·월별 집계·CRM·승인 및 검색 실패 경로를 확인한다.
+
+- M16 매장 경영 상담 · agent.respond → decision_options / 대화·보고서 근거. 선택·표시 필드 오류를 본문과 분리하고 추천은 WRITE 권한을 부여하지 않는다. test_ai_advice_synthesis 및 test_ai_judgment_flow에서 검색 실패, 부분 응답, 수치 단위, 추천과 승인 분리, 원문 없는 문장 변경 집계를 검증한다.
+
+- M16 매장 경영 상담 · evaluate_business_decision의 선택적 economic_focus와 evidence_tools → Decision.evaluate → reasoning_input → synthesis_evidence → OpenAI 최종 요청. AI 대화·대안 카드·저장 근거에 기존 데이터 구조를 유지한다. test_ai_judgment_flow와 test_ai_advice_synthesis에서 단계 연결, 불확실성, 수치 동일성, 모의 요청을 검증한다.
+
+- M16 매장 AI 개인정보 경계 · ModelBoundary.responses와 report_input에서 서버 집계 기준·도구 계획·개별 고객 자료를 구분한다. test_ai_privacy 및 test_ai_research_market에서 가상 개인정보 혼합, 역할 호칭, 지표 보존, 최종 분석 근거와 하위 모델 전송 범위를 확인한다.
+- M16 매장 상담 → 분석 근거·보고서 · report_fields.fixed_text는 서버 집계 항목의 정의와 일치하는 고정 문구에만 적용한다. 고객 레코드와 동적 입력은 별도로 검증한다. public_provider._validate에서 Tavily 검색어와 해당 조사에서 반환된 추출 링크를 전송 전에 재검사한다. test_ai_privacy 및 test_ai_research_privacy에서 변조된 필드·검색어·URL 차단과 정상 요청 전달을 검증한다. DB 스키마 및 화면 변경 없음.
+- M16 매장 상담 → 성장 목표 카드 → 분석 산출물 · conversation_reports.evidence가 AI 메시지의 decision_options에서 검증된 목표와 선택안을 읽는다. report_content와 report_files가 메뉴·구간·매장 기준을 구분한다. test_ai_report_content에서 매장과 메뉴 실적을 함께 담은 PDF·Word·JSON의 목표액과 수량을 대조하고 test_ai_sessions_db에서 조사와 동시 저장을 검증한다. 기존 메시지와 산출물 엔터티를 사용한다.
+- M16 매장 상담 → 도구 응답 → 후속 분석 · privacy.ModelBoundary에서 명시된 이름 및 고객 필드와 비개인 도구 문구에서 추정한 후보를 구분한다. test_ai_privacy에서 가상 연락 대상의 노출 차단, 중복 가명 치환 방지, 명시적 인명 우선 적용을 검증한다. 기존 ai_messages와 카드·산출물의 데이터 구조를 유지한다.
+- M16 매장 AI 상담 → 공개 조사 및 의사결정 → 최종 답변. API의 research_evidence, public_provider, research_loop, external_search에서 공개 지역·품목만 전송하고 복합 메뉴명은 요청 내 해시로 대조한다. 지정 기관 검색과 월 요금 귀속, 연도 경계의 기준월, 미충족 사유 분리를 test_ai_research_scopes와 test_ai_research_depth로 확인한다. business_decision과 agent의 대안별 대체 가능성·미산출 손익분기 정보는 test_ai_decision_support로 검증한다. 기존 매장·메뉴·POS와 AI 대화 엔터티를 유지한다.
+- M16 매장 AI → 전송 전 확인에서 CRM 고객 찾기 → /ai/sessions/{id}/read-page → 고객 선택. sessions.send_message와 router.chat은 모호한 이름을 저장·모델 요청 전에 보류한다. store_customers, ai_sessions, ai_turns, ai_messages 구조 유지. test_ai_privacy와 test_ai_sessions_db에서 입력 수정, 동명이인, 미등록 고객, 타 계정 차단과 미저장을 확인한다.

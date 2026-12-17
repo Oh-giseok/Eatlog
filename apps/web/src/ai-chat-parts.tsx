@@ -736,7 +736,7 @@ export function MerchantReadView({ answer, formMessage, view, onSelectCustomer, 
         limitedMessage={roster ? '추가 고객은 고객 CRM 화면에서 확인해 주세요.' : undefined}
         loadPage={typeof report.page_query === 'string' ? pageFor(view.kind, 'candidates', { name: report.page_query }) : undefined}
         renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-person-result">
-          <div className="eatlog-ai-person-result-head"><strong>{roster && <small>CRM 등록명 · </small>}{String(item.ui_label ?? '고객')}</strong><StatusBadge value={item.status} /></div>
+          <div className="eatlog-ai-person-result-head"><strong>{String(item.ui_label ?? '고객')}</strong><StatusBadge value={item.status} /></div>
           <div className="eatlog-ai-person-result-meta">방문 {String(item.visit_count ?? 0)}회</div>
           <div className="eatlog-ai-person-result-foot"><time>최근 {displayCompactDate(item.last_visited_at)}</time>{onSelectCustomer && typeof item.customer_ref === 'string' && <button type="button" className="eatlog-ai-read-link eatlog-ai-select-button" onClick={() => onSelectCustomer(item.customer_ref as string)}>선택</button>}</div>
         </div>} />

@@ -16,6 +16,8 @@ type Decision = {
     difference?:number;difference_pct?:number;rows:{month:string;unit:string;seller:string;price:number;reference?:number}[]};
   discount_test?:{percent:string;required_multiple:string|null;basis:string};
   reference_stress?:{baseline_units:string;minimum_units:string;basis:string};
+  sales_goal?:{target:string;difference:string;percent:string;period:{start_date:string;end_date:string};
+    menu_name?:string;required_units?:number;additional_units?:number;baseline_units?:number};
   growth_goal?:{target:string;difference:string;percent:string;period:{start_date:string;end_date:string};
     execution?:{calendar_days:number;daily_gap_krw:number;paid_orders?:number;
       extra_krw_per_order_if_count_fixed?:number;extra_orders_if_net_per_order_fixed?:number;
@@ -55,11 +57,22 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
     </div>
     <small>{item.period && item.period.start_date+' ~ '+item.period.end_date+' · '}POS 기준 · 환불 미반영</small>
   </>;
-  const goal=data.growth_goal;
+  const line=data.sales_goal;
+  const goal=line ? undefined : data.growth_goal;
   const hurdles=goal?.execution;
   const selected=options.findIndex((o,i)=>!o.blocked && (data.selected_index==null ? o.action===data.recommendation : data.selected_index===i+1));
   const order=options.map((_,i)=>i).sort((a,b)=>Number(b===selected)-Number(a===selected));
   return <>
+  {line && <section className="eatlog-ai-read-card eatlog-ai-options eatlog-ai-summary">
+    <strong>{line.menu_name || '선택 구간'} {buckets} 항목 매출 {line.percent}% 성장 목표</strong>
+    <div className="eatlog-ai-figures">
+      <div>목표 금액<b>{amount(line.target,'원')}</b></div>
+      <div>추가 필요액<b>{amount(line.difference,'원')}</b></div>
+      {line.required_units!=null && <div>필요 판매량<b>{amount(line.required_units,'개')} ({amount(line.additional_units,'개')} 추가)</b></div>}
+    </div>
+    <small>{line.period.start_date} ~ {line.period.end_date} · 주문 혜택 및 환불 미반영
+      {line.required_units!=null && ' · 동일 단가 가정'}</small>
+  </section>}
   {goal && hurdles?.calendar_days && <section className="eatlog-ai-read-card eatlog-ai-options eatlog-ai-summary">
     <strong>순결제액 {goal.percent}% 성장 목표</strong>
     <div className="eatlog-ai-figures">

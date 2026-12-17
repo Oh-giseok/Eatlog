@@ -35,23 +35,28 @@ def answer_values(outcome):
         basis, _ = catalog_basis(sample)
         scope = "virtual" if sample.get("test_stores") else "catalog"
         add(scope, sample, {"stores":"곳",basis:"원","own_to_"+basis:"배","low":"원","high":"원"})
-        add(scope, facts.get("catalog_comparison"), {"gap_per_unit":"원"})
+        add(scope, facts.get("catalog_comparison"), {"gap_per_unit":"원","proposed_to_"+basis:"배"})
         add(scope, facts.get("reference_stress"), {"minimum_units":"개"})
     add("proposal", outcome.get("price_scenario") or outcome.get("price_change"), {
         "effective_price":"원","required_units":"개","contribution_required_units":"개",
-        "baseline_revenue":"원","price_change_pct":"%"})
+        "baseline_revenue":"원","price_change_pct":"%","price_delta":"원",
+        "baseline_units":"개","integer_volume_loss_pct":"%","baseline_contribution":"원",
+        "new_unit_contribution":"원"})
     add("discount", facts.get("discount_test"), {"percent":"%","required_multiple":"배"})
     for index, option in enumerate(outcome.get("alternatives_as_hypotheses",()),1):
-        if option.get("blocked"):
-            continue
+        # A verified threshold can explain a rejection. Selection and execution
+        # are independently guarded and never inferred from metric availability.
         add(f"trial_{index}",option.get("trial_basis"),{"effective_price":"원","required_units":"개",
             "baseline_revenue":"원","contribution_required_units":"개"})
-        add(f"trial_{index}",option.get("recovery"),{"needed_cash_per_period":"원","roi_pct":"%"})
+        period_unit = {"월":"개월","개월":"개월","년":"년","주":"주","일":"일"}.get(option.get("comparison_period"))
+        add(f"trial_{index}",option.get("recovery"),{"needed_cash_per_period":"원","roi_pct":"%",
+            "incremental_units":"단위", **({"periods_to_recover":period_unit} if period_unit else {})})
+        add(f"trial_{index}",option,{"incremental_units_to_cover_cost":"단위"})
     goal = facts.get("growth_goal") or {}
     scoped = facts.get("sales_goal")
     if scoped:
         add(scoped["scope"], scoped, {"baseline":"원","percent":"%","target":"원","difference":"원",
-                                     "required_units":"개","additional_units":"개"})
+            "baseline_units":"개","required_units":"개","additional_units":"개"})
     add("store", goal, {"baseline":"원","percent":"%","target":"원","difference":"원"})
     execution = goal.get("execution") or {}
     add("store", execution, {"calendar_days":"일","paid_orders":"건","daily_gap_krw":"원",
@@ -209,7 +214,10 @@ def _growth_requirements(goal, pos):
             assumption="주문일과 결제·환불일의 대상이 같다고 가정한 두 별도 시나리오. 실제 객단가·이익 아님")
         # Split the burden across both levers only if a whole intermediate
         # order count exists. Both pure paths remain available for comparison.
-        extra = result["extra_orders_if_net_per_order_fixed"] // 2
+        required = result["extra_orders_if_net_per_order_fixed"]
+        result["order_target_relation"] = (
+            "목표와 일치" if required * Decimal(goal["baseline"]) == gap * paid else "정수 주문 올림으로 목표 초과")
+        extra = required // 2
         if extra:
             baseline = Decimal(goal["baseline"])
             # Compute the uplift against the unrounded baseline net/order.

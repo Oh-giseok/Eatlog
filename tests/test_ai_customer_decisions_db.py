@@ -399,7 +399,24 @@ class CustomerDecisionsDB(TestCase):
             self.assertFalse(conn.execute("SELECT id FROM issued_coupons WHERE campaign_id=%s",(rows[0]["id"],)).fetchone())
         ask("쿠폰 하나 만들어줘")
         self.assertFalse(ask("쿠폰 생성 취소할게")["read_views"])
-        comparison=ask("지난달과 이번 달 매출을 비교하고 시간대별 주문량과 방문객 수도 분석해줘.")
+        import httpx, json
+        from unittest.mock import patch
+        original=httpx.Client.post
+        def compare(client,url,**kw):
+            if not str(url).startswith("https://api.openai.com/"):
+                return original(client,url,**kw)
+            body=kw["json"]
+            if body["input"][-1].get("type")=="function_call_output":
+                self.assertIn("지난달 전체",body["input"][-1]["output"])
+                out=dict(type="message",content=[dict(type="output_text",text="지난달 전체와 이번 달을 비교했습니다.")])
+            else:
+                self.assertIn("compare_sales_months",{t["name"] for t in body["tools"]})
+                self.assertIn(body.get("tool_choice"),(None,"auto"))
+                out=dict(type="function_call",name="compare_sales_months",call_id="months",
+                         arguments=json.dumps({"orders":True,"visits":True}))
+            return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[out]})
+        with patch.object(httpx.Client,"post",compare):
+            comparison=ask("지난달과 이번 달 매출을 비교하고 시간대별 주문량과 방문객 수도 분석해줘.")
         self.assertIn("지난달 전체",comparison["answer"])
         self.assertEqual(set(comparison["tools_used"]),{"store_operations_report","store_pos_segments","store_recorded_payments"})
         self.assertFalse(any(v.get("previous") for v in comparison["read_views"]))

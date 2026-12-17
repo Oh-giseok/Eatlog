@@ -46,6 +46,52 @@ class Scopes(unittest.TestCase):
         self.assertLessEqual(len(self.queries), 3)
         return result
 
+    def test_verified_location_and_private_compound_menu(self):
+        from datetime import date
+        month = date.today().strftime("%Y년 %m월 ")
+        for place, item, category in (("성수역", "피스타치오크림라떼", "라떼"),
+                                      ("광교중앙역", "밤크림케이크", "케이크")):
+            subject = f"{place} 근처 {item}"
+            message = subject + " 가격 조사"
+            args = dict(purpose="offer", required_entities=[subject], concepts=[subject])
+            result = self.dispatch(message, args, [
+                [row(month+f"{place} 누리점 {category} 기본 4500원", "a")],
+                [row(month+f"{place} 누리점 {item} 기본 6800원", "b")], []])
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual([s["url"][-1] for s in result["public_evidence"]], ["b"])
+            self.assertGreaterEqual(len(self.queries), 2)
+            for query in self.queries:
+                self.assertIn(place, query)
+                self.assertIn(category, query)
+                self.assertNotIn(item, query)
+            self.dispatch(message, dict(args, required_entities=[item, "미확인업체"]), [[],[],[]])
+            self.assertFalse(self.queries)
+
+    def test_unverified_monthly_charge_is_a_gap_not_a_quote(self):
+        args = dict(purpose="case", required_entities=["서빙로봇"], aspects=["monthly"])
+        r = self.dispatch("서빙로봇 월 임대료 확인", args,
+                          [[row("서빙로봇 구매가 900만원 계약기간 24개월", "a")], [], []])
+        self.assertEqual(r["status"], "unavailable")
+        self.assertNotIn("public_evidence", r)
+        self.assertIn("월 요금 귀속 미확인", str(r["evidence_gaps"]))
+        self.assertNotIn("900", str(r))
+        self.assertIn("요금표", self.queries[1])
+        for fee in ("임대료는 월 35만원", "렌탈료(월) 35만원", "대여료 35만원/월"):
+            r = self.dispatch("서빙로봇 월 임대료 확인", args, [[row("서빙로봇 "+fee, "a")], [], []])
+            self.assertEqual(r["status"], "ok", fee)
+
+    def test_recent_reference_period_across_year_boundary(self):
+        from datetime import date
+        from unittest.mock import Mock
+        clock = Mock(wraps=search.datetime)
+        clock.now.return_value = search.datetime(2027, 1, 2, tzinfo=search.timezone.utc)
+        with patch.object(search, "datetime", clock):
+            args = dict(purpose="offer", required_entities=["성수역", "라떼"], recent=True)
+            result = self.dispatch("성수역 라떼 메뉴 가격", args, [[
+                row("2026년 12월 성수역 누리점 라떼 기본 4500원","a"),
+                row("2025년 12월 성수역 누리점 라떼 기본 3500원","b")], [], []])
+            self.assertEqual([s["url"][-1] for s in result["public_evidence"]], ["a"])
+
     def test_different_periods_do_not_merge_and_retry_only_gap(self):
         result = self.dispatch("2024년 5월 원두 수입; 2025년 3월 포장재 수출",
             dict(tasks=[task("원두 수입"), task("포장재 수출")]),

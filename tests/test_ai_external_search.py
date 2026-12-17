@@ -123,7 +123,8 @@ class ExternalResearchTests(unittest.TestCase):
             result = agent.respond("경쟁 매장 이벤트 사례",[],"merchant",uuid4(),uuid4())
         search.assert_called_once()
         self.assertFalse(result["confirmations"])
-        self.assertEqual(calls[0]["tool_choice"]["name"], research.TOOL)
+        self.assertIn(calls[0].get("tool_choice"),(None,"auto"))
+        self.assertIn(research.TOOL,{t["name"] for t in calls[0]["tools"]})
         for payload in calls:
             self.assertNotIn("prepare_write_preview", [tool["name"] for tool in payload["tools"]])
 
@@ -203,8 +204,8 @@ class ExternalResearchTests(unittest.TestCase):
             db.__enter__.return_value.execute.return_value.fetchone.return_value = None
             with self.subTest(mode=mode), patch.dict(os.environ,OPENAI_API_KEY="offline",EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(agent.auth,"connection",return_value=db), patch.object(agent.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(reply))), patch.object(research,"search",return_value={"status":"ok","public_evidence":[{"title":"공개 사례","url":"https://example.org/report","excerpt":"공개 조사 결과 123"}]}):
                 result = agent.respond(questions[0], [], "merchant", uuid4(), uuid4(),answer_mode=mode)
-                self.assertEqual([t["name"] for t in calls[0]["tools"]], [research.TOOL])
-                self.assertEqual(calls[0]["tool_choice"]["name"],research.TOOL)
+                self.assertIn(research.TOOL, {t["name"] for t in calls[0]["tools"]})
+                self.assertIn(calls[0].get("tool_choice"),(None,"auto"))
                 self.assertIn("공개 조사 결과 123",str(calls[1]["input"]))
                 self.assertEqual(result["read_views"][-1]["data"][0]["url"], "https://example.org/report")
                 if mode != "auto":

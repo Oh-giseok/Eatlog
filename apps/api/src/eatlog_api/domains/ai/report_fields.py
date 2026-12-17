@@ -1,5 +1,23 @@
 """Approved aggregate vocabulary shared by tools. Unknown branches stay private."""
 
+# Server-owned aggregate descriptions, never populated from a request or DB row.
+WEEKDAY_BASIS = "조회 창의 평일만 합산. 진행 중인 날 포함 가능. 점심 전용·고유 고객 수 아님"
+GROUP_BASIS = "최근 최대 100개 전화·이름 그룹. 고유 고객 수가 아니며 예약 건수에는 취소 포함"
+SEGMENT_BASIS = '선택된 현지 시간·요일의 관측 수량만 사용. 등록가 가정이며 실결제가·환불·순이익·고유 고객 수 미반영. 판매량 변화는 예측이 아님.'
+PERIOD_BASIS = '조회기간 전체 POS 수량 기준. 평일·쿠폰 대상 수량은 별도 확인. 등록가 가정이며 실결제가·환불·순이익·고유 고객 수 미반영. 판매량 변화는 예측이 아님.'
+BASIS_LABELS = {
+    "confirmed_visit_arrivals": "실제 입장 기록",
+    "recorded_pos_item_quantity_excluding_cancelled; no_refund_adjustment": "취소 주문·항목 제외, 환불 미반영",
+    "payment_date_paid_minus_refund_date_refunds; recorded_virtual_pos_not_settled_revenue": "결제일·환불일 기준 POS 기록",
+    "shared_store_crm_paid_on_payment_date_refunds_on_refund_date": "결제일·환불일 기준",
+    "shared_store_crm_scheduled_date_current_status; no_rate": "예약일과 조회 시점 상태 기준",
+    "provisional_current_status_and_actual_arrival; last_valid_call_event": "조회 시점 상태·실제 입장 및 마지막 유효 호출 기준",
+}
+
+
+CALENDAR_LABELS = ('지난달 전체', '이번 달 진행 중', '지난달 같은 일수')
+AGGREGATE_BASES = (WEEKDAY_BASIS, GROUP_BASIS, SEGMENT_BASIS, PERIOD_BASIS)
+
 # A detail tool can return a private record even when it produced no display
 # card. Its assistant prose must not become a permanent report fallback.
 PRIVATE_TOOLS = frozenset("""
@@ -28,6 +46,53 @@ STATUS = {"open":"접수","closed":"종료","resolved":"처리 완료","in_progr
           "confirmed":"확정","completed":"완료","cancelled":"취소","paid":"결제","ordered":"주문",
           "free":"사용 가능","reservation_hold":"예약 배정","waitlist_hold":"웨이팅 배정","restricted":"사용 제한","unknown":"상태 미확인",
           "served":"제공","unpaid":"미결제","available":"사용 가능","occupied":"사용 중","reserved":"예약"}
+
+
+FIELDS = {
+    "reservation_total": ("예약", "건"), "waitlist_total": ("웨이팅 신청", "팀"),
+    "visitor_count": ("방문 인원", "명"), "unsettled_count": ("미결제 주문", "건"),
+    "identified_customers": ("식별된 고객", "명"), "returning_customers": ("재방문 고객", "명"),
+    "no_show_percent": ("미방문율", "%"), "cancellation_percent": ("취소율", "%"),
+    "median_wait_minutes": ("등록부터 입장 중앙값", "분"), "max_wait_minutes": ("등록부터 입장 최장", "분"),
+    "over_day_count": ("등록부터 입장 24시간 초과", "건"),
+    "average_wait_minutes": ("평균 대기시간", "분"), "average_call_to_admit_minutes": ("호출 후 입장", "분"),
+    "reservation_count": ("예약", "건"), "waiting_teams": ("대기", "팀"),
+    "called_teams": ("호출", "팀"), "visit_count": ("방문", "건"),
+    "guest_count": ("방문 인원", "명"), "review_count": ("리뷰", "건"),
+    "cancelled_count": ("취소", "건"), "no_show_count": ("미방문", "건"),
+    "customer_count": ("고객", "명"), "average_rating": ("평균 별점", "점"),
+}
+GROUPS = {"store_operations_report":"기간 운영 현황", "store_booking_comparison":"예약·방문 비교",
+          "store_active_waitlist":"활성 웨이팅", "store_current_waiting":"현재 대기",
+          "store_repeat_visits":"재방문 집계", "store_daily_report":"일별 운영 집계",
+          "store_current_visits":"현재 방문 현황", "store_unsettled_orders":"미결제 주문 현황",
+          "store_pos_report":"메뉴 판매 수량", "store_recorded_payments":"기록된 결제 현황",
+          "store_today_operations": "오늘 운영 현황", "store_visit_comparison": "방문 기간 비교",
+          "store_visit_summary": "방문 및 결제 집계", "store_no_show_report": "미방문 현황",
+          "store_review_report": "리뷰 현황", "store_customer_overview": "고객 현황"}
+
+
+# Only field-bound literal values are reusable. Dynamic labels (including
+# menu titles and per-store values) never extend this contract.
+_METRIC_FIELDS = {**FIELDS, **MEASURES}
+_SOURCE_LABELS = frozenset((*GROUPS.values(), *SOURCES.values()))
+
+
+def fixed_text(row, key, value):
+    """Return a server literal only on exact schema and value agreement."""
+    if not isinstance(value, str):
+        return None
+    if key == "basis" and value in AGGREGATE_BASES:
+        return value
+    if key == "source" and value in _SOURCE_LABELS:
+        return value
+    if key == "period" and value in CALENDAR_LABELS:
+        return value
+    if key in ("name", "unit") and isinstance(row.get("field"), str):
+        spec = _METRIC_FIELDS.get(row["field"])
+        if spec and (row.get("name"), row.get("unit")) == spec:
+            return spec[0] if key == "name" else spec[1]
+    return None
 
 
 def project_groups(result, scalar_contract):

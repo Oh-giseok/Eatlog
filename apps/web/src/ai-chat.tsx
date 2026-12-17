@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, Typography } from '@mui/material';
+import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
 import { AiApiError, aiSessionKey, type AiScreenContext, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
@@ -21,7 +21,7 @@ const suggestions = {
     ['매장 운영', '오늘 매장 운영 현황을 정리해 주세요.'],
     ['예약·웨이팅', '아직 입장하지 않은 예약 고객이 있나요?'],
     ['방문 관리', '오늘 방문 현황을 정리해 주세요.'],
-    ['고객 관리', '특정 고객의 방문 내역을 확인하고 싶어요.'],
+    ['고객 관리', '고객 목록에서 방문 내역을 확인하고 싶어요.'],
     ['운영 분석', '최근 운영 보고서의 주요 내용을 알려주세요.'],
   ],
 } satisfies Record<AiMode, string[][]>;
@@ -48,6 +48,39 @@ const changesCustomer = (message: string) => {
   const match = message.match(/([가-힣]{2,5})\s*고객/);
   return Boolean(match && !['선택한', '해당', '고른', '현재', '저희', '우리'].includes(match[1]));
 };
+
+// Search stays in the authorized CRM read endpoint. Never put the lookup text
+// in a model message, retry payload, chat transcript or browser storage.
+function CustomerLookup({ sessionId, onSelect, onEdit }: {
+  sessionId: string; onSelect: (ref: string) => void; onEdit: () => void;
+}) {
+  const [name, setName] = React.useState('');
+  const [view, setView] = React.useState<Awaited<ReturnType<typeof readAiMerchantPage>>>();
+  const [pending, setPending] = React.useState(false);
+  const [warning, setWarning] = React.useState('');
+  const search = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending || name.trim().length < 2) return;
+    setWarning(''); setPending(true); setView(undefined);
+    try {
+      setView(await readAiMerchantPage(sessionId, 'store_customer_name_candidates', 0, { name: name.trim() }));
+    } catch (err) {
+      setWarning(err instanceof AiApiError && err.status === 403
+        ? '이 매장의 고객 조회 권한이 없어요.' : '고객을 조회하지 못했어요. 이름을 확인해 주세요.');
+    } finally { setPending(false); }
+  };
+  return <Stack spacing={1}>
+    <Stack component="form" direction="row" spacing={1} onSubmit={search}>
+      <TextField label="CRM 고객 이름" slotProps={{ htmlInput: { maxLength: 80 } }} size="small" fullWidth autoComplete="off" value={name}
+        disabled={pending} onChange={event => { setName(event.target.value); setView(undefined); setWarning(''); }} />
+      <Button type="submit" variant="outlined" disabled={pending || name.trim().length < 2 || name.length > 80}>조회</Button>
+    </Stack>
+    {warning && <span role="alert">{warning}</span>}
+    {view && <MerchantReadView view={view} onSelectCustomer={onSelect}
+      loadPage={(kind, offset, options) => readAiMerchantPage(sessionId, kind, offset, options)} />}
+    <Button variant="outlined" onClick={onEdit}>질문 수정하기</Button>
+  </Stack>;
+}
 
 function RetryIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.5 6" /><path d="M20 4v7h-7" /></svg>;
@@ -185,6 +218,11 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   }, [messages, attempt, busy, progress, error]);
   React.useLayoutEffect(() => { if (inputRef.current) { inputRef.current.style.height = '48px'; const height = Math.min(Math.max(inputRef.current.scrollHeight, 48), 120); inputRef.current.style.height = `${height}px`; inputRef.current.style.overflowY = height >= 120 ? 'auto' : 'hidden'; } }, [input]);
 
+  const ensureSession = async () => {
+    const current = session || await createAiSession(mode, storeId, sessionRequestKey.current);
+    if (current.mode !== mode || current.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
+    return current;
+  };
   const send = async (pending: Attempt) => {
     if (busyRef.current || loading || externalBusy || (error?.status === 401 || error?.status === 403 || error?.status === 404)) return;
     const currentGeneration = generation.current;
@@ -193,9 +231,8 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     const controller = new AbortController(); abortRef.current = controller;
     let posted = false;
     try {
-      const current = session || await createAiSession(mode, storeId, sessionRequestKey.current);
+      const current = await ensureSession();
       if (generation.current !== currentGeneration) return;
-      if (current.mode !== mode || current.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
       setSession(current);
       sessionStorage.setItem(storageKey, current.id);
       sessionStorage.removeItem(`eatlog-ai-pending:${storageKey}`);
@@ -223,6 +260,11 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       if (generation.current !== currentGeneration) return;
       const issue = cause instanceof AiApiError ? cause : new AiApiError(0, 'NETWORK_ERROR');
       setError(issue); setProgress([]);
+      if (!posted && issue.code === 'AI_CONTACT_CLARIFICATION_REQUIRED') {
+        setAttempt(null);
+        setInput(current => current || pending.message);
+        return;
+      }
       if ([401, 403, 404].includes(issue.status)) {
         setMessages([]); setSession(null); setAttempt(null); sessionStorage.removeItem(storageKey);
       }
@@ -254,6 +296,12 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     void send({ message: `${card.name} 매장에서 예약하고 싶어요.`, key: crypto.randomUUID(),
       answerMode: 'auto', selection: { page: 'store_detail', selected_store_id: card.id } });
   };
+  const selectCustomer = (ref: string) => {
+    if (busyRef.current || loading || externalBusy) return;
+    setBooking(undefined); setSelectedCustomerRef(ref);
+    void send({ message: '선택한 고객 상세 보여줘', key: crypto.randomUUID(), answerMode: selectedMode, customerRef: ref });
+  };
+  const clarify = mode === 'merchant' && error?.code === 'AI_CONTACT_CLARIFICATION_REQUIRED';
   const blocked = error && [401, 403, 404].includes(error.status);
   const intro = mode === 'customer'
     ? ['안녕하세요! 오늘은 어떤 음식점을 찾고 계신가요?', '음식점 검색부터 예약, 웨이팅까지 도와드릴게요.']
@@ -307,11 +355,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             <MissingConditions key={i} inputs={(v as Record<string,unknown>).inputs} fill={chooseExample}/> : null)}
           {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['missing_conditions','place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView formMessage={view.kind==='my_reviewable_visits' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy || (view.kind.startsWith("reservation_") && item !== messages[messages.length - 1]) ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
           {mode === 'merchant' && item.role === 'assistant' && item.read_views && <MerchantResults views={item.read_views.filter(v=>v.kind!=='missing_conditions')} render={(view,i,views)=><React.Fragment key={i}>
-            <MerchantReadView answer={item.content} formMessage={view.kind==='store_phone_booking_form' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} sessionId={session?.id} onPrepareForm={index===messages.length-1 ? prepareForm : undefined} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={ref => {
-            if (busyRef.current || loading || externalBusy) return;
-            setBooking(undefined); setSelectedCustomerRef(ref);
-            void send({ message: '선택한 고객 상세 보여줘', key: crypto.randomUUID(), answerMode: selectedMode, customerRef: ref });
-          }} onSelectBooking={(kind, id) => {
+            <MerchantReadView answer={item.content} formMessage={view.kind==='store_phone_booking_form' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} sessionId={session?.id} onPrepareForm={index===messages.length-1 ? prepareForm : undefined} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={selectCustomer} onSelectBooking={(kind, id) => {
             if (busyRef.current || loading || externalBusy) return;
             setSelectedCustomerRef(null); setBooking({ kind, id });
             void send({ message: view.kind==='store_recall_candidates' ? '선택한 웨이팅 팀의 재호출을 준비해 주세요.' : `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
@@ -324,7 +368,17 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       </ChatMessage>)}
       {attempt && <ChatMessage role="user" content={attempt.message} displayAt={attempt.sentAt}/>}
       {busy && progress.length > 0 && <ChatProgress progress={progress}/>}
-      {error && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="alert"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-error">
+      {clarify && session && <div className="eatlog-ai-row eatlog-ai-row-assistant">
+        <Avatar /><div className="eatlog-ai-response">
+          <div className="eatlog-ai-bubble" role="status">이름일 수 있는 표현이 있어 AI에 보내지 않았어요.
+            특정 고객이라면 아래에서 이름을 조회한 뒤 선택하세요. 일반 상담은 이름 없이 질문을 수정해 주세요.
+            예를 들어 “고객 반응과 재고를 함께 분석해 줘”처럼 작성할 수 있어요.</div>
+          <CustomerLookup key={session.id} sessionId={session.id}
+            onSelect={ref => { setInput(''); selectCustomer(ref); }}
+            onEdit={() => { setError(null); inputRef.current?.focus(); }} />
+        </div>
+      </div>}
+      {error && !clarify && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="alert"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-error">
         <span>{error.code==='AI_REPORT_RENDERER_OUTDATED' ? '최신 보고서 생성기로 전환 중입니다. 잠시 후 다시 저장해 주세요.' : error.code==='AI_REPORT_EMPTY' ? '분석할 대화 내용이 없습니다.' : error.code==='AI_REPORT_CHOICE_EXPIRED' ? '형식 선택이 만료되었습니다. 다시 저장을 요청해 주세요.' : error.code.startsWith('AI_REPORT_') ? '보고서를 저장하지 못했습니다. 다시 시도해 주세요.' : error.status === 401 ? '다시 로그인이 필요해요.' : error.status === 404 ? '대화를 찾지 못했어요. 새 대화를 시작해 주세요.' : error.status === 403 ? (mode === 'customer' ? '해당 정보를 조회할 수 없어요.' : '해당 정보를 조회하거나 처리할 권한이 없어요.') : error.status === 0 ? '네트워크 연결을 확인해 주세요.' : error.status === 409 ? '이전 요청의 상태를 확인 중입니다. 잠시 후 다시 확인해 주세요.' : '요청을 처리하는 중 문제가 발생했어요.'}</span>
         {error.status === 401 && onLogin && <button type="button" className="eatlog-ai-error-action" onClick={onLogin}>로그인하기</button>}
         {error.status === 404 && <button type="button" className="eatlog-ai-error-action" onClick={() => setRefresh(n => n + 1)}>새 대화 시작</button>}

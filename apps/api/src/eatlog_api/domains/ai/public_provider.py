@@ -51,7 +51,8 @@ def options(plan, run):
         return Options(count=10, exact=True)
     if plan.local and run.region_missing and run.returned >= 5 and run.calls in (1, 2):
         return Options("advanced", 10)
-    if plan.refinement and plan.purpose in ("statistics", "policy"):
+    # An explicitly bound publisher is already mandatory at evidence review.
+    if (plan.refinement or plan.publishers) and plan.purpose in ("statistics", "policy"):
         from .research_evidence import domains_for
         return Options("basic", 10, domains_for(plan))
     broad = (run.strategy or plan.local or plan.metrics or plan.comparisons or
@@ -94,11 +95,11 @@ def extract(urls, *, run, transport=None):
 
 def _safe_link(url):
     from .research_evidence import extractable
-    from .privacy import ModelBoundary
+    from .privacy import contains_sensitive_scalar
     # Reject ambiguous representations before urlsplit can discard controls.
     if (not isinstance(url, str) or not 0 < len(url) <= 2048 or not url.isascii()
             or not url.isprintable() or " " in url or not extractable(url)
-            or ModelBoundary().minimize_text(url) != url):
+            or contains_sensitive_scalar(url)):
         return False
     address = urlsplit(url)
     if any(part in (".", "..") for part in address.path.split("/")):
@@ -110,23 +111,24 @@ def _safe_link(url):
 
 def _public_query(query):
     from . import external_search as public, research_evidence as evidence
-    from .privacy import CREDENTIAL, EMAIL, LANDLINE, PHONE, SECRET, UUID_PATTERN, canonical_text
+    from .privacy import canonical_text, contains_sensitive_scalar
     if not isinstance(query, str) or not 0 < len(query) <= 350:
         return False
     if canonical_text(query) != query or not query.isprintable():
         return False
-    if any(pattern.search(query) for pattern in (CREDENTIAL, EMAIL, LANDLINE, PHONE, SECRET, UUID_PATTERN)):
+    if contains_sensitive_scalar(query):
         return False
     # Reconstruct the allowed grammar independently of model and planner state.
     labels = " ".join([*(topic.value for topic in public.PublicTopic), *public.PURPOSES.values(),
                        *evidence._PUBLIC_EN.values(), "cost comparison capital study 원문 세부 내역 주소 판매가",
-                       "기준월 단위 공표 상호 견적 렌탈료 약정 요금표 전년동월대비"]).split()
+                       "기준월 단위 공표 상호 견적 렌탈료 약정 기간 요금표 전년동월대비"]).split()
+    places = evidence.offer_places(query.replace('"',"")) if "메뉴 가격" in query else ()
     for token in query.split(" "):
         if re.fullmatch(r"20[0-9]{2}년|(?:0?[1-9]|1[0-2])월", token):
             continue
         if token.startswith('"') and token.endswith('"') and token.count('"') == 2:
             token = token[1:-1]
-        if not token or (token not in labels and not evidence.public_word(token, public.CONCEPTS)):
+        if not token or (token not in labels and token not in places and not evidence.public_word(token, public.CONCEPTS)):
             return False
     return True
 

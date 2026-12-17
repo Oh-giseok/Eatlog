@@ -49,6 +49,34 @@ class AISessionDBTests(unittest.TestCase):
         client.cookies.set(auth.COOKIE, self.tokens[account_id])
         return client
 
+    def test_contact_hold_precedes_model_and_persistence(self):
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),
+                         "request_key":str(uuid4())}).json()["id"]
+        base = f"/ai/sessions/{sid}"
+        with psycopg.connect(self.dsn) as conn:
+            for _ in range(2):
+                conn.execute("INSERT INTO store_customers(id,store_id,status,display_name) "
+                             "VALUES (%s,%s,'active','한가상')", (uuid4(),self.store))
+        with patch("eatlog_api.domains.ai.sessions.respond") as model:
+            for path in ("/messages", "/messages/stream"):
+                for message in ("한가상 고객에게 쿠폰 발급", "재고나 고객 수", "미가상 고객 상세"):
+                    response = owner.post(base+path,json={"message":message,"request_key":str(uuid4())})
+                    self.assertIn("AI_CONTACT_CLARIFICATION_REQUIRED",response.text)
+                    self.assertNotIn(message,response.text)
+                    self.assertEqual(response.status_code, 200 if path.endswith("stream") else 422)
+            args = {"kind":"store_customer_name_candidates", "offset":0, "name":"한가상"}
+            page = owner.post(base+"/read-page",json=args)
+            self.assertEqual(page.status_code,200)
+            self.assertEqual(len(page.json()["candidates"]),2)
+            self.assertEqual(page.headers["cache-control"], "no-store")
+            self.assertEqual(self.client(self.other).post(base+"/read-page",json=args).status_code,404)
+            self.assertEqual(owner.post(base+"/read-page",json=dict(args,name="미가상")).json()["total"],0)
+            model.assert_not_called()
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM ai_turns WHERE session_id=%s",(sid,)).fetchone()[0],0)
+            self.assertEqual(conn.execute("SELECT count(*) FROM ai_messages WHERE session_id=%s",(sid,)).fetchone()[0],0)
+
     def test_cumulative_chat_save_updates_formats_preserves_old_link(self):
         owner = self.client(self.owner)
         sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),

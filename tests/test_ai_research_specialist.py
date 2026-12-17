@@ -59,6 +59,10 @@ class SpecialistTests(unittest.TestCase):
             self.assertEqual(self.advisor().review("economics", self.outcome)["specialist_review"], NOTES)
             self.assertEqual(json.loads(self.sent[-1].content)["model"], os.environ["DEEPSEEK_MODEL"])
             self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 2048)
+            before = len(self.sent)
+            self.advisor().review("report", self.outcome)
+            self.assertEqual(len(self.sent), before + 1)
+            self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 2048)
 
     def test_catalog_difference_does_not_switch_model_or_expose_key(self):
         alias = "deepseek/deepseek-v4.1-flash-1214-free"
@@ -203,7 +207,9 @@ class SpecialistTests(unittest.TestCase):
             clock.return_value=190
             self.assertTrue(self.advisor().enabled)
             self.reply=429
+            before = len(self.sent)
             self.advisor().review("report", self.outcome)
+            self.assertEqual(len(self.sent), before + 1)
             self.assertTrue(self.advisor().enabled)
 
     def test_harness_deadline_from_original_start(self):
@@ -251,6 +257,50 @@ class SpecialistTests(unittest.TestCase):
                     self.assertEqual(self.sent[-1].extensions["timeout"]["read"], expected)
 
     @patch.dict(os.environ, DEEPSEEK_TIMEOUT_SECONDS="6")
+    def test_economic_critique_carries_relative_evidence_without_raw_records(self):
+        from test_ai_decision_support import evaluate, BASE, PILOT
+        outcome = evaluate("20만원", proposed_price="20만원", economic_focus=["소비자 선택","기회비용"],
+                           alternatives=[BASE,dict(PILOT, mechanism="mix",action=self.private)])
+        state = business_decision.reasoning_input(outcome)
+        result = self.advisor().review("economics",state)
+        self.assertIn("specialist_review", result)
+        raw = json.loads(self.sent[0].content)["messages"][1]["content"]
+        features = json.loads(raw)
+        self.assertEqual(features["price_change_pct"],33.33)
+        self.assertEqual(features["required_volume_change_pct"],-25)
+        self.assertEqual(features["focus"],["소비자 선택","기회비용"])
+        self.assertEqual(features["options"][1]["mechanism"],"mix")
+        self.assertFalse(features["capacity_verified"])
+        for secret in ("150000","200000","제품",self.private):
+            self.assertNotIn(secret, raw)
+
+    def test_critique_binds_each_volume_threshold_to_its_own_option(self):
+        from test_ai_decision_support import evaluate
+        state = business_decision.reasoning_input(evaluate("20만원", proposed_price="20만원"))
+        last = state["economic_analysis"][-1]["result"]
+        last["tradeoffs"] = [dict(option_index=2,revenue_unit_buffer=3,contribution_unit_buffer=-2),
+                             dict(option_index=1,revenue_unit_buffer=0,contribution_unit_buffer=None)]
+        self.advisor().review("economics",state)
+        first, second = json.loads(json.loads(self.sent[0].content)["messages"][1]["content"])["options"]
+        self.assertEqual(first["revenue_at_test_volume"],"threshold")
+        self.assertNotIn("contribution_at_test_volume", first)
+        self.assertEqual(second["revenue_at_test_volume"],"surplus")
+        self.assertEqual(second["contribution_at_test_volume"],"shortfall")
+
+    def test_goal_scope_and_relative_catalog_stay_distinct(self):
+        for scope in ("store","item","segment"):
+            goal = dict(percent="30", direction="성장", scope=scope, menu_name=self.private)
+            sample = dict(own_to_mean=2.4, test_stores=4, match="same_name", product=self.private)
+            facts = {"growth_goal" if scope=="store" else "sales_goal":goal, "catalog_reference":sample}
+            projected = specialist._relative_evidence(dict(self.outcome,verified_facts=facts))
+            self.assertEqual(projected["target_scope"],scope)
+            self.assertEqual(projected["target_change_pct"],30)
+            self.assertEqual(projected["listing_multiple"],2.4)
+            self.assertEqual(projected["listing_sample"],"virtual")
+            self.assertFalse(projected["terms_matched"])
+            self.assertNotIn(self.private,str(projected))
+            self.assertNotIn("diverging_goals",specialist._economic_context(self.outcome))
+
     def test_closed_boundary_and_single_call(self):
         advisor = self.advisor()
         self.reply = dict(**NOTES, paragraph_draft="가격 저항의 영향은 추가로 확인해야 합니다.")
@@ -433,7 +483,14 @@ class SpecialistTests(unittest.TestCase):
                 item = dict(type="function_call", name=business_decision.TOOL,
                             arguments=json.dumps(params), call_id="decision")
             else:
-                item = dict(type="message", content=[dict(type="output_text", text="비용을 확인한 뒤 판단하세요.")])
+                text = "비용을 확인한 뒤 판단하세요."
+                reviewed = "specialist_review" in str(body["input"])
+                schema = body["text"]["format"]["schema"]
+                self.assertEqual("review_use" in schema["required"], reviewed)
+                if reviewed:
+                    text = json.dumps(dict(answer=text, option=0, redesign=None, display_tools=[],
+                                           public_claims=[], review_use="rejected"))
+                item = dict(type="message", content=[dict(type="output_text", text=text)])
             return httpx.Response(200,json={"status":"completed","output":[item]})
 
         db = MagicMock()
@@ -455,6 +512,8 @@ class SpecialistTests(unittest.TestCase):
             self.reply = 429
             fallback = run()
             self.assertEqual(fallback["answer"],baseline["answer"])
+            self.assertEqual(result["_slots"]["analysis_trace"]["model_reported_review_use"],"rejected")
+            self.assertIsNone(fallback["_slots"]["analysis_trace"]["model_reported_review_use"])
             self.assertNotIn("specialist_review",str(calls[-1]["input"]))
             self.assertEqual(len(self.sent),2)
             calls[:] = success_calls
