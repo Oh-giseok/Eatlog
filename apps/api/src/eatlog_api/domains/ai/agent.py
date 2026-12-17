@@ -131,6 +131,82 @@ def classify_question(message: str, mode: str) -> str:
     return "general"
 
 
+# 이미 한 분석·답변을 가리키는 말. 이런 요청은 새 조회 없이 기존 분석을 저장해도 된다.
+_EXISTING_ANALYSIS = re.compile(
+    r"(?:분석|조언|정리|요약|답변|말)(?:한|했던|해\s*둔|해\s*준|해준)|지금까지|방금|아까|위\s*(?:내용|분석)"
+    r"|(?:이|그|해당)\s*(?:내용|분석|결과)|그거|그걸|그것|이거|이걸|이것")
+
+
+def _report_invalid(site, calls, exc):
+    """보고서 명령 422의 원인을 남긴다. 사용자 문장은 남기지 않고 도구 이름·인자 키·검증 오류 위치만 남긴다."""
+    try:
+        keys = sorted(json.loads(calls[0]["arguments"]))
+    except Exception:
+        keys = "unparsed"
+    errors = getattr(exc, "errors", None)
+    detail = [(e.get("loc"), e.get("type")) for e in errors()] if callable(errors) else str(exc)[:120]
+    logging.getLogger("uvicorn.error").warning("report_command_invalid site=%s tool=%s keys=%s error=%s %s",
+                                               site, calls[0].get("name"), keys, type(exc).__name__, detail)
+
+
+SEARCH_LIMIT_NOTE = ("외부 시세는 검색했지만 비교 기준(최근 기준월·판매 단위 등)을 충족하는 공개 자료를 찾지 못했습니다. "
+                     "보고서에는 확인된 매장 자료와 이 한계를 함께 담았습니다.")
+# 서버가 파일을 저장하는데도 모델이 '워드 저장 기능이 없다'고 말하는 문장을 지운다.
+SAVE_DENIAL = re.compile(r"[^\n.]*(?:워드|PDF|pdf|파일|보고서)[^\n.]{0,30}(?:저장|생성|만들)[^\n.]{0,30}"
+                         r"(?:(?:기능|지원)[^\n.]{0,15}(?:없|않|제공되지|불가)|(?:할|될)\s*수\s*(?:없|가\s*없))[^\n.]*\.?")
+
+
+def explicit_save_request(message: str) -> bool:
+    """'워드로 저장해줘'처럼 파일 저장을 분명히 요청한 문장인지(질문·부정·방법 문의 제외)."""
+    from . import report_commands
+    text = message.lower()
+    return bool((report_commands.FORMAT_WORD.search(text) or re.search(r"보고서|리포트", text))
+                and re.search(r"저장해|만들어|생성해", text)
+                and not re.search(r"하지\s*마|말아|않|말고|방법|어떻게|가능한지|기능을", text))
+
+
+def keeps_report_with_limit(views, failed_reads):
+    """외부 검색만 실패하고 매장 자료 조회가 하나 이상 성공했으면 보고서를 한계와 함께 저장한다."""
+    from . import external_search
+    internal = [v for v in views or () if v.get("kind") != "external_references"]
+    return bool(internal) and not (set(failed_reads) - {external_search.TOOL})
+
+
+def fresh_report_args(args, message: str):
+    """새 분석 후 저장 계획의 인자를 바로잡는다(M16 보고서 저장).
+    - 모델이 기존 보고서(previous_report)로 해석해도 새 분석이므로 current_analysis로 바꾼다.
+    - 모델이 selection과 formats를 어긋나게 보내면(예: explicit인데 formats 없음) 422가 나므로,
+      메시지에 형식이 적혀 있으면 그 형식(explicit)으로, 없으면 모델 값을 최대한 살려 맞춘다."""
+    from . import report_commands
+    if not isinstance(args, dict):
+        return args
+    stated = list(dict.fromkeys(report_commands.FORMATS[w.lower()] for w in report_commands.FORMAT_WORD.findall(message)))
+    given = args.get("formats") if isinstance(args.get("formats"), list) else []
+    given = list(dict.fromkeys(f for f in given if f in report_commands.SUPPORTED))
+    selection = args.get("selection")
+    if stated:
+        selection, formats = "explicit", stated
+    elif selection == "explicit" or (selection not in ("all", "choose") and given):
+        selection, formats = ("explicit", given) if given else ("choose", [])
+    elif selection in ("all", "choose"):
+        formats = []
+    else:  # missing는 기존 보고서의 남은 형식이라 새 분석에는 의미가 없다.
+        selection, formats = "choose", []
+    return {**args, "target": "current_analysis", "selection": selection, "formats": formats}
+
+
+def requests_fresh_analysis(message: str) -> bool:
+    """매장 질문이 새 조회가 필요한 분석 요청인지 판단한다(M16 보고서 저장).
+
+    '지난주 매출 분석해서 PDF로 저장해줘'처럼 새 기간·새 주제의 분석을 요청하면 True다.
+    '아까 분석한 거 PDF로 저장해줘', 'PDF로 저장해줘'처럼 기존 분석을 저장하는 요청은 False다.
+    추가 모델 호출 없는 단어 규칙이라 애매한 문장은 잘못 판단할 수 있다(classify_question과 같은 한계).
+    """
+    if classify_question(message, "merchant") not in ("merchant_data", "advice"):
+        return False
+    return not _EXISTING_ANALYSIS.search(message)
+
+
 def merchant_followup_topic(message: str, history: list) -> str | None:
     """Use only the last server-owned user question to disambiguate a short follow-up."""
     compact = "".join(message.lower().split())
@@ -1452,7 +1528,9 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
         recent = [{k:receipt[k] for k in ("kind", "formats") if k in receipt}
                   for row in trusted_history if isinstance(receipt := row.get("report_context"), dict)]
         payload["instructions"] += (" For a request to persist this analysis, including an elliptical follow-up, "
-            "use save_conversation_report alone. Never claim an artifact was saved in ordinary text. "
+            "use save_conversation_report alone. If the message also asks for a new analysis, a different period or a new topic "
+            "(for example last week's sales instead of the period already analyzed), do not call save_conversation_report first: "
+            "read that evidence, then the server saves the file. Never claim an artifact was saved in ordinary text. "
             "Resolve which report and formats the user intends from the conversation. If the referent is unclear, ask. "
             "Verified recent report receipts (formats at that turn, not a current inventory): " + json.dumps(boundary.minimize(recent)))
         # A heuristic first READ can match the topic of an old report. Keep a
@@ -1463,6 +1541,7 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
             payload["tool_choice"] = "required"
 
     scheduled_report = None
+    search_limited = False
     failed_reads = set()
     if mode == "merchant" and trusted_history is not None and not selection_tool and preferred_tool != write_preview.TOOL_NAME:
         payload["tools"].extend(t for t in harness.definitions(mode,report_format="plan") if t["name"]==harness.PLAN_REPORT)
@@ -1760,6 +1839,18 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     facts = None
                     if synthesis:
                         facts = {**synthesis["verified_facts"], "price_scenario": synthesis.get("price_scenario")}
+                    if (scheduled_report is None and mode == "merchant" and trusted_history is not None
+                            and not selection_tool and explicit_save_request(message)
+                            and (used or requests_fresh_analysis(message))):
+                        # 사용자가 새 분석과 저장을 분명히 요청했는데 모델이 저장 도구를 부르지 않으면 서버가 예약한다.
+                        # 이후 검사(매장 자료 유무·검색 실패 한계)는 모델이 예약한 경우와 같다.
+                        try:
+                            scheduled_report = harness.dispatch(
+                                harness.PLAN_REPORT,
+                                fresh_report_args({"target":"current_analysis","selection":"choose","formats":[]}, message),
+                                account_id, mode, store_id, report_format="plan")
+                        except (TypeError, ValueError):
+                            scheduled_report = None
                     if mode == "merchant" and search_result and not search_failed:
                         mixed = research_db_verified or bool(decision) or bool(set(used) & harness.tools.MERCHANT_SPECS.keys())
                         answer, references = external_search.grounded_answer(
@@ -1784,8 +1875,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 synthesis = None
                         if not references or search_result.get("missing_metrics") or search_result.get("missing_tasks"):
                             if scheduled_report and report_requires_search:
-                                scheduled_report = None
-                                answer += "\n요청한 외부 근거를 모두 검증하지 못해 보고서를 저장하지 못했습니다."
+                                if keeps_report_with_limit(merchant_views, failed_reads):
+                                    search_limited = True
+                                else:
+                                    scheduled_report = None
+                                    answer += "\n요청한 외부 근거를 모두 검증하지 못해 보고서를 저장하지 못했습니다."
                         if references:
                             links = set(re.findall(r'https?://[^\s<>\[\]()"]+',answer))
                             allowed_urls = {s["url"] for s in references["data"]}
@@ -1813,8 +1907,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                 "기존 방식보다 순절감이 없으면 확대를 보류하세요.")
                     if mode=="merchant" and failed_reads and not search_failed and "synthesis" not in failed_reads:
                         answer += "\n\n일부 요청을 처리하지 못했습니다. 실패한 작업은 완료되지 않았습니다."
-                    if scheduled_report and (not merchant_views or (search_failed and report_requires_search)
-                                             or failed_reads - ({external_search.TOOL} if not report_requires_search else set())):
+                    if (scheduled_report and search_failed and report_requires_search
+                            and keeps_report_with_limit(merchant_views, failed_reads)):
+                        search_limited = True
+                    if scheduled_report and (not merchant_views or (search_failed and report_requires_search and not search_limited)
+                                             or failed_reads - ({external_search.TOOL} if not report_requires_search or search_limited else set())):
                         # Retain verified results (and the search failure notice) for follow-ups.
                         # No receipt or write request is returned for an incomplete analysis.
                         scheduled_report = None
@@ -1860,6 +1957,13 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                             trace["model_metrics"], trace["display_metrics"], trace["searches"],
                             (trace["specialist"] or {}).get("status"),
                             choice[0] if choice and type(choice[0]) is int else None)
+                    if scheduled_report:
+                        # 서버가 파일을 저장하므로 모델이 쓴 '저장할 수 없다' 문장은 지운다.
+                        answer = SAVE_DENIAL.sub("", answer).rstrip()
+                    if scheduled_report and search_limited:
+                        # 버그 #6 경로 C(2026-12-17 결정): 외부 근거가 부족해도 확인된 매장 자료로 저장하고 한계를 적는다.
+                        # 가격 판단 정리(_finalize_decision) 뒤에 붙여야 문장이 사라지지 않는다.
+                        answer += "\n\n" + SEARCH_LIMIT_NOTE
                     return {"_slots":slot_turn.current, **({"report_request":scheduled_report,"analysis_text":answer} if scheduled_report else {}),
                             "answer": answer, "tools_used": used, "reservation_execution_available": False, "history_used": bool(verified_history), "ui_actions":actions, "confirmations":confirmations, "store_cards":store_cards, "read_views":merchant_views,
                             **({'_display_tools': sorted(selected_cards)} if selected_cards is not None else {}),
@@ -1974,11 +2078,13 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                     if iteration or len(calls)!=1 or harness.PLAN_REPORT not in offered:
                         raise HTTPException(409,detail={"code":"AI_REPORT_STEP_CONFLICT"})
                     try:
-                        args=json.loads(calls[0]["arguments"])
+                        # 계획 도구는 늘 새 분석이므로 기존 보고서 대상은 현재 분석으로 바로잡는다.
+                        args=fresh_report_args(json.loads(calls[0]["arguments"]),message)
                         budget.take(harness.PLAN_REPORT,args)
                         scheduled_report=harness.dispatch(harness.PLAN_REPORT,args,account_id,mode,store_id,report_format="plan")
                     except (TypeError,ValueError) as exc:
-                        raise HTTPException(422,detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
+                        _report_invalid("plan", calls, exc)
+                        raise HTTPException(422, detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
                     payload["input"].append({"type":"function_call_output","call_id":calls[0]["call_id"],
                                              "output":"Read the necessary evidence and return the requested analysis. The server will handle the file."})
                     payload["tools"] = [t for t in payload["tools"] if t["name"] in harness.tools.MERCHANT_SPECS
@@ -1990,6 +2096,27 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                 if any(call.get("name") == report_commands.TOOL for call in calls):
                     if report_commands.TOOL not in offered or search_attempted or len(calls) != 1:
                         raise HTTPException(409, detail={"code":"AI_REPORT_STEP_CONFLICT"})
+                    # 새 기간·새 주제 분석을 요청했는데 이번 턴에 아무것도 조회하지 않고 저장만 부르면
+                    # 이전 분석이 새 보고서처럼 저장된다(예: '지난주 매출 분석해서 PDF로 저장해줘'가 이전 기간으로 저장).
+                    # 첫 차례면 '분석 후 저장' 계획으로 바꿔 먼저 조회하게 하고, 그 뒤에도 조회가 없으면 저장하지 않는다.
+                    if not used and requests_fresh_analysis(message):
+                        if iteration or scheduled_report is not None:
+                            raise HTTPException(409, detail={"code":"AI_REPORT_NEEDS_FRESH_READ"})
+                        try:
+                            args = fresh_report_args(json.loads(calls[0]["arguments"]), message)
+                            budget.take(harness.PLAN_REPORT, args)
+                            scheduled_report = harness.dispatch(harness.PLAN_REPORT, args, account_id, mode, store_id, report_format="plan")
+                        except (TypeError, ValueError) as exc:
+                            _report_invalid("fresh_plan", calls, exc)
+                            raise HTTPException(422, detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
+                        payload["input"].append({"type":"function_call_output","call_id":calls[0]["call_id"],
+                            "output":"Not saved yet. This asks for a new analysis: read the evidence for the requested period "
+                                     "and return the analysis. The server will handle the file."})
+                        payload["tools"] = [t for t in (normal_tools or payload["tools"]) if t["name"] in harness.tools.MERCHANT_SPECS
+                                            or t["name"]==external_search.TOOL or (planning and t["name"]==business_decision.TOOL)]
+                        payload["tool_choice"] = {"type":"function","name":external_search.TOOL} if research else "required"
+                        preferred_tool = external_search.TOOL if research else None
+                        continue
                     if failed_reads or (used and not merchant_views):
                         raise HTTPException(409, detail={"code":"AI_REPORT_EMPTY"})
                     try:
@@ -1997,7 +2124,8 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         budget.take(report_commands.TOOL, args)
                         command = harness.dispatch(report_commands.TOOL,args,account_id,mode,store_id,report_format="context")
                     except (ValueError, TypeError) as exc:
-                        raise HTTPException(422,detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
+                        _report_invalid("save", calls, exc)
+                        raise HTTPException(422, detail={"code":"AI_REPORT_COMMAND_INVALID"}) from exc
                     return {**command, "read_views":merchant_views, "tools_used":[*used,report_commands.TOOL],
                             **({"applied_answer_mode":answer_mode} if answer_mode in MODE_SETTINGS else {})}
                 for call in calls:
@@ -2235,13 +2363,19 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                                     ) as research_run:
                                         if decision and decision.plan.market_basis=="local_offer":
                                             decision.scope = market_comparison.public_scope(decision.observations,external_search.CONCEPTS)
+                                            if not decision.scope.get("area"):
+                                                # 매장 프로필을 아직 읽지 않았으면 공개 프로필에서 시 단위 지역만 얻는다(V107 지역 일치).
+                                                decision.scope = {**decision.scope, **_published_area(
+                                                    decision.observations,account_id,store_id,budget,audit,used)}
                                             if len(decision.active_product())==1:
                                                 research_run.product = decision.plan.menu_name
                                             if decision.scope.get("area"):
                                                 research_run.market_scope = decision.scope
-                                        elif not decision and mixed_research:
+                                        elif mixed_research:
+                                            # 가격 판단 흐름(decision)이어도 지역 비교 검색이면 매장 공개 지역을 붙인다(V107).
                                             research_run.resolve_area = lambda: _published_area(
-                                                decision_reads,account_id,store_id,budget,audit,used)
+                                                decision.observations if decision else decision_reads,
+                                                account_id,store_id,budget,audit,used)
                                         if research_task is None and advisor.reserve_economics:
                                             research_task = "adaptive"
                                         if research_task in ("strategy","adaptive") and advisor.can_attempt("strategy"):

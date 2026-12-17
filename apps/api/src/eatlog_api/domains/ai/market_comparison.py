@@ -1,7 +1,7 @@
 """Local comparison of accepted public evidence. Never serialize store records to a provider."""
 import re
 from dataclasses import replace
-from hashlib import sha256
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median
 from uuid import UUID
@@ -16,6 +16,8 @@ SELLER = re.compile(r"(?:상호|매장명)\s*[:：]\s*([가-힣A-Za-z]{2,20})(?!
 UNITS = {"한그릇":"1그릇","한잔":"1잔","한개":"1개","1인":"1인분"}
 _CITY = re.compile(r"([가-힣]{2,8}?)(?:특별시|광역시|특별자치시|시)")
 SPECIAL = re.compile("세트|코스|특선|특대|프리미엄|대용량|할인가|배달|포장|추가요금|한정가")
+# 제목에 따옴표로 적힌 가게 이름(예: 맛집 '연탄순대국밥').
+QUOTED_SELLER = re.compile(r"['‘\"“]([가-힣A-Za-z]{2,20})['’\"”]")
 
 
 def public_scope(observations, vocabulary):
@@ -74,6 +76,40 @@ def _offer_fields(request, product):
         f for f in fields if f==product or not _PRICE_INTENT.fullmatch(f)))})
 
 
+_PRICE_WORD = re.compile("(?:가격|시세|판매가|단가)")
+
+
+def _attested(fields, message):
+    """모델이 넘긴 대상의 단어가 모두 사용자 메시지에 있어야 한다(조사만 허용)."""
+    public = evidence.public_request(message)
+    return all(re.sub("[은는이가을를의]$", "", word) in public
+               for field in fields for word in str(field).split())
+
+
+def _price_subject(message, product, vocabulary):
+    """사용자 메시지에 그대로 있는 가격 비교 대상 하나만 고른다. 없거나 여럿이면 None."""
+    from .external_search import MENU_TERMS
+    public = evidence.public_request(message)
+    if product and re.search(r"(?<!\w)"+re.escape(product)+r"(?=[은는이가을를의]?(?:\W|$))", public):
+        return product
+    tokens = public.split()
+    at = [i for i, token in enumerate(tokens) if _PRICE_WORD.match(token)]
+    if len(at) != 1 or at[0] == 0:
+        return None
+    i = at[0]
+    last = re.sub("[은는이가을를의]$", "", tokens[i-1])
+    menu = next((t for t in sorted(MENU_TERMS, key=len, reverse=True) if last.endswith(t)), None)
+    if not menu or not re.fullmatch("[가-힣]+", last):
+        return None
+    if last != menu:
+        return last  # 붙여 쓴 매장 메뉴명(예: 홍수파스타)
+    head = tokens[i-2] if i >= 2 else ""
+    # 띄어 쓴 매장 메뉴명(예: 홍수 파스타)의 앞 단어. 공개 단어(우리·매장 등)면 일반 메뉴만 쓴다.
+    if re.fullmatch("[가-힣]+", head) and not evidence.public_word(head, vocabulary) and head not in ("우리","저희","제","내"):
+        return head + " " + last
+    return last
+
+
 def scoped_offer(message, request, defaults, vocabulary, scope, product):
     """Bind the published administrative scope separately from the public subject."""
     area = scope.get("area")
@@ -113,22 +149,35 @@ def scoped_offer(message, request, defaults, vocabulary, scope, product):
                 return replace(scoped, diagnostics=(*scoped.diagnostics, "area:published"))
             return replace(plan, blocked=True, diagnostics=(*plan.diagnostics, "area:scope_mismatch"))
     plan = evidence.plan_request(message, request, defaults, vocabulary)
-    if (plan.blocked and product and request.purpose=="offer" and not request.tasks
-            and not request.comparisons and not request.product_label
-            and list(request.required_entities)==[product] and re.fullmatch("[가-힣]{4,24}", product)
-            and not evidence.public_word(product,vocabulary) and not evidence.LOCATION.search(message)
-            and re.search(r"(?<!\w)"+re.escape(product)+r"(?=[은는이가을를의]?(?:\W|$))",evidence.public_request(message))):
-        # The unknown part stays local. A category search must still pass both
-        # public gates, and no hit can qualify without the exact original label.
-        category = next((term for term in sorted(defaults,key=len,reverse=True)
-                         if len(term)>=2 and product.endswith(term) and term in vocabulary),None)
+    # 모델이 가격 비교를 purpose=general로 보내거나 대상을 여러 개로 쪼개도 모델 인자는 믿지 않는다.
+    # 서버가 사용자 메시지에서 '가격/시세' 바로 앞의 메뉴 이름을 직접 찾고, 일반 메뉴 단어로만 검색한다.
+    subject = _price_subject(message, product, vocabulary)
+    price_ask = request.purpose=="offer" or (request.purpose=="general" and _PRICE_WORD.search(message))
+    if (plan.blocked and subject and price_ask and not request.tasks and not request.comparisons
+            and re.fullmatch("[가-힣]+(?: [가-힣]+){0,3}", subject) and len(subject.replace(" ","")) <= 24
+            and not evidence.LOCATION.search(message) and _attested(request.required_entities, message)):
+        # 매장 고유 메뉴명은 서버 밖으로 나가지 않고, 끝의 일반 메뉴 단어(예: 홍수 파스타 → 파스타)로만 검색한다.
+        # 매장 고유 메뉴명은 공개 자료에 나오지 않으므로 같은 이름을 요구하지 않고 주변 일반 시세를 근거로 쓴다.
+        # 대신 답변·보고서에 같은 메뉴가 아닌 일반 시세와 비교했다는 한계를 붙인다(category_basis).
+        from .external_search import MENU_TERMS
+        compact = subject.replace(" ","")
+        category = next((term for term in sorted({*defaults,*MENU_TERMS},key=len,reverse=True)
+                         if len(term)>=2 and compact.endswith(term)
+                         and term in vocabulary),None)
         if category:
-            clean = evidence.build(message.replace(product,category),(),[category],"offer",
+            clean = evidence.build(message.replace(subject,category),(),[category],"offer",
                                    request.recent,(category,),vocabulary,request.aspects)
             if not clean.blocked and clean.must==(category,):
                 clean = localize(clean, scope, category)
-                return replace(clean,product_digest=sha256(product.casefold().encode()).digest(),
-                               diagnostics=(*clean.diagnostics,"product:local_exact_only"))
+                return replace(clean,category_basis=category,
+                               diagnostics=(*clean.diagnostics,"product:category_basis"))
+    if plan.blocked and _PRICE_WORD.search(message):
+        # 가격 질문이 막힌 이유(내용 없이 조건 이름만)를 로그에 남긴다.
+        why = ("subject:none" if not subject else "purpose:"+str(request.purpose) if not price_ask
+               else "tasks_or_comparisons" if request.tasks or request.comparisons
+               else "location_in_message" if evidence.LOCATION.search(message)
+               else "fields:unattested" if not _attested(request.required_entities, message) else "category:none")
+        plan = replace(plan, diagnostics=(*plan.diagnostics, "price_fallback:"+why))
     return localize(plan, scope, product) if product else plan
 
 
@@ -144,46 +193,73 @@ def localize(plan, scope, product):
 
 
 def quotes(sources, area, product, today, own_name=""):
-    """One unambiguous regular menu line per seller, same month and unit."""
+    """One unambiguous regular menu line per seller and unit."""
     if not area or not product or SPECIAL.search(product):
         return []
     pattern = re.compile(rf"(?<!\w){re.escape(product)}\s*[:(·-]?\s*(?:기본|보통|일반|단품)?\s*"
                          rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대|부터|이상|미만|~)")
+    # V107(2026-12-17): 공개 글은 단위·기준월을 거의 적지 않는다. 엄격한 방식이 실패한 글에만
+    # 단위 없는 국밥류 가격(1그릇), 게시일 기준월, 따옴표 가게 이름, 6개월 기간을 허용한다.
+    loose = re.compile(rf"{re.escape(product)}[가-힣]{{0,2}}[·:：()/-]*(?:\([^()\d]{{0,20}}\))?[·:：()/-]*"
+                       rf"(?P<price>{evidence.MONEY})(?!대|부터|이상|미만|~)")
     grouped = {}
     for source in sources:
         text = source["title"] + " " + source["excerpt"]
         if (source.get("link_available") is False or SPECIAL.search(text) or evidence.AD.search(text)
                 or evidence.COMMAND.search(text) or not re.search(r"(?<!\w)"+re.escape(area)+r"(?:시|광역시|특별시)?(?!\w)",text)):
             continue
-        sellers = {a or b for a,b in SELLER.findall(text)}
-        months = set(evidence.reference_periods(text))
-        rows = list(pattern.finditer(text))
-        if len(sellers)!=1 or len(months)!=1 or len(rows)!=1:
+        found = _strict_quote(source, text, pattern, product, today) or _loose_quote(source, text, loose, today)
+        if not found:
             continue
-        # Only tolerate additional prices on distinct, independently labelled menu rows.
-        if any(len(re.findall(evidence.MONEY,line))>1 or
-               (re.search(evidence.MONEY,line) and not pattern.search(line) and
-                (product in line or not re.fullmatch(
-                    rf"\s*[가-힣A-Za-z]{{2,20}}\s+(?:{evidence.UNIT})\s+(?:{evidence.MONEY})\s*",line)))
-               for line in re.split(r"[|;\n]",text)):
-            continue
-        seller = sellers.pop()
+        seller, (y, m), unit, raw = found
         if own_name and (seller in own_name or own_name in seller):
             continue
-        y,m = months.pop()
-        if not 0 <= (today.year-y)*12+today.month-m <= 2:
-            continue
-        raw = rows[0]["price"].replace(",","")[:-1]
+        raw = raw.replace(",","")[:-1]
         price = Decimal(raw.rstrip("만")) * (10000 if raw.endswith("만") else 1)
-        unit = rows[0]["unit"]
         if price <= 0 or price != int(price) or unit in ("기본","보통","일반","단품"):
             continue
-        key = (f"{y}-{m:02}", UNITS.get(unit,unit))
-        grouped.setdefault(key,{}).setdefault(seller, {})[int(price)] = source["url"]
+        grouped.setdefault(UNITS.get(unit,unit),{}).setdefault(seller, {})[int(price)] = (source["url"], f"{y}-{m:02}")
     cohorts = [[dict(month=month,unit=unit,seller=s,price=p,url=url)
-                for s,values in sellers.items() if len(values)==1 for p,url in values.items()]
-               for (month,unit),sellers in grouped.items()]
-    return max(cohorts,key=lambda rows:(len(rows), rows[0]["month"] if rows else ""),default=[])
+                for s,values in sellers.items() if len(values)==1 for p,(url,month) in values.items()]
+               for unit,sellers in grouped.items()]
+    return max(cohorts,key=lambda rows:(len(rows), max((r["month"] for r in rows), default="")),default=[])
+
+
+def _strict_quote(source, text, pattern, product, today):
+    sellers = {a or b for a,b in SELLER.findall(text)}
+    months = set(evidence.reference_periods(text))
+    rows = list(pattern.finditer(text))
+    if len(sellers)!=1 or len(months)!=1 or len(rows)!=1:
+        return None
+    # Only tolerate additional prices on distinct, independently labelled menu rows.
+    if any(len(re.findall(evidence.MONEY,line))>1 or
+           (re.search(evidence.MONEY,line) and not pattern.search(line) and
+            (product in line or not re.fullmatch(
+                rf"\s*[가-힣A-Za-z]{{2,20}}\s+(?:{evidence.UNIT})\s+(?:{evidence.MONEY})\s*",line)))
+           for line in re.split(r"[|;\n]",text)):
+        return None
+    y,m = next(iter(months))
+    if not 0 <= (today.year-y)*12+today.month-m <= 2:
+        return None
+    return sellers.pop(), (y,m), rows[0]["unit"], rows[0]["price"]
+
+
+def _loose_quote(source, text, loose, today):
+    sellers = {a or b for a,b in SELLER.findall(text)} | set(QUOTED_SELLER.findall(source["title"]))
+    months = set(evidence.reference_periods(text))
+    if not months and source.get("published_date"):
+        try:
+            posted = date.fromisoformat(str(source["published_date"])[:10])
+            months = {(posted.year, posted.month)}
+        except ValueError:
+            pass
+    match = loose.search(re.sub(r"\s+","",text))
+    if len(sellers)!=1 or len(months)!=1 or not match:
+        return None
+    y,m = next(iter(months))
+    if not 0 <= (today.year-y)*12+today.month-m <= evidence.OFFER_MONTHS:
+        return None
+    return sellers.pop(), (y,m), "1그릇", match["price"]
 
 
 def catalog_reference(store_id, menu):

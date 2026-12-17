@@ -111,9 +111,120 @@ class JudgmentFlow(unittest.TestCase):
         result=plan([product,"가격"])
         self.assertEqual(result.must,("라떼",))
         self.assertNotIn(product,str(result))
-        self.assertTrue(result.product_digest)
+        # 2026-12-16 결정: 매장 고유 메뉴명은 공개 자료에 나오지 않으므로 일반 시세(라떼)를 근거로 쓰고 한계를 붙인다.
+        self.assertFalse(result.product_digest)
+        self.assertEqual(result.category_basis,"라떼")
         self.assertTrue(plan([product,"김가상"]).blocked)
-        self.assertEqual(ev.assess(result,dict(title="라떼",excerpt="라떼 4000원"),date.today())[0],"지정 상품명 미확인")
+        self.assertNotEqual(ev.assess(result,dict(url="https://example.com/a",title="라떼",excerpt="라떼 4000원"),date.today())[0],"지정 상품명 미확인")
+
+    def test_spaced_store_menu_searches_only_generic_menu(self):
+        # 띄어 쓴 매장 메뉴명도 끝의 일반 메뉴 단어만 밖으로 나가고, 일반 시세와 비교했다는 표시가 남는다.
+        from eatlog_api.domains.ai import harness, market_comparison, external_search as es
+        product="홍수 파스타"
+        message=product+" 가격이 적당한지 주변이랑 비교해줘"
+        def plan(fields, scope=None):
+            req=harness.PublicResearchRequest(purpose="offer", required_entities=fields)
+            return market_comparison.scoped_offer(message,req,es.public_terms(message),es.CONCEPTS,scope or {},product)
+        result=plan([product])
+        self.assertFalse(result.blocked)
+        self.assertEqual(result.must,("파스타",))
+        self.assertEqual(result.category_basis,"파스타")
+        self.assertNotIn("홍수",str(result))
+        self.assertIn("product:category_basis",result.diagnostics)
+        self.assertEqual(plan([product],{"area":"수원"}).must,("파스타","수원"))
+        # 확인되지 않은 다른 이름이 함께 오면 막힌다.
+        self.assertTrue(plan([product,"김가상"]).blocked)
+        # 일반 메뉴 단어로 끝나지 않는 이름은 그대로 막힌다.
+        other="홍수 특선"
+        req=harness.PublicResearchRequest(purpose="offer", required_entities=[other])
+        self.assertTrue(market_comparison.scoped_offer(other+" 가격 비교해줘",req,(),es.CONCEPTS,{},other).blocked)
+
+    def test_general_purpose_price_question_without_bound_menu(self):
+        # 앱 로그 재현: 모델이 purpose=general, 추가 concepts 2개를 보내고 서버가 매장 메뉴를 묶지 않은 경우.
+        from eatlog_api.domains.ai import harness, market_comparison, external_search as es
+        message="홍수 파스타 가격이 적당한지 주변이랑 비교해서 워드로 저장해줘"
+        def plan(fields, purpose="general", text=message):
+            req=harness.PublicResearchRequest(purpose=purpose, required_entities=fields, concepts=["시장 가격","경쟁 매장"])
+            return market_comparison.scoped_offer(text,req,es.public_terms(text),es.CONCEPTS,{},None)
+        result=plan(["홍수 파스타"])
+        self.assertFalse(result.blocked)
+        self.assertEqual(result.must,("파스타",))
+        self.assertNotIn("홍수",str(result))
+        # 가격 질문이 아니면 general 요청을 가격 비교로 바꾸지 않는다.
+        self.assertTrue(plan(["홍수 파스타"],text="홍수 파스타 후기 찾아줘").blocked)
+        # 앱 2차 로그 재현: 대상을 2개로 쪼개 보내도 메시지에서 찾은 일반 메뉴로만 검색한다.
+        split=plan(["홍수 파스타","주변 파스타 가격"])
+        self.assertEqual(split.must,("파스타",))
+        self.assertNotIn("홍수",str(split))
+        # 메시지에 없는 이름이 섞이면 여전히 막힌다.
+        self.assertTrue(plan(["김가상 파스타"]).blocked)
+        # 일반 메뉴만 말해도 그 단어로 검색한다.
+        self.assertEqual(plan(["매장 파스타"],text="우리 매장 파스타 가격이 적당한지 비교해줘").must,("파스타",))
+        # 메뉴 이름이 없으면 여전히 막힌다.
+        self.assertTrue(plan(["매장 메뉴"],text="우리 매장 메뉴 가격이 적당한지 비교해줘").blocked)
+
+    def test_category_basis_adds_limitation_line(self):
+        # 일반 시세로 비교한 결과에는 서버가 한계 문장을 붙인다(매장 메뉴명은 넣지 않는다).
+        from eatlog_api.domains.ai import external_search as es
+        src={"url":"https://example.com/a","title":"수원 파스타 가격","excerpt":"파스타 15,000원","published_date":"2026-12-01"}
+        result={"status":"ok","public_evidence":[src],"category_basis":"파스타"}
+        answer,_=es.grounded_answer(result,"주변 파스타는 15,000원 수준입니다. https://example.com/a")
+        self.assertIn("일반 파스타 가격과 비교했습니다",answer)
+        self.assertNotIn("홍수",answer)
+
+    def test_own_price_judgment_reads_store_menu(self):
+        # 앱 재현(12-17 09:45): '순대국 가격이 적당한지'는 '우리 매장' 없이도 매장 메뉴 가격을 함께 읽어야 한다.
+        from eatlog_api.domains.ai import external_search as es
+        for message in ("순대국 가격이 적당한지 주변이랑 비교해서 워드로 저장해줘", "파스타 가격 올릴까?"):
+            self.assertEqual(es.store_research_reads(message), frozenset({"store_menu_settings"}), message)
+        for message in ("주변 파스타 가격대 알려줘", "요즘 외식 물가 동향 알려줘"):
+            self.assertEqual(es.store_research_reads(message), frozenset(), message)
+
+    def test_store_area_and_suffix_menu_are_found(self):
+        # 앱 재현(12-17 09:49): 용인 매장의 '한방순대국'을 '순대국'으로 물으면 지역과 등록 가격을 못 찾았다.
+        from eatlog_api.domains.ai import market_comparison as mc, external_search as es
+        from test_ai_decision_support import BASE, PILOT
+        store={"is_published":True,"address":"경기도 용인시 기흥구 보라동"}
+        self.assertEqual(mc.public_scope({mc.PROFILE:{"store":store}},es.CONCEPTS),{"area":"용인"})
+        plan=b.DecisionPlan(goal="수익",proposal="가격 검토",menu_name="순대국",alternatives=[BASE,PILOT])
+        def menus(*names):
+            d=b.Decision(plan,"순대국 가격이 적당한지 주변이랑 비교해줘",[],[])
+            d.observe(b.MENU,dict(status="ok",menus=[dict(name=n,is_active=True,price="13000",currency="KRW") for n in names]))
+            return [r["name"] for r in d.active_product()]
+        self.assertEqual(menus("한방순대국","홍수 파스타"),["한방순대국"])
+        self.assertEqual(menus("순대국","한방순대국"),["순대국"])  # 정확히 같은 이름이 우선
+        self.assertEqual(menus("한방순대국","얼큰순대국"),[])        # 여럿이면 고르지 않는다
+
+    def test_loose_menu_quote_for_benchmark(self):
+        # V107: 단위 없는 국밥류 가격·게시일·따옴표 가게 이름으로 시세 표본을 만든다. 다른 지역·판매처 불명은 뺀다.
+        from datetime import date
+        from eatlog_api.domains.ai import market_comparison as mc
+        today=date(2026,12,17)
+        good={"url":"https://example.com/a","title":"용인 순대국 맛집 '연탄순대국밥'","excerpt":"연탄순대국밥 (기본 / 순대만): 11,000원","published_date":"2026-10-09"}
+        rows=mc.quotes([good],"용인","순대국",today)
+        self.assertEqual([(r["seller"],r["price"],r["unit"]) for r in rows],[("연탄순대국밥",11000,"1그릇")])
+        self.assertEqual(mc.quotes([dict(good,published_date="2026-04-01")],"용인","순대국",today),[])
+        self.assertEqual(mc.quotes([dict(good,title="수원 순대국 맛집 '연탄순대국밥'")],"용인","순대국",today),[])
+        self.assertEqual(mc.quotes([dict(good,title="용인 순대국 맛집")],"용인","순대국",today),[])
+
+    def test_verified_price_excerpt_survives_rejected_claims(self):
+        # 앱 재현(12-17 10:35): 근거 2건이 검증됐는데 모델 문장이 대조에서 모두 떨어져 근거가 사라졌다.
+        from eatlog_api.domains.ai import external_search as es
+        src={"url":"https://example.com/a","title":"용인 순대국 맛집 '연탄순대국밥'",
+             "excerpt":"\u200b 연탄순대국밥 (기본 / 순대만): 11,000원","published_date":"2026-10-09"}
+        answer="**순대국 가격은 등록가 13,000원으로 확인되지만,\n주변 사례 12,500원 수준입니다 https://example.com/a"
+        text,refs=es.grounded_answer({"status":"ok","public_evidence":[src]},answer,mixed=True)
+        self.assertIn("11,000원",text)
+        self.assertNotIn("12,500원",text)        # 검증되지 않은 모델 수치는 붙이지 않는다
+        self.assertNotIn("확인되지만,",text)      # 끊긴 문장 정리
+        self.assertNotIn("\u200b",text)
+        self.assertEqual([r["url"] for r in refs["data"]],[src["url"]])
+
+    def test_generic_menu_words_are_public(self):
+        from eatlog_api.domains.ai import external_search as es, research_evidence as ev
+        for word in ("파스타","김치찌개","돈까스","짜장면","삼겹살","떡볶이"):
+            self.assertIn(word,es.MENU_TERMS)
+            self.assertTrue(ev.public_word(word,es.CONCEPTS),word)
 
     def test_discount_without_product_and_no_false_margin(self):
         from eatlog_api.domains.ai import external_search
@@ -281,3 +392,24 @@ class JudgmentFlow(unittest.TestCase):
         self.assertFalse(result.blocked)
         self.assertEqual(set(result.must),{"라떼","수원"})
         self.assertNotIn("비공개주소",str(result))
+
+    def test_decision_without_profile_reads_published_area(self):
+        """V107: 메뉴·POS만 읽은 가격 판단도 공개 프로필의 시 단위 지역으로 검색 범위를 좁힌다."""
+        from unittest import mock
+        from eatlog_api.domains.ai import agent, market_comparison as market
+        class Budget:
+            calls,max_calls = 2,8
+            def take(self,name,args): return True
+            def check_time(self): pass
+        profile={"status":"ok","store":{"is_published":True,"address":"경기도 용인시 기흥구 보라동"}}
+        used=["store_menu_settings","store_pos_report"]
+        observations={"store_menu_settings":{"status":"ok"}}
+        with mock.patch.object(agent.harness,"dispatch",return_value=profile) as call:
+            scope=agent._published_area(observations,"a","s",Budget(),None,used)
+        call.assert_called_once()
+        self.assertEqual(scope,{"area":"용인"})
+        self.assertIn(market.PROFILE,used)
+        self.assertNotIn("보라동",str(scope))
+        hidden={"status":"ok","store":{"is_published":False,"address":"경기도 용인시"}}
+        with mock.patch.object(agent.harness,"dispatch",return_value=hidden):
+            self.assertEqual(agent._published_area({},"a","s",Budget(),None,[]),{})

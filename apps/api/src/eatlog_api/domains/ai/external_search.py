@@ -110,8 +110,29 @@ def public_terms(message):
     return tuple(word for word in matches if not any(word != other and word in other for other in matches))[:5]
 
 
+# 일반 메뉴·업종 이름(공개 단어). 매장 고유 메뉴명이나 상호는 넣지 않는다.
+# 가격 비교에서 매장 고유 메뉴명(예: 홍수 파스타)을 일반 메뉴(파스타)로 줄일 때도 이 목록만 쓴다.
+MENU_TERMS = frozenset("""
+양식 일식 아시안 디저트 술집 주점 호프 이자카야 브런치 뷔페 고깃집 횟집 패밀리레스토랑
+파스타 스파게티 리조또 스테이크 햄버거 버거 샌드위치 샐러드 오므라이스 돈까스 돈가스 카레 그라탕
+김치찌개 된장찌개 부대찌개 순두부찌개 갈비탕 설렁탕 곰탕 해장국 감자탕 육개장 삼계탕 칼국수 수제비
+냉면 비빔밥 김밥 떡볶이 순대 라면 만두 국수 우동 소바 라멘 초밥 회 사시미 덮밥 규동 텐동
+짜장면 짬뽕 탕수육 마라탕 마라샹궈 양꼬치 훠궈 쌀국수 팟타이
+삼겹살 목살 갈비 불고기 족발 보쌈 닭갈비 찜닭 곱창 막창 대창 삼계 치킨너겟
+아이스크림 빙수 케이크 마카롱 와플 크로플 도넛 쿠키 빵 베이글 크루아상
+카푸치노 콜드브루 녹차 밀크티 버블티 스무디 에이드 주스
+""".split())
+
 # The provider only sees combinations of public concepts, never model prose or DB values.
-CONCEPTS = frozenset(PUBLIC_TERMS) | frozenset("""
+# 시 단위 행정구역명(공개 단어). 매장 주소에서는 '○○시' 부분만 쓰고 구·동·번지는 쓰지 않는다(market_comparison.public_scope).
+CITY_TERMS = frozenset("""
+서울 부산 대구 인천 광주 대전 울산 세종 제주 서귀포
+수원 성남 고양 용인 부천 안산 안양 남양주 화성 평택 의정부 시흥 파주 김포 광명 광주 군포 하남 오산 이천 안성 의왕 양주 구리 포천 동두천 과천 여주
+춘천 원주 강릉 동해 태백 속초 삼척 청주 충주 제천 천안 공주 보령 아산 서산 논산 계룡 당진
+전주 군산 익산 정읍 남원 김제 목포 여수 순천 나주 광양 포항 경주 김천 안동 구미 영주 영천 상주 문경 경산
+창원 진주 통영 사천 김해 밀양 거제 양산
+""".split())
+CONCEPTS = frozenset(PUBLIC_TERMS) | CITY_TERMS | frozenset("""
 외식 외식업 음식점 식당 소상공인 소비자 물가 소비자물가 지수 상승률 통계 조사 동향 정책 지원사업 공고
 경쟁 상권 가격 메뉴 메뉴판 구성 판매 서비스 사례 운영 홍보 마케팅 평일 주말 할인 이벤트 행사 지역 축제
 한식당 식재료 원두 커피 베이커리 제과점 빵집 제빵 폐기율 폐기 절감 원가 비용 효과 매출 수익성
@@ -120,7 +141,7 @@ CONCEPTS = frozenset(PUBLIC_TERMS) | frozenset("""
 임대료 에너지 전력 전기 가스 수도 절약 환경 친환경 재활용 포장 배송 물류 재고 공유 구독 서비스
 예약 대기 노쇼 결제 접근성 장애인 고령자 안전 위생 영업시간 야간 노동 근무 교육 만족도 구매 이용
 농산물 유통 보험 관광 숙박 소매 유통업 음식물 쓰레기 감축 다회용기 용기 세척 대여 수수료 반납
-""".split())
+""".split()) | MENU_TERMS
 PURPOSES = {"statistics":"공식 통계 조사", "offer":"공식 가격 구성", "policy":"시행 공고",
             "event":"행사 일정", "study":"연구 결과", "case":"운영 사례", "general":"공개 자료"}
 
@@ -447,8 +468,15 @@ def allows_optional_research(message):
     return not re.search(r"(?:검색|외부\s*(?:정보|자료|검색))(?:은|는|을|를)?\s*(?:없이|제외|하지\s*마)|(?:내부|매장)\s*(?:자료|데이터)(?:로)?만", message)
 
 
+# 매장 CRM에서 '○○ 가격이 적당한지'처럼 가격 수준을 판단해 달라는 말은 '우리 매장' 없이도 자기 매장 가격을 묻는 것이다.
+_OWN_PRICE_JUDGMENT = re.compile(
+    r"(?:가격|판매가|단가)[이가은는을를]?\s*(?:이\s*)?(?:적당|적정|괜찮|비싼|비싸|싼지|저렴|올릴|올려|내릴|내려|조정|인상|인하)")
+
+
 def store_research_reads(message):
     if not re.search(r"우리\s*(?:매장|가게|도|는)|매장\s*맞춤|자사", message):
+        if _OWN_PRICE_JUDGMENT.search(message):
+            return frozenset({"store_menu_settings"})
         return frozenset()
     # Fetch only the requested comparison metrics. Menu composition supplies
     # business context for advice when no numerical comparison was requested.
@@ -550,6 +578,8 @@ def search(account_id, store_id, topic, terms=()):
                 missing.extend(conflicts)
         if planned and any(part.local for part in terms.parts or (terms,)):
             result["location_unverified"] = True
+        if planned and terms.category_basis:
+            result["category_basis"] = terms.category_basis
         if planned and terms.parts:
             # Expose provenance, not raw subrequests. Keep it aligned after advisor ranking via URL.
             result["task_evidence"] = [
@@ -598,6 +628,9 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
         lines.append("미확인 항목 · " + ", ".join(map(display_task, result["missing_tasks"])))
     if result.get("location_unverified"):
         lines.append("공개 자료의 지역 참고 사례입니다. 실제 위치와 거리는 검증하지 못했습니다.")
+    if result.get("category_basis"):
+        lines.append(f"매장 고유 메뉴라 같은 메뉴가 아닌 공개 자료의 일반 {result['category_basis']} 가격과 비교했습니다. "
+                     "구성·용량 차이는 반영하지 못했습니다.")
     for line in claim_lines(answer):
         if result.get("location_unverified") and re.search(
                 r"직접\s*경쟁|경쟁\s*(?:점|업체|매장)|도보|반경|\d+\s*(?:km|m\b|미터)",line,re.I):
@@ -642,6 +675,17 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
     if not used:
         if conflicts:
             return "\n".join(lines).strip(), None
+        # V107(2026-12-17): 검증을 통과한 가격 자료가 있는데 모델 문장이 대조에서 모두 떨어지면
+        # 근거가 사라지고 '확인하지 못했다'만 남는다. 서버가 가격이 있는 발췌를 직접 붙인다(모델 주장은 붙이지 않는다).
+        priced = price_excerpts(sources.values())
+        if priced:
+            lines = tidy_lines(lines)
+            lines.append("주변 공개 가격 자료(검색 발췌 · 같은 구성·용량인지는 별도 확인 필요)")
+            for src, snippet in priced:
+                posted = f" · 게시 {src['published_date']}" if src.get("published_date") else ""
+                lines.append(f"· “{snippet}” — {src['title']}{posted}")
+                used[src["url"]] = src
+            return "\n".join(lines).strip(), {**view, "data":list(used.values())}
         # Retain one actual excerpt when a model omitted citations. Never attach a
         # search result to a rejected claim or forward a rejected assertion.
         if (not re.search("공개|조사|검색|참고|자료|근거|사례",answer)
@@ -660,6 +704,37 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
         lines.append("참고 자료 · " + first["title"] + " (적용 기준일 별도 확인 필요)")
         used[first["url"]] = first
     return "\n".join(lines).strip(), {**view, "data":list(used.values())}
+
+
+def price_excerpts(sources, limit=3):
+    """가격(원)이 있는 발췌만, 가격 앞 문맥 60자 안에서 잘라 돌려준다."""
+    out = []
+    for src in sources:
+        excerpt = (src.get("excerpt") or "").replace("\u200b", "")
+        money = re.search(research_evidence.MONEY, excerpt.replace(" ", "")) and re.search(
+            r"\d[\d,.]*\s*만?\s*원", excerpt)
+        if not money:
+            continue
+        start = max(0, money.start() - 60)
+        head = excerpt[start:money.start()]
+        cut = max(head.rfind(". "), head.rfind("다 "), head.rfind("| "))
+        snippet = (head[cut+2:] if cut >= 0 else head).lstrip() + money[0]
+        out.append((src, snippet.strip()))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def tidy_lines(lines):
+    """대조에서 뒷부분이 지워져 쉼표로 끝난 문장과 짝 없는 굵게 표시(**)를 정리한다."""
+    tidy = []
+    for line in lines:
+        if line.count("**") % 2:
+            line = line.replace("**", "")
+        if line.rstrip().endswith(","):
+            continue
+        tidy.append(line)
+    return tidy
 
 
 def claim_lines(answer):

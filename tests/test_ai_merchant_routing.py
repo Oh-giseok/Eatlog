@@ -319,3 +319,128 @@ class MerchantRoutingTests(unittest.TestCase):
         payload = {"tools":[preview, {"name":"store_reviews"}]}
         self.assertEqual(plan.select(payload, can_expand=False), [preview])
         self.assertEqual(plan.select(dict(payload, tool_choice="none"), can_expand=True), [])
+
+    def test_new_period_analysis_is_not_saved_as_previous_report(self):
+        """M16 저장 버그 재현: 저장 기록이 있는 대화에서 '지난주 매출 분석해서 PDF로 저장해줘'를 보내면
+        모델이 조회 없이 저장 도구만 불러도 이전 기간(11/17~12/16) 분석이 2차판으로 저장되면 안 된다."""
+        from fastapi import HTTPException
+        from eatlog_api.domains.ai import report_commands
+        history = [
+            {"role":"user","content":"우리 매장 매출 분석해서 PDF로 저장해줘"},
+            {"role":"assistant","content":"11월 17일~12월 16일 기록 결제 순액은 240,000원입니다.","read_views":[],
+             "report_context":{"kind":"saved","formats":["pdf"]}},
+        ]
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                # 실제 장애에서 모델이 한 선택: 지난주 조회 없이 저장 도구만 호출
+                output = {"type":"function_call","name":report_commands.TOOL,"call_id":"save",
+                          "arguments":json.dumps({"target":"current_analysis","selection":"explicit","formats":["pdf"]})}
+            else:
+                output = {"type":"message","content":[{"type":"output_text","text":"확인했습니다."}]}
+            return httpx.Response(200, json={"status":"completed","output":[output]})
+
+        client = httpx.Client
+        with patch.dict(os.environ, {"OPENAI_API_KEY":"offline","EATLOG_OPENAI_MODEL":"gpt-6-luna"}), \
+                patch.object(agent.write_preview, "current_scope", return_value=None), \
+                patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
+            try:
+                result = agent.respond("지난주 매출 분석해서 PDF로 저장해줘", [], "merchant", uuid4(), uuid4(),
+                                       trusted_history=history)
+            except HTTPException as exc:
+                # 저장을 거부하는 것도 허용한다(이전 분석을 새 기간 분석으로 저장하지 않으면 된다).
+                self.assertEqual(exc.status_code, 409)
+                return
+        self.assertIn(report_commands.TOOL, {t["name"] for t in requests[0]["tools"]})
+        self.assertNotIn("report_request", result, "조회 없이 이전 분석을 새 기간 보고서로 저장하려 했다")
+        self.assertNotIn("report_command", result, "조회 없이 이전 분석을 새 기간 보고서로 저장하려 했다")
+        # 서버가 저장 대신 '먼저 조회'로 돌려보냈는지: 두 번째 요청에는 저장 도구가 없고 매출 조회 도구가 있어야 한다.
+        retry = requests[1]
+        names = {t["name"] for t in retry["tools"]}
+        self.assertNotIn(report_commands.TOOL, names)
+        self.assertIn("store_recorded_payments", names)
+        self.assertEqual(retry["tool_choice"], "required")
+        # 가짜 모델이 끝내 조회하지 않았으므로 파일은 저장되지 않았다고 안내한다.
+        self.assertIn("보고서를 저장하지 못했습니다", result["answer"])
+
+    def test_saving_existing_analysis_still_skips_new_read(self):
+        """반대 경우: '아까 분석한 거 저장'은 새 조회 없이 기존 분석 저장 요청으로 그대로 처리한다."""
+        from eatlog_api.domains.ai import report_commands
+        history = [
+            {"role":"user","content":"우리 매장 매출 분석해줘"},
+            {"role":"assistant","content":"11월 17일~12월 16일 기록 결제 순액은 240,000원입니다.","read_views":[],
+             "report_context":{"kind":"saved","formats":["pdf"]}},
+        ]
+
+        def handler(request):
+            output = {"type":"function_call","name":report_commands.TOOL,"call_id":"save",
+                      "arguments":json.dumps({"target":"current_analysis","selection":"explicit","formats":["docx"]})}
+            return httpx.Response(200, json={"status":"completed","output":[output]})
+
+        client = httpx.Client
+        with patch.dict(os.environ, {"OPENAI_API_KEY":"offline","EATLOG_OPENAI_MODEL":"gpt-6-luna"}), \
+                patch.object(agent.write_preview, "current_scope", return_value=None), \
+                patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
+            result = agent.respond("아까 분석한 거 워드로도 저장해줘", [], "merchant", uuid4(), uuid4(), trusted_history=history)
+        self.assertEqual(result["report_request"]["formats"], ["docx"])
+
+    def test_requests_fresh_analysis_separates_new_analysis_from_saving_existing(self):
+        fresh = ("지난주 매출 분석해서 PDF로 저장해줘", "이번 달 예약 현황 분석하고 워드로 저장해 줘",
+                 "12월 환불 내역 정리해서 보고서로 만들어줘", "매출 늘리는 방법 분석해서 PDF로 저장해줘")
+        existing = ("아까 분석한 거 PDF로 저장해줘", "지금까지 분석한 내용을 PDF로 저장해 줘.",
+                    "방금 매출 분석 결과 워드로 저장해줘", "이 내용 PDF로 저장해줘", "그거 JSON으로도 저장해",
+                    "PDF로 저장해줘", "보고서 저장해줘", "위 분석 결과 PDF로 만들어줘", "조언해 준 내용 저장해줘")
+        for message in fresh:
+            self.assertTrue(agent.requests_fresh_analysis(message), message)
+        for message in existing:
+            self.assertFalse(agent.requests_fresh_analysis(message), message)
+
+    def test_report_kept_with_limit_when_only_search_fails(self):
+        """버그 #6 경로 C(2026-12-17): 외부 검색만 실패하고 매장 자료가 있으면 한계를 적고 저장한다."""
+        search = "external_public_search"
+        self.assertTrue(agent.keeps_report_with_limit([{"kind":"store_menu_settings"}], {search}))
+        self.assertTrue(agent.keeps_report_with_limit([{"kind":"store_menu_settings"},{"kind":"external_references"}], set()))
+        # 매장 자료가 없으면(빈 보고서) 저장하지 않는다.
+        self.assertFalse(agent.keeps_report_with_limit([{"kind":"external_references"}], {search}))
+        # 매장 자료 조회도 실패했으면 저장하지 않는다.
+        self.assertFalse(agent.keeps_report_with_limit([{"kind":"store_menu_settings"}], {search, "store_sales_summary"}))
+        # 서버가 저장하는데 모델이 '저장 기능이 없다'고 쓴 문장은 지운다.
+        text = ("우리 순대국은 13,000원입니다.\n현재는 워드 파일로 저장할 수 있는 기능도 제공되지 않아, "
+                "저장 대신 보고서용 내용을 답변으로 드릴 수 있습니다.")
+        cleaned = agent.SAVE_DENIAL.sub("", text)
+        self.assertIn("13,000원", cleaned)
+        self.assertNotIn("기능", cleaned)
+
+    def test_server_schedules_explicit_save_request(self):
+        """앱 재현(12-17 10:29): 모델이 저장 도구를 부르지 않고 '워드 파일은 저장할 수 없습니다'라고 답했다."""
+        self.assertTrue(agent.explicit_save_request("순대국 가격이 적당한지 주변이랑 비교해서 워드로 저장해줘"))
+        for message in ("워드로 저장하는 방법 알려줘", "PDF로 저장하지 마", "지난주 매출 분석해줘"):
+            self.assertFalse(agent.explicit_save_request(message), message)
+        text = "주변 가격입니다.\n워드 파일은 이 대화에서 저장할 수 없습니다.\n매장은 13,000원입니다."
+        cleaned = agent.SAVE_DENIAL.sub("", text)
+        self.assertNotIn("저장할 수 없습니다", cleaned)
+        self.assertIn("13,000원", cleaned)
+
+    def test_fresh_analysis_corrects_previous_report_target(self):
+        """앱 재현(17:47~17:58): 저장된 보고서가 있는 대화에서 새 분석+워드 저장을 요청하면 모델이
+        target=previous_report로 부르거나 selection과 formats를 어긋나게 보내 422가 났다."""
+        from eatlog_api.domains.ai import harness
+        message = "홍수 파스타 가격이 적당한지 주변이랑 비교해서 워드로 저장해줘"
+        cases = [("previous_report","missing",[]), ("previous_report","explicit",["docx"]),
+                 ("current_analysis","explicit",[]), ("current_analysis","missing",["docx"]),
+                 ("current_analysis","all",["docx"]), ("current_analysis","choose",["docx","docx"])]
+        for target, selection, formats in cases:
+            args = agent.fresh_report_args({"target":target,"selection":selection,"formats":formats}, message)
+            # 메시지에 적힌 형식(워드)이 우선한다.
+            self.assertEqual((args["target"],args["selection"],args["formats"]),
+                             ("current_analysis","explicit",["docx"]), (target,selection,formats))
+            harness.dispatch(harness.PLAN_REPORT, args, uuid4(), "merchant", uuid4(), report_format="plan")
+        # 형식이 적혀 있지 않으면 모델 값을 살리되 검증을 통과하게 맞춘다.
+        plain = "메뉴 가격 비교해서 저장해줘"
+        for (selection, formats), expected in ((("missing",[]),("choose",[])), (("explicit",[]),("choose",[])),
+                                               (("all",["pdf"]),("all",[])), (("explicit",["pdf"]),("explicit",["pdf"]))):
+            args = agent.fresh_report_args({"target":"previous_report","selection":selection,"formats":formats}, plain)
+            self.assertEqual((args["selection"],args["formats"]), expected)
+            harness.dispatch(harness.PLAN_REPORT, args, uuid4(), "merchant", uuid4(), report_format="plan")

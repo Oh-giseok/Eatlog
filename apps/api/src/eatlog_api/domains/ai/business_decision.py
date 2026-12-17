@@ -363,8 +363,16 @@ class Decision:
         return list(dict.fromkeys(n for n in required if n in allowed and n not in self.attempted))
 
     def active_product(self):
-        return [r for r in self.observations.get(MENU,{}).get("menus",[])
-                if r.get("name")==self.plan.menu_name and r.get("is_active") and r.get("currency")=="KRW"]
+        menus = [r for r in self.observations.get(MENU,{}).get("menus",[])
+                 if r.get("is_active") and r.get("currency")=="KRW"]
+        exact = [r for r in menus if r.get("name")==self.plan.menu_name]
+        if exact or not self.plan.menu_name:
+            return exact
+        # '순대국'으로 물었는데 등록 메뉴가 '한방순대국'처럼 그 이름으로 끝나는 메뉴 하나뿐이면 그 메뉴로 본다.
+        # 둘 이상이면 어느 메뉴인지 알 수 없으므로 고르지 않는다.
+        name = self.plan.menu_name.replace(" ","")
+        endings = [r for r in menus if str(r.get("name") or "").replace(" ","").endswith(name)]
+        return endings if len(endings)==1 else []
 
     def evaluate(self):
         plan = self.plan

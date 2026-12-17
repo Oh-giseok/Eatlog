@@ -45,8 +45,24 @@ class PublicEvidenceTests(unittest.TestCase):
         self.assertNotIn("수원",query(p).split())
         body="2026년 11월 수원시청역 예시점 순댓국 보통 12000원"
         self.assertEqual(r.assess(p,source(body),TODAY)[0],"직접 근거")
-        for token in ("수원시청역","순댓국","2026년 11월","보통","12000원"):
+        for token in ("수원시청역","순댓국","2026년 11월","12000원"):
             self.assertNotEqual(r.assess(p,source(body.replace(token,"")),TODAY)[0],"직접 근거")
+        # 2026-12-17 결정: 국밥류는 단위가 없으면 1인분 가격으로 본다. 수량·다른 말이 끼면 인정하지 않는다.
+        self.assertEqual(r.assess(p,source(body.replace("보통 ","")),TODAY)[0],"직접 근거")
+        self.assertNotEqual(r.assess(p,source(body.replace("보통","2인")),TODAY)[0],"직접 근거")
+
+    def test_offer_uses_post_date_and_six_month_window(self):
+        # 2026-12-17 결정: 메뉴 가격 비교는 본문 기준월이 없으면 게시일을 쓰고 6개월 안의 자료를 인정한다.
+        p=plan("수원시청역 순대국 가격 조사",["순대국","전문점"])
+        body="수원시청역 예시점 순댓국 12000원"
+        self.assertEqual(r.assess(p,dict(source(body),published_date="2026-09-20"),TODAY)[0],"직접 근거")
+        self.assertNotEqual(r.assess(p,dict(source(body),published_date="2026-04-01"),TODAY)[0],"직접 근거")
+        self.assertNotEqual(r.assess(p,source(body),TODAY)[0],"직접 근거")
+        # 영어 날짜도 기준월로 읽는다.
+        self.assertEqual(r.reference_periods("맛집 on November 26, 2026"),[(2026,11)])
+        # 괄호 선택지는 허용하고, 다른 메뉴 문장이 끼면 인정하지 않는다.
+        self.assertIsNotNone(r.product_price(p,"연탄순대국밥(기본/순대만/고기만):11,000원"))
+        self.assertIsNone(r.product_price(p,"순댓국품절.샌드위치단품9000원"))
         self.assertIsNone(query(plan("가상비공개역 주변 식당",["식당"])))
 
     def test_identity_context_is_not_public_provenance(self):

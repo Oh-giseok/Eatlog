@@ -30,6 +30,12 @@ ALIASES = (("순대국","순댓국"),("펄스전기장","PEF"))
 METRIC = re.compile(r"(?:지수|상승률|하락률|증가율|실업률|인플레이션율)$")
 LOCATION = re.compile(r"[가-힣]{2,12}역(?=에서|의|을|에|\s|$)")
 PERIOD = re.compile(r"(20\d\d)[년./-]\s*(1[0-2]|0?[1-9])(?:월|[./-]|\b)")
+# 영어로 쓴 날짜(예: November 26, 2026). 공백을 지운 본문에서 찾는다.
+_EN_MONTHS = ("january","february","march","april","may","june","july","august","september","october","november","december")
+EN_PERIOD = re.compile(r"(" + "|".join(m[:3] + "(?:" + m[3:] + ")?" for m in _EN_MONTHS) + r")\.?(\d{1,2}),?(20\d\d)", re.I)
+# 메뉴 가격 비교(offer)는 가격이 자주 바뀌지 않으므로 6개월 안의 자료를 인정하고,
+# 본문에 기준월이 없으면 게시일을 기준월로 대신 쓴다(2026-12-17 결정, V106·결정 목록).
+OFFER_MONTHS = 6
 PUBLIC_DOMAINS = ("go.kr","gov","bok.or.kr","kosis.kr")
 
 
@@ -119,6 +125,9 @@ class Plan:
     part_ids: tuple = ()
     product_digest: bytes = b""
     area: str = ""
+    # 매장 고유 메뉴를 일반 메뉴 단어로 바꿔 검색했을 때의 그 일반 단어(공개 단어).
+    # 이때는 같은 메뉴가 아닌 일반 시세와 비교한다는 한계를 답변에 붙인다.
+    category_basis: str = ""
 
     def query(self, topic, labels, vocabulary, today):
         if self.blocked or not self.terms or any(not public_word(t,vocabulary) for t in self.terms):
@@ -687,7 +696,8 @@ CHECKS = {
     "maintenance": recurring_fee(SERVICE),
     "adoption": r"설치|도입|상용화|운용",
     "specialist": r"전문점|전문식당|전문매장",
-    "seller": r"[가-힣A-Za-z]{2,}(?:점|식당|본관|본점|전문점|지점)|상호[:：]",
+    # 따옴표로 적힌 가게 이름(예: 맛집 '연탄순대국밥')도 판매처로 본다.
+    "seller": r"[가-힣A-Za-z]{2,}(?:점|식당|본관|본점|전문점|지점)|상호[:：]|['‘\"“][가-힣A-Za-z]{2,20}['’\"”]",
     "schedule": r"\d+월\d+일.{0,16}\d+일",
     "organizer": r"주최|주관|공식행사",
 }
@@ -757,7 +767,9 @@ def reference_periods(text):
     text = re.sub(r"\s+", "", text)
     return [(int(m[1]), int(m[2])) for m in PERIOD.finditer(text)
             if not re.match(r"(?:\d{1,2}일)?(?:발표|게시|발행|배포|공표)", text[m.end():])
-            and not re.search(r"(?:발표|게시|발행|배포|공표)(?:일자?|월)?[:：]?$", text[:m.start()])]
+            and not re.search(r"(?:발표|게시|발행|배포|공표)(?:일자?|월)?[:：]?$", text[:m.start()])] + [
+        (int(m[3]), next(i for i, name in enumerate(_EN_MONTHS, 1) if name.startswith(m[1].lower()[:3])))
+        for m in EN_PERIOD.finditer(text)]
 
 
 def product_price(plan, text):
@@ -768,7 +780,13 @@ def product_price(plan, text):
     names = {alias for w in names for alias in next((a for a in ALIASES if w in a), (w,))}
     product = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + ")"
     sep = r"[·:：()/-]*"
-    return re.search(rf"(?:{product}{sep}{UNIT}|{UNIT}{sep}{product}){sep}(?:당|가격|판매가|은|는)?{sep}{MONEY}", text)
+    unit = re.search(rf"(?:{product}{sep}{UNIT}|{UNIT}{sep}{product}){sep}(?:당|가격|판매가|은|는)?{sep}{MONEY}", text)
+    if unit:
+        return unit
+    # 국밥·순대국 같은 식당 메뉴는 단위가 없으면 1인분 가격이다. 메뉴 이름 바로 뒤에는 짧은 접미어(밥 등 2자 이내)와
+    # 괄호 속 선택지만 허용한다(예: 순대국-12000원, 연탄순대국밥(기본/순대만/고기만): 11,000원).
+    # 다른 말이나 숫자('품절. 샌드위치', '2인')가 끼면 다른 메뉴·수량의 가격일 수 있어 인정하지 않는다.
+    return re.search(rf"{product}[가-힣]{{0,2}}{sep}(?:\([^()\d]{{0,20}}\))?{sep}{MONEY}", text)
 
 
 def metric_match(metric, body):
@@ -821,11 +839,20 @@ def assess(plan, source, today):
         if not any(host==h or host.endswith("."+h) for h in approved):
             return "요청 기관 원자료 미확인", ()
     periods = reference_periods(body)
+    window = 2
+    if plan.purpose == "offer" and not plan.period:
+        window = OFFER_MONTHS
+        if not periods and source.get("published_date"):
+            try:
+                posted = date.fromisoformat(str(source["published_date"])[:10])
+                periods = [(posted.year, posted.month)]
+            except ValueError:
+                pass
     if plan.period:
         target = tuple(map(int,re.findall(r"\d+",plan.period)))
         if not any(p[:len(target)] == target for p in periods):
             return "요청 기준기간 미확인", ()
-    if plan.fresh and not plan.period and not any(0 <= (today.year-y)*12+today.month-m <= 2 for y,m in periods):
+    if plan.fresh and not plan.period and not any(0 <= (today.year-y)*12+today.month-m <= window for y,m in periods):
         return "최근 기준월 미확인", ()
     missing = [k for k in plan.requirements if not re.search(CHECKS[k],body)]
     if "monthly" in missing:

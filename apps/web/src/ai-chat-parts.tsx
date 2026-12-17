@@ -109,7 +109,8 @@ const fieldLabels: Record<string, string> = {
 const waitlistStatuses: Record<string, string> = {
   confirmed: '확정', called: '호출 중', grace_expired: '지각 유예 만료', pending: '접수', completed: '완료',
   active: '활성', inactive: '비활성', published: '게시', deleted: '삭제',
-  open: '접수', resolved: '처리 완료', failed: '실패', paid: '결제 완료',
+  // placed: POS 주문이 들어왔지만 아직 결제 전인 상태
+  open: '접수', resolved: '처리 완료', failed: '실패', paid: '결제 완료', placed: '주문 접수',
   refunded: '환불 완료', partially_refunded: '부분 환불',
   waiting: '대기 중', admitted: '입장 완료',
   available: '가능', unavailable: '불가', used: '사용 완료',

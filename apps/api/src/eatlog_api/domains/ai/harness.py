@@ -283,6 +283,9 @@ def dispatch(name, arguments, account_id, mode, store_id=None, *, research_topic
                         from .market_comparison import localize
                         run.product = research_terms.must[0]
                         research_terms = localize(research_terms,run.market_scope,run.product)
+                if research_terms.category_basis:
+                    # 시세 표본도 매장 고유 메뉴명이 아니라 일반 메뉴 단어로 찾는다.
+                    run.product = research_terms.category_basis
                 run.validated_plan = research_terms
                 run.record("validated_plan", purpose=research_terms.purpose, required=len(args.required_entities),
                            optional=len(args.concepts), comparisons=len(args.comparisons),
