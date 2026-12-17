@@ -87,6 +87,12 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertTrue(detail <= {t["name"] for t in second["tools"]})
 
     def test_batched_evidence_reaches_final_request_without_another_selection(self):
+        self._growth_turn(False)
+
+    def test_model_writes_advice_using_verified_store_fields(self):
+        self._growth_turn(True)
+
+    def _growth_turn(self, bound):
         from test_ai_decision_support import BASE, PILOT
         from unittest.mock import MagicMock
         from eatlog_api.domains.ai import harness
@@ -109,6 +115,12 @@ class MerchantRoutingTests(unittest.TestCase):
                           arguments=json.dumps(plan),call_id="plan")
             else:
                 answer=dict(answer="주문당 구매 품목을 살펴보세요.",option=0,next_step="defer",display_tools=[])
+                if bound:
+                    schema=wire["text"]["format"]["schema"]
+                    self.assertIn("public_claims",schema["required"])
+                    self.assertIn("{{store.difference}}=4,000원",schema["properties"]["answer"]["description"])
+                    answer.update(answer="목표까지 {{store.difference}} 남았습니다.\n\n건당 순액을 유지하면 매장 전체 주문 {{store.extra_orders_if_net_per_order_fixed}}을 더 확보하세요.",
+                                  public_claims=["불필요한 외부 주장 https://example.org"])
                 item=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
             return httpx.Response(200,json=dict(status="completed",output=[item]))
         client=httpx.Client
@@ -133,10 +145,19 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(facts["growth_goal"]["target"],"20000")
         execution=facts["growth_goal"]["execution"]
         self.assertEqual(response["read_views"][0]["growth_goal"]["execution"],execution)
-        self.assertIn("20,000원",response["answer"])
+        if bound:
+            self.assertEqual(response["answer"],"목표까지 4,000원 남았습니다.\n\n건당 순액을 유지하면 매장 전체 주문 1건을 더 확보하세요.")
+        else:
+            self.assertEqual(response["answer"],"주문당 구매 품목을 살펴보세요.")
+        self.assertEqual(response["read_views"][0]["growth_goal"]["target"],"20000")
         self.assertEqual(execution["daily_gap_krw"],134)
         self.assertEqual(execution["extra_krw_per_order_if_count_fixed"],1334)
         self.assertEqual(execution["extra_orders_if_net_per_order_fixed"],1)
+        last=state["economic_analysis"][-1]["result"]
+        self.assertEqual(last["status_quo"]["gap_if_unchanged_krw"],"4000")
+        growth=next(row for row in last["tradeoffs"] if row.get("scope")=="growth")
+        self.assertEqual((growth["additional_orders"],growth["uplift_per_order_krw"]),(1,1334))
+        self.assertIsNone(growth["mixed"])
         op=facts["operations"]
         self.assertEqual(op["store_recorded_payments"]["previous_payments"][0]["net_amount"],"12000")
         self.assertEqual(op["store_visit_comparison"]["current"]["guest_count"],9)
@@ -152,6 +173,10 @@ class MerchantRoutingTests(unittest.TestCase):
                 store_pos_report={**pos,**changes}))
         facts=dict(growth_goal=goal())
         self.assertEqual(facts["growth_goal"]["target"],"2340000")
+        combined = facts["growth_goal"]["execution"]["combined_case"]
+        self.assertEqual(combined["extra_orders"],1)
+        self.assertEqual(combined["extra_krw_per_order"],35000)
+        self.assertEqual((8+1)*(1800000//8+35000),2340000)
         for line in ("주문 수를 유지한다면 건당 67,500원을 더 확보해야 합니다.",
                      "건당 순액을 유지한다면 주문이 3건 더 필요합니다.","하루 평균 18,000원이 더 필요합니다."):
             def filtered(text):

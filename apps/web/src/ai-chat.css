@@ -1411,6 +1411,24 @@
   gap: 5px;
   overflow-wrap: anywhere;
 }
+.eatlog-ai-reservation-entry {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 10px 12px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.eatlog-ai-reservation-entry > div { gap: 5px; }
+.eatlog-ai-reservation-entry > .eatlog-ai-reservation-actions {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.eatlog-ai-reservation-actions > .MuiButton-outlined {
+  border-color: #879bb2;
+  color: #102841;
+  font-weight: 650;
+}
 .eatlog-ai-chat[data-ai-mode="customer"] .eatlog-ai-compact-entry > button {
   justify-self: start;
   padding: 4px 0;

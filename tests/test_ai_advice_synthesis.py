@@ -15,6 +15,52 @@ from test_ai_decision_support import evaluate
 
 
 class Advice(unittest.TestCase):
+    def test_failure_keeps_scoped_catalog_without_authorizing_market_claims(self):
+        facts=dict(catalog_reference=dict(stores=3,test_stores=3,mean=6000,own_to_mean=2),
+                   reference_stress=dict(minimum_units=14,baseline_units=7))
+        observation="가상 표본은 등록 메뉴 3개입니다. 표본 평균 가격은 6,000원, 현재가는 평균의 2배입니다."
+        advice="지금은 인상에 반대합니다.\\n\\n" + observation
+        stress="평균 가격에 같은 매출을 내려면 14개가 필요합니다."
+        def check(text):
+            return search.unavailable_answer(dict(cause="empty"),text,True,facts=facts,optional=True)
+        self.assertEqual(check(advice+" "+stress),advice+" "+stress)
+        for false_claim in ("인근 지역 평균 가격은 6,000원입니다.", "평균 가격은 7,000원입니다.",
+                            "다른 매장보다 2배 비쌉니다.", stress.replace("14개","13개")):
+            self.assertEqual(check(advice+" "+false_claim),advice)
+        self.assertNotIn("6,000원",check("표본 평균 가격은 6,000원입니다."))
+
+    def test_failure_preserves_verified_growth_but_not_wrong_goal_or_period(self):
+        goal=dict(field="net_amount",period=dict(start_date="2026-10-01",end_date="2026-10-10"),
+                  percent=20,baseline="75000",target="90000",difference="15000")
+        def check(text):
+            return search.unavailable_answer(dict(cause="empty"),text,True,facts=dict(growth_goal=goal),optional=True)
+        text="최근 10일 순결제액은 75,000원이고, 목표액은 90,000원으로 15,000원이 더 필요합니다."
+        self.assertEqual(check(text),text)
+        for bad in ("최근 20일", "95,000원", "10,000원"):
+            incorrect=text.replace("최근 10일" if "일" in bad else "90,000원",bad)
+            self.assertNotIn(incorrect,check(incorrect))
+
+    def test_generated_coordination_survives_display_only(self):
+        boundary=privacy.ModelBoundary()
+        for text in ("구성이 포함돼 있는지와 고객이 원하는 내용을 확인하세요.",
+                     "새 주문을 받을 여유나 고객 반응을 확인하세요."):
+            self.assertEqual(boundary.display(text), text)
+        for person in ("김가상", "여유나"):
+            boundary.minimize_text("고객 이름은 "+person)
+            self.assertNotIn(person,boundary.display("주문을 받을 "+person+" 고객 반응을 확인하세요."))
+
+    def test_scoped_measurements_reject_wrong_roles_and_sums(self):
+        facts=dict(registered_price=12000,catalog_reference=dict(stores=3,test_stores=3,mean=6000,own_to_mean=2),
+                   reference_stress=dict(minimum_units="14",baseline_units="7.000"))
+        def check(text):
+            return search.unavailable_answer(dict(cause="empty"),text,True,facts=facts,optional=True)
+        lead="가상 표본은 3개 매장으로 평균 가격은 6,000원입니다. "
+        text=lead+"평균 가격인 6,000원에 판매할 경우 현재 7개 매출액 84,000원에 맞추려면 14개를 팔아야 합니다."
+        self.assertEqual(check(text),text)
+        for change in ("현재 8개","매출액 83,000원","13개를"):
+            bad=text.replace("현재 7개" if "현재" in change else "매출액 84,000원" if "매출액" in change else "14개를",change)
+            self.assertNotIn(change,check(bad))
+
     def test_pos_counts_and_dates_are_checked_before_preserving_the_observation(self):
         facts = dict(period=dict(start_date="2026-01-29", end_date="2026-02-04"),
                      item_scope=dict(own_menu="구움과자", orders=3),
@@ -64,7 +110,7 @@ class Advice(unittest.TestCase):
         self.assertEqual(workflow.selected_offer("1안과 2안",card),{})
         self.assertEqual(workflow.selected_offer("1번으로",dict(card,selected_index=0))["action"],"유지")
 
-    def test_lost_sample_numbers_restore_only_trusted_measurements(self):
+    def test_lost_sample_numbers_remain_on_card_without_rewriting_text(self):
         facts=dict(registered_price=150000, catalog_reference=dict(stores=4,test_stores=4,
             match="similar_name",median=10500,own_to_median=14.29,source="eatlog_public_listings"),
             reference_stress=dict(minimum_units=172,baseline_units=12))
@@ -72,12 +118,17 @@ class Advice(unittest.TestCase):
         original=lead+"\n\n가상 표본 중앙값 10,500원과 비교하면 14.29배 높습니다.\n172개가 필요합니다. https://untrusted.invalid"
         filtered=search.unavailable_answer({"cause":"missing_public_subject"},original,True,facts=facts,optional=True)
         self.assertNotIn("14.29배",filtered)
-        fixed=b.restore_catalog_metrics(filtered,original,facts)
-        self.assertTrue(fixed.startswith(lead))
-        self.assertIn("가상 표본",fixed)
-        self.assertEqual(b.metric_mentions(fixed,facts),["median","multiple","reference_units"])
-        self.assertNotIn("https",fixed)
-        self.assertEqual(b.restore_catalog_metrics(fixed,original,facts),fixed)
+        self.assertIn(lead,filtered)
+        self.assertNotIn("https",filtered)
+        self.assertEqual(b.metric_mentions(original,facts),["median","multiple","reference_units"])
+        self.assertNotIn("multiple", b.metric_mentions(filtered,facts))
+        from test_ai_decision_support import finalize
+        outcome=evaluate("가격 검토", market_basis="local_offer")
+        outcome["verified_facts"].update(facts)
+        text,card=finalize(outcome,filtered,failed=True)
+        self.assertEqual(text,filtered)
+        self.assertEqual(card["catalog_reference"],facts["catalog_reference"])
+        self.assertEqual(card["reference_stress"],facts["reference_stress"])
         line="우리 등록가 150,000원은 가상 표본 중앙값 10,500원의 14.29배입니다."
         for text in (line,line.replace("150,000","160,000")):
             result=search.unavailable_answer({"cause":"empty"},text,True,facts=facts,optional=True)
@@ -159,7 +210,12 @@ class Advice(unittest.TestCase):
             original = saved
             self.assertTrue(replay["answer"].startswith("**추가 인상에 반대합니다.**"))
             self.assertIn("기본 상품을 재설계하세요.",replay["answer"])
-            self.assertEqual(replay["_slots"]["analysis_trace"]["display_metrics"],["median","multiple","reference_units"])
+            trace = replay["_slots"]["analysis_trace"]
+            self.assertEqual(trace["model_metrics"],["median","multiple","reference_units"])
+            self.assertEqual(trace["display_metrics"],[])  # ambiguous ratio and unscoped hurdle
+            self.assertEqual(replay["answer"].split(), (saved.split("\n")[0]+" 기본 상품을 재설계하세요.").split())
+            self.assertEqual(replay["read_views"][0]["catalog_reference"]["median"],4000)
+            self.assertEqual(replay["read_views"][0]["catalog_reference"]["own_to_median"],2)
             self.assertEqual(replay["read_views"][0]["reference_stress"]["minimum_units"],"12")
         self.assertEqual(result["answer"],original)
         trace=result["_slots"]["analysis_trace"]
@@ -232,7 +288,8 @@ class Advice(unittest.TestCase):
                         self.assertIn("status_quo",str(data["input"]))
                         self.assertIn("forgone_benefits",str(data["input"]))
                         self.assertIn("registered_matches_all_pos_units",str(data["input"]))
-                        answer=dict(answer=message,option=2,price_assessment=True,next_step="review",display_tools=[])
+                        answer=dict(answer=message,option=2,price_assessment=True,next_step="review",display_tools=[],
+                                    public_claims=[])
                         self.assertEqual(set(answer),set(schema["required"]))
                         call=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
                     return httpx.Response(200,json=dict(status="completed",output=[call]))
@@ -254,10 +311,38 @@ class Advice(unittest.TestCase):
                      patch.object(harness,"dispatch",side_effect=read), \
                      patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(transport))):
                     result=agent.respond(question,[],"merchant",uuid4(),uuid4())
-                self.assertIn(message.split(".")[0],result["answer"])
+                self.assertEqual(message,result["answer"])
                 self.assertEqual(result["read_views"][0]["selected_index"],2)
                 self.assertNotIn("권장 가격이나",result["answer"])
                 self.assertLessEqual(len(steps),4)
+
+    def test_bound_quantities_keep_natural_language_and_combined_case(self):
+        from eatlog_api.domains.ai import presentation, decision_metrics
+        period = dict(start_date="2026-11-01",end_date="2026-11-30",timezone="Asia/Seoul")
+        goal = decision_metrics.payment_goal("순결제액을 30% 늘리려면?",dict(
+            store_recorded_payments=dict(period=period,payments=[dict(currency="KRW",net_amount="1950000")]),
+            store_pos_report=dict(period=period,orders_by_status={"paid":12})))
+        values=decision_metrics.answer_values({"verified_facts":{"growth_goal":goal}})
+        template=("일괄 할인은 권하지 않습니다.\n\n주문을 {{store_mixed.extra_orders}} 늘린다면 "
+                  "전체 주문에 건당 {{store_mixed.extra_krw_per_order}}을 더 확보해야 합니다.")
+        self.assertEqual(presentation.render_decision(template,values),
+            "일괄 할인은 권하지 않습니다.\n\n주문을 2건 늘린다면 전체 주문에 건당 18,572원을 더 확보해야 합니다.")
+        self.assertNotIn("item.orders",values)
+        self.assertEqual(values["store.extra_orders_if_net_per_order_fixed"],"4건")
+        self.assertEqual(presentation.render_decision("한 달에 {{item.orders}}. 인상에 반대합니다.",values),
+                         "한 달에 〔수치 미확인〕. 인상에 반대합니다.")
+        self.assertNotIn("99배",presentation.render_decision("평균의 99배입니다.",values))
+
+    def test_current_turn_references_are_typed_and_public_claims_cannot_replace_advice(self):
+        from eatlog_api.domains.ai import presentation, decision_metrics
+        facts=dict(registered_price="5200.00",item_scope=dict(units="9.000",orders=5),
+                   catalog_reference=dict(test_stores=3,stores=3,mean=4000,own_to_mean=1.3))
+        values=decision_metrics.answer_values(dict(verified_facts=facts))
+        text="판매 {{item.units}} · 메뉴 주문 {{item.orders}}입니다. 가상 표본 평균 {{virtual.mean}}의 {{virtual.own_to_mean}}입니다."
+        self.assertEqual(presentation.render_decision(text,values),
+            "판매 9개 · 메뉴 주문 5건입니다. 가상 표본 평균 4,000원의 1.3배입니다.")
+        self.assertEqual(search.grounded_answer({"status":"empty"},"가짜 5,000원 https://example.org",citations_only=True),("",None))
+        self.assertNotIn("4,000원",presentation.render_decision(text,{}))
 
     def test_public_measure_is_not_an_identity(self):
         from eatlog_api.domains.ai import harness, research_evidence as evidence

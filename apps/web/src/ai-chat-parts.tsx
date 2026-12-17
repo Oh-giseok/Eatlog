@@ -392,8 +392,11 @@ export function CustomerReadView({ formMessage, view, onStoreNavigate, onCustome
     const id = row[kind === 'reservation' ? 'reservation_id' : 'entry_id'];
     const states = kind === 'reservation' ? ['confirmed', 'called', 'grace_expired'] : ['waiting', 'called', 'call_expired'];
     if (!onSelection || typeof id !== 'string' || !states.includes(String(row.status))) return null;
-    return <Button size="small" onClick={() => onSelection(`선택한 ${kind === 'reservation' ? '예약' : '웨이팅'}의 취소 내용을 보여 주세요.`,
-      { page: kind === 'reservation' ? 'reservations' : 'waitlist', selected_booking_ref: id, selected_booking_kind: kind })}>취소 내용 확인</Button>;
+    return <Button size="small" variant={kind === 'reservation' ? 'outlined' : 'text'}
+      onClick={() => onSelection(`선택한 ${kind === 'reservation' ? '예약' : '웨이팅'}의 취소 내용을 보여 주세요.`,
+        { page: kind === 'reservation' ? 'reservations' : 'waitlist', selected_booking_ref: id, selected_booking_kind: kind })}>
+      {kind === 'reservation' ? '취소하기' : '취소 내용 확인'}
+    </Button>;
   };
   const renderRow = (row: Record<string, unknown>) => {
     if (view.kind === 'my_notifications') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '알림')} · {row.event_type === 'reservation_start_called' ? '예약 시간 도착' : row.source_type === 'reservation' ? '예약' : row.source_type === 'waitlist' ? '웨이팅' : '앱'} 알림</strong><span>{row.read_at ? '읽음' : '읽지 않음'} · {displayCompactDate(row.created_at)}</span></div>;
@@ -403,7 +406,16 @@ export function CustomerReadView({ formMessage, view, onStoreNavigate, onCustome
     if (view.kind === 'get_public_store_detail') return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{row.is_representative === true && '대표 · '}{row.is_best === true && 'BEST · '}{String(row.name)} · {displayMoney(row.price, row.currency)}</strong>{typeof row.menu_group === 'string' && <small>{row.menu_group}</small>}{typeof row.description === 'string' && row.description.trim().length > 0 && <span>{row.description}</span>}</div>;
     if (view.kind.startsWith('my_visit')) return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '방문')} · {displayCompactDate(row.visited_at)}</strong>{list(row.personal_payments).length ? <span>내 결제 금액 · {list(row.personal_payments).map(item => displayMoney(item.amount, item.currency)).join(' · ')}</span> : <span>내 결제 기록 없음</span>}</div>;
     if (view.kind.startsWith('my_waitlist')) return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '내 웨이팅')}{row.position != null && ` · 대기 ${String(row.position)}번째`} · <StatusBadge value={row.status} /></strong>{(row.teams_ahead != null || row.wait_minutes != null || !!row.is_called) && <span>{[row.teams_ahead != null && `내 앞 ${row.teams_ahead}팀`, row.wait_minutes != null && `경과 ${row.wait_minutes}분`, row.is_called && '호출됨'].filter(Boolean).join(' · ')}</span>}{cancelBooking(row, 'waitlist')}</div>;
-    return <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(row.store_name ?? '예약')} · {displayCompactDate(row.scheduled_start)}</strong><span>{String(row.party_size ?? '—')}명 · <StatusBadge value={row.status} /></span>{cancelBooking(row, 'reservation')}</div>;
+    return <div className="eatlog-ai-read-entry eatlog-ai-reservation-entry">
+      <div>
+        <strong>{String(row.store_name ?? '예약')}</strong>
+        <span>{displayCompactDate(row.scheduled_start)} · {String(row.party_size ?? '—')}명</span>
+      </div>
+      <div className="eatlog-ai-reservation-actions">
+        <StatusBadge value={row.status} />
+        {cancelBooking(row, 'reservation')}
+      </div>
+    </div>;
   };
   const zone = typeof report.timezone === 'string' ? report.timezone : 'Asia/Seoul';
   if (view.kind === 'reservation_floor_plan' || view.kind === 'reservation_available_times') {

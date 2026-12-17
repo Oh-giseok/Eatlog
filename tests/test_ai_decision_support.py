@@ -11,6 +11,15 @@ PILOT=dict(scope="pilot",action="구간 한정 시험",benefit_hypothesis="추�
 PERIOD=dict(start_date="2026-11-15",end_date="2026-12-14",timezone="Asia/Seoul")
 
 
+def finalize(outcome, text, choice=(0, None), *, failed=False):
+    from types import SimpleNamespace
+    from eatlog_api.domains.ai import agent, privacy
+    views = []
+    answer = agent._finalize_decision(outcome, choice, text, failed, SimpleNamespace(current={}),
+                                      views, privacy.ModelBoundary())
+    return answer, views[0]
+
+
 def evaluate(message, history=(), units=12, **kwargs):
     args=dict(goal="수익",proposal="가격 검토",menu_name="제품",alternatives=[BASE,PILOT])
     plan=b.DecisionPlan(**{**args,**kwargs})
@@ -22,6 +31,45 @@ def evaluate(message, history=(), units=12, **kwargs):
 
 
 class Support(unittest.TestCase):
+    def test_current_item_goal_uses_line_amount_even_with_store_payments(self):
+        plan = b.DecisionPlan(goal="성장", proposal="확대", menu_name="꽃다발", alternatives=[BASE,PILOT])
+        d = b.Decision(plan,"꽃다발 매출을 30% 늘리려면?",[])
+        d.observe("store_recorded_payments",dict(status="ok",period=PERIOD,
+                  current=[dict(currency="KRW",net_amount="1950000")]))
+        d.observe(b.POS,dict(status="ok",period=PERIOD,popular_menu=[
+            dict(name="꽃다발",currency="KRW",quantity=12,orders=8,item_amount="1800000")]))
+        outcome = d.evaluate()
+        state = b.reasoning_input(outcome)
+        facts = state["verified_facts"]
+        self.assertNotIn("growth_goal",facts)
+        goal = facts["sales_goal"]
+        self.assertEqual((goal["target"],goal["difference"],goal["required_units"],goal["additional_units"]),
+                         ("2340000","540000",16,4))
+        self.assertEqual(state["economic_analysis"][-1]["result"]["status_quo"]["gap_if_unchanged_krw"],"540000")
+        self.assertEqual(m.answer_values(outcome)["item.additional_units"],"4개")
+
+    def test_segment_goal_excludes_unselected_hours_and_unquoted_rates(self):
+        def run(rate, buckets):
+            plan=b.DecisionPlan(goal="성장",proposal="확대",sales_growth=rate,pos_dimension="hour",
+                                buckets=buckets, alternatives=[BASE,PILOT])
+            d=b.Decision(plan,"오전 열 시에 25% 더 팔고 싶어",[])
+            d.observe("store_pos_segments",dict(status="ok",period=PERIOD,dimension="hour",menu_name=None,
+                segments=[dict(currency="KRW",bucket=h,units=2,orders=1,item_amount=v,item_discount=0)
+                          for h,v in [(10,8000),(11,9000)]]))
+            return d.evaluate()["verified_facts"]
+        goal=run("25%",[10])["sales_goal"]
+        self.assertEqual((goal["scope"],goal["target"]),("segment","10000"))
+        self.assertNotIn("required_units",goal)
+        self.assertNotIn("sales_goal",run("20%",[10]))
+        self.assertNotIn("sales_goal",run("25%",[]))
+
+    def test_natural_quantities_and_legacy_units(self):
+        from eatlog_api.domains.ai.presentation import render_decision
+        prose="30% 목표는 234만원입니다. 540,000원 더 필요합니다. 15.6개라 총 16개, 추가 4개입니다."
+        self.assertEqual(render_decision(prose,{}),prose)
+        self.assertEqual(render_decision("{{item.units}}개, {{virtual.stores}}곳, {{store.paid_orders}}건",
+            {"item.units":"12개","virtual.stores":"4곳","store.paid_orders":"11건"}),"12개, 4곳, 11건")
+
     def test_store_goal_uses_current_net_only(self):
         plan = b.DecisionPlan(goal="성장", proposal="구성 개선", alternatives=[BASE,PILOT])
         def run(message, payments):
@@ -34,12 +82,10 @@ class Support(unittest.TestCase):
         goal = result["verified_facts"]["growth_goal"]
         self.assertEqual((goal["baseline"],goal["target"],goal["difference"]),("1950000","2535000","585000"))
         self.assertEqual(goal["period"],PERIOD)
-        text = b.show_goal("추가 구매를 시험하세요.", goal)
-        self.assertIn("2,535,000원",text)
-        self.assertIn("585,000원",text)
-        self.assertEqual(b.show_goal(text,goal),text)
+        self.assertEqual(goal["execution"]["daily_gap_krw"],19500)
+        self.assertEqual(result["economic_analysis"][-1]["result"]["status_quo"]["gap_if_unchanged_krw"],"585000")
         natural = "순결제액 목표는 253.5만원이며 58.5만원을 더 확보해야 합니다."
-        self.assertEqual(b.show_goal(natural,goal),natural)
+        self.assertEqual(b.metric_mentions(natural, result["verified_facts"]), ["target","difference"])
         self.assertEqual(len(result["economic_analysis"]),8)
         for q,entries in [(message,[]),(message,rows*2),(message,[dict(rows[0],net_amount="0")]),
                           ("매출이 30% 증가했나요?",rows),("가격을 30% 올릴까?",rows)]:
@@ -64,7 +110,7 @@ class Support(unittest.TestCase):
         self.assertEqual(result["price_scenario"]["baseline_units"],12)
         self.assertIsNone(result["price_scenario"]["baseline_contribution"])
         answer="20만원에는 9개가 필요하고 8개면 160만원입니다."
-        self.assertEqual(b.supplement(answer,result),answer)
+        self.assertEqual(finalize(result, answer)[0],answer)
         for q in (None,0):
             result=evaluate("20만원",units=q,proposed_price="20만원")
             self.assertEqual(result["price_change"]["price_change_pct"],D("33.33"))
@@ -73,7 +119,8 @@ class Support(unittest.TestCase):
     def test_cost_and_no_endorsement(self):
         result=evaluate("20만원이면 되겠지? 원가 21만원",proposed_price="20만원",unit_cost="21만원")
         self.assertFalse(result["action_plan"])
-        self.assertIn("보류",result["validation"]["rationale"])
+        self.assertNotIn(2,b.selectable(result))
+        self.assertFalse(result["validation"]["rationale"])
         self.assertIsNone(result["price_scenario"]["contribution_required_units"])
         row=b.price_scenario(100,20,120,old_cost=20,new_cost=60,fixed=100,volumes=[20])["scenarios"][0]
         self.assertGreater(row["revenue_delta"],0)

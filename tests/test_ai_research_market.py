@@ -58,7 +58,7 @@ class Market(unittest.TestCase):
                     reply = dict(order=[1,0],grades=["direct","direct"])
                 else:
                     reply = spec.NOTES
-                return httpx.Response(200,json=dict(model=spec.specialist.MODEL,choices=[
+                return httpx.Response(200,json=dict(model=spec.MODEL,choices=[
                     dict(finish_reason="stop",message=dict(content=json.dumps(reply)))]))
             if save and not inputs and any(t["name"]==harness.PLAN_REPORT for t in body["tools"]):
                 call=dict(type="function_call",name=harness.PLAN_REPORT,call_id="file",
@@ -141,7 +141,11 @@ class Market(unittest.TestCase):
             self.assertTrue(result["answer"].startswith("기본 한 잔이라면"),result["answer"])
             card=result["read_views"][0]
             self.assertTrue(result["answer"].startswith(card["reason"]))
-            self.assertEqual(card["recommendation"],"구성별 지불 의사 확인")
+            if history is not None:  # option 1 conflicts with next_step=review
+                self.assertEqual(card["selected_index"],0)
+                self.assertIsNone(card["recommendation"])
+            else:
+                self.assertEqual(card["recommendation"],"구성별 지불 의사 확인")
             self.assertEqual(len(card["options"]),2)
             self.assertIsNone(card["price_change"])
             self.assertIsNone(card["scenario"])
@@ -149,15 +153,21 @@ class Market(unittest.TestCase):
             self.assertNotIn("추가 인상에 반대",result["answer"])
             self.assertIn("9,000원",result["answer"])
             return result
-        self.assertIn("보류",result["answer"])
+        if structured:
+            self.assertIn("보류",result["answer"])
+        else:
+            self.assertIn("현행 조건과 구성 변경을 비교하세요.",result["answer"])
+            self.assertNotIn("보류",result["answer"])
+            self.assertIsNone(result["read_views"][0]["recommendation"])
         view=result["read_views"][0]
         self.assertNotIn("익명 고객",str(view))
         self.assertNotIn("인물_",str(view))
         self.assertEqual(view["kind"],"decision_options")
         if structured:
             if structured=="challenge":
-                self.assertIn("추가 인상에 반대",result["answer"])
-                self.assertIn("적정가",result["answer"])
+                self.assertNotIn("추가 인상에 반대",result["answer"])
+                self.assertTrue(result["answer"].startswith("추가 인상은 보류하고 현재 조건을 유지하세요."))
+                self.assertIn("status_quo",final["economic_analysis"][-1]["result"])
             if structured=="numeric":
                 self.assertIn("원가를 확인하세요",result["answer"])
                 self.assertNotIn("30만",result["answer"])
@@ -185,7 +195,7 @@ class Market(unittest.TestCase):
             self.assertEqual([r["reference"] for r in sample["rows"]],[1,2])
         else:
             self.assertIsNone(sample)
-            self.assertIn("공헌이익",result["answer"])
+            self.assertIn("공헌이익",str(view["options"]))
 
     def test_valuation_contract_survives_failed_search_across_intents(self):
         for case in [("raise","우리 매장 라떼 9천원인데 더 받아도 될까?"),
@@ -263,6 +273,6 @@ class Market(unittest.TestCase):
             result=decision.evaluate()
             self.assertEqual(len(result["economic_analysis"]),8)
             self.assertGreaterEqual(len(result["alternatives_as_hypotheses"]),2)
-            self.assertIn("처리 능력",business.verdict("근거 부족",result,True))
+            self.assertFalse(business.reasoning_input(result)["economic_analysis"][-1]["result"]["status_quo"]["capacity_verified"])
             self.assertFalse(result["external_sources"])
             self.assertIsNone(result["market_sample"])

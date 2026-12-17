@@ -157,6 +157,15 @@ class PublicEvidenceTests(unittest.TestCase):
                 self.assertNotIn(term,text)
         self.assertFalse(e.independent("POS 판매 수량 120개",views))
 
+    def test_separate_web_claims_cannot_fall_back_to_unrelated_excerpts(self):
+        result=dict(status="ok",public_evidence=[source("커피 판매 12건")])
+        for unsupported in ("공개 자료를 확인했습니다.", "커피 판매 120건 "+URL):
+            self.assertEqual(e.grounded_answer(result,unsupported,citations_only=True),("",None))
+        supported="커피 판매 12건 "+URL
+        text,view=e.grounded_answer(result,supported,citations_only=True)
+        self.assertEqual(text,supported)
+        self.assertEqual(view["scope"],"cited")
+
     def test_evidence_deduplication(self):
         row=source("커피 판매 12건")
         text,view=e.grounded_answer(dict(status="ok",public_evidence=[row,row]),"커피 판매 12건 "+URL)
@@ -202,7 +211,10 @@ class PublicEvidenceTests(unittest.TestCase):
             decision.observe(b.POS,dict(status="ok",popular_menu=[dict(name="A",quantity=12,currency="KRW")]))
             result=decision.evaluate()
             trial=result["alternatives_as_hypotheses"][0]
-            self.assertNotIn("8개 이하",b.align_trial("8개 이하라면 중단하세요.",result))
+            self.assertEqual(trial["stop_condition"], "8개 이하 중단")
+            self.assertNotIn("8개 이하", str(trial.get("trial_basis")))
+            self.assertIsNone(result["action_plan"])
+            b.resolve_choice(result,1,"소량 시험")
             self.assertEqual(result["review_conditions"],[result["action_plan"]["stop"]])
             self.assertEqual(trial.get("trial_basis",{}).get("required_units"),minimum)
             if minimum:

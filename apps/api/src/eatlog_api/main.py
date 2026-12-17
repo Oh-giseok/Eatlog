@@ -1,6 +1,7 @@
 """EatLog API entry point."""
 
 import os
+from contextlib import asynccontextmanager
 from typing import get_args
 
 from fastapi import FastAPI, HTTPException, Request
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from .auth import router as auth_router
 from .domains.ai.customer_decisions import router as customer_decisions_router
 from .domains.ai.router import router as ai_router
+from .domains.ai.specialist import check_catalog
 from .domains.ai.sessions import router as ai_sessions_router
 from .domains.booking.booking_writes import router as customer_booking_writes_router
 from .domains.booking.waitlist_eligibility import router as customer_waitlist_eligibility_router
@@ -48,7 +50,14 @@ from .domains.store_ai_conversation_categories import router as store_ai_convers
 from .domains.booking_expiry import booking_expiry_lifespan
 from .social import router as social_router
 
-app = FastAPI(title="EatLog API", version="0.1.0", lifespan=booking_expiry_lifespan)
+@asynccontextmanager
+async def lifespan(app):
+    async with booking_expiry_lifespan(app):
+        await check_catalog()
+        yield
+
+
+app = FastAPI(title="EatLog API", version="0.1.0", lifespan=lifespan)
 web_origins = [part.strip() for part in os.environ.get("EATLOG_WEB_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if part.strip()]
 write_origins = set(web_origins) | {os.environ.get("EATLOG_API_PUBLIC_URL", "http://localhost:8000").rstrip("/")}
 app.add_middleware(

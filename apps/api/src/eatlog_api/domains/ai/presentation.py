@@ -41,6 +41,55 @@ def decision_format(names, indices, *, review_price=False):
     return result
 
 
+def bind_decision_format(fmt, values):
+    """The model owns the narrative and placement. The server supplies only typed quantities."""
+    schema = fmt["format"]["schema"]
+    schema["properties"]["public_claims"] = {
+        "type":"array", "items":{"type":"string"}, "maxItems":5,
+        "description":"Only factual web claims, each with the matching source URL. Empty without verified sources."}
+    schema["required"].append("public_claims")
+    schema["properties"]["answer"]["description"] += (
+        " Write your complete judgment, interpretation, limitations and action in answer. "
+        "Put external factual claims and URLs only in public_claims. Write numbers naturally in Korean "
+        "with units once. Use verified measurements and calculations below; do not print keys or braces. "
+        "Use store and store_mixed for whole-store goals only, item for the selected product. "
+        "Keep store_mixed values together, trial_N within its original plan index, and distinguish assumptions "
+        "from observations. When evidence is missing, explain the limitation naturally without inventing a figure. "
+        "Identify virtual samples as 가상 표본. Never invent values. Verified quantities: "
+        + ", ".join("{{"+key+"}}="+value for key,value in values.items()))
+
+
+def render_decision(text, values):
+    """Resolve explicit references without interpreting, splitting or reconstructing advice."""
+    import re
+    missing = "〔수치 미확인〕"
+    text = re.sub(r"https?://[^\s<>]+|www\.[^\s<>]+", "〔출처 미확인〕", text, flags=re.I)
+    # Only a named price benchmark can be corrected to the catalog multiple.
+    # An unrelated average (e.g. order volume) must not inherit that price.
+    def comparison(match):
+        from decimal import Decimal
+        expected = [v for k,v in values.items() if k in ("catalog.own_to_mean","virtual.own_to_mean")]
+        if not match["basis"]:
+            return match[0] if expected else match[0].replace(match["multiple"], missing)
+        if len(expected) != 1:
+            return match[0]
+        raw = match["multiple"][:-1].strip()
+        precision = len(raw.partition(".")[2])
+        if abs(Decimal(raw)-Decimal(expected[0][:-1].replace(",",""))) <= Decimal("0.5").scaleb(-precision):
+            return match[0]
+        return match[0].replace(match["multiple"], expected[0])
+
+    text = re.sub(r"(?:(?P<basis>가상 표본|등록가 표본|등록 매장) |^)"
+                  r"평균(?: 가격)?의 (?P<multiple>\d+(?:\.\d+)?[ \t]*배)", comparison, text)
+
+    # Legacy templates may have repeated the unit already included in the value.
+    def resolve(match):
+        value = values.get(match[1].strip(), missing)
+        suffix = match[2] or ""
+        return value if value.endswith(suffix) or value == missing else value + suffix
+    return re.sub(r"\{\{([^{}]*)\}\}(원|%|배|건|개(?!월)|명|곳|일)?", resolve, text)
+
+
 def unpack(text):
     # Older response adapters can return a plain answer without a card selection.
     if not text.lstrip().startswith("{"):

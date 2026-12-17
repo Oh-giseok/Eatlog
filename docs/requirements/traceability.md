@@ -29,7 +29,7 @@
 
 **2026-12-15 M16 경영 상담 02-6L~P.** 매장 채팅에서 `agent.respond`가 경영 계획과 최종 답변 생성을 분리한다. `business_decision`은 같은 메뉴의 등록가와 POS 단가 범위, 주문당·개당 항목 금액을 구분한다. `external_search`와 `research_evidence`는 외부 근거와 내부 수치를 분리하고 후보 식별 해시와 탈락 분류만 진단한다. `presentation`의 단일 본문과 추천 번호가 대안 카드와 기존 `ai_turns` 및 `conversation_reports.evidence`로 이어진다. 기존 메뉴·주문·주문 항목·대화 자료를 사용하며 신규 화면과 데이터 엔터티는 없다. `tests/test_ai_advice_synthesis.py`에서 단위 혼동, 조건부 판단 보존, 세 업종 모의 상담, 카드·보고서 연결, 검색 후보 중복과 탈락 이유를 검증한다. 저장 응답 재생과 새 모델 생성 검증은 구분한다.
 
-**2026-12-15 M16 경영 상담 02-6G~K 추가 검증.** 공개 매장 행정구역과 사용자 상품의 출처를 분리해 `harness.dispatch` → `market_comparison.scoped_offer` → 기존 공개 검색 검증 및 전송 경로를 사용한다. `tests/test_ai_research_scopes.py`에서 지역 표기 변형과 비공개 필드 차단을 모의 HTTP 요청으로 확인한다. `agent.respond` → `specialist.ProviderCooldown`은 429 이후 같은 백엔드 프로세스에서 선택적 위임만 유예한다. `tests/test_ai_research_specialist.py`에서 대기 시간, 단일 복구 요청, OpenAI 단독 처리와 검색 유지 여부를 검증한다. 기존 매장 공개 정보와 대화 엔터티를 사용하며 공급자 응답 원문은 저장하지 않는다.
+**2026-12-15 M16 경영 상담 02-6G~K 추가 검증.** 공개 매장 행정구역과 사용자 상품의 출처를 분리해 `harness.dispatch` → `market_comparison.scoped_offer` → 기존 공개 검색 검증 및 전송 경로를 사용한다. `tests/test_ai_research_scopes.py`에서 지역 표기 변형과 비공개 필드 차단을 모의 HTTP 요청으로 확인한다. 2026-12-17 M16 매장 AI 경영 상담에서 `agent.respond`와 `harness.Budget`은 최초 시작 기준 일반 45초, 경영 판단·심층 조사·분석 보고서 최대 120초를 적용한다. `specialist.Specialist`는 최종 생성용 10초를 제외한 잔여 시간만 사용한다. DEEPSEEK_ENABLED로 선택하며 별도 시간 설정은 필요 없다. 429는 해당 턴의 위임을 중단하고 OpenAI로 복귀한다. 같은 워커가 공급자 지정 대기만 준수하며 자동 재시도하지 않는다. 기존 ai_turns 진단과 `tests/test_ai_research_specialist.py`에서 HTTP 결과·위임 채택·질문 간 격리를 확인한다.
 
 **2026-12-15 M16 경영 상담 02-6G~K.** 매장 채팅 → 승인된 메뉴·POS 조회와 공개 범위 검증(harness, market_comparison) → business_decision의 동일 기간 판매량·공헌이익 조건과 specialist의 선택적 반론 → agent의 최종 판단 → presentation의 대안 카드 및 기존 ai_turns → conversation_reports의 추천 근거. tests/test_ai_judgment_flow.py에서 공개 지역과 상품의 독립 검증, 개인정보 별칭, 자료 부족 시 시험안과 실행 제약, 대안별 수량 조건, 모델 요청 최소화, 본문·카드·보고서 입력 일치를 검증한다. 승인 및 저장 계약과 데이터 엔터티는 유지한다.
 
@@ -456,3 +456,12 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 - C01·C02 | 고객 챗봇 매장 검색 → 더보기 → 상세·예약. discovery/store_reads와 ai/customer/store_reads가 stores, menu_items, 예약 정책에서 최대 20곳을 조회하고 모델에는 5곳만 제공한다.
 
 - C05·C06·C07 | 고객 채팅 → 내 대기 순서 → 즉시 입장 확인. ai/agent.current_queue_reply, ai/customer/waitlist_reads, booking/waitlist_reads는 로그인 계정의 waitlist_entries만 조회하고 좌석은 기존 적격성 API로 검증한다.
+
+
+**M16 매장 경영 상담 1차** — 매장 AI 상담에서 agent._finalize_decision은 모델의 판단을 보존한다. business_decision과 decision_metrics가 산출한 근거를 최종 모델 입력과 ai-decision-card에 전달한다. ai_turns 저장 계약은 유지한다.
+
+**M16 검색 실패 시 경영 상담** — 매장 상담 응답(agent, external_search, research_evidence)은 검색 실패 시에도 내부 지표의 주체·단위·기간을 구분한다. specialist는 분석 응답 거절 사유를 제한된 상태 코드로 ai_turns의 기존 분석 기록에 전달한다.
+
+**C06 고객 AI 예약 카드** — 고객 AI 내 예약 목록(ai-chat-parts.tsx)은 my_reservations 결과의 매장명·일시·인원과 예약 상태를 분리 표시한다. 취소하기는 기존 selected_booking_ref로 본인 예약 취소 확인 흐름을 연다.
+
+**M16 매장 상담의 수치와 해석 분리** — 매장 AI 경영 상담 → agent._prepare_offers → decision_metrics.answer_values → presentation.render_decision → 기존 ai_turns·카드·보고서. OpenAI는 해석과 추천을 작성하고 서버는 해당 턴 수치·단위와 외부 인용을 분리 검증한다.

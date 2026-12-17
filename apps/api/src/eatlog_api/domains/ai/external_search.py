@@ -605,9 +605,11 @@ def search(account_id, store_id, topic, terms=()):
         return unavailable
 
 
-def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
+def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citations_only=False):
     """Keep citations local to their supporting sentence, with conservative numeric checks."""
     view = reference_view(result,answer)
+    if not view and citations_only:
+        return "", None
     if not view:
         return unavailable_answer({},answer,mixed,views,facts=facts), None
     sources = {s["url"]:s for s in view["data"]}
@@ -673,6 +675,8 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None):
             lines.append(line)
             used.update((src["url"],src) for src in cited)
     if not used:
+        if citations_only:
+            return "", None
         if conflicts:
             return "\n".join(lines).strip(), None
         # V107(2026-12-17): 검증을 통과한 가격 자료가 있는데 모델 문장이 대조에서 모두 떨어지면
@@ -743,6 +747,28 @@ def claim_lines(answer):
         yield from re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*))\s+(?!https?://)|(?<=이며)\s+(?=주변|외부|경쟁|타사)|(?<=이고)\s+(?=주변|외부|경쟁|타사)|(?<=,)\s+(?=주변|외부|경쟁|타사)",paragraph)
 
 
+def _decision_evidence(answer, facts, views):
+    """Keep the model's paragraphs. Check claims against their own source, not search availability."""
+    scoped = False
+    for paragraph in answer.splitlines():
+        if not paragraph.strip():
+            yield None
+            continue
+        for line in claim_lines(paragraph):
+            if not line.strip():
+                continue
+            parts = research_evidence.local_clauses(line, facts, views, scoped=scoped)
+            if not parts:
+                scoped = False
+            for part in parts:
+                if isinstance(part, research_evidence.Claim) and "catalog_reference" in part.dependencies:
+                    scoped = True
+                elif research_evidence._external_claim(line) and not (
+                        isinstance(part, research_evidence.Claim) and part.kind=="LIMITATION"):
+                    scoped = False
+                yield part
+
+
 def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=False):
     cause = (result or {}).get("cause")
     notice = {
@@ -764,8 +790,14 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
     kept = []
     lost_context = False
     explained = False
-    for line in (part for sentence in claim_lines(answer)
-                 for part in research_evidence.local_clauses(sentence, facts if mixed else None, views)):
+    decision = mixed and bool(facts)
+    parts = _decision_evidence(answer, facts, views) if decision else claim_lines(answer)
+    paragraphs = [[]]
+    for line in parts:
+        if line is None:
+            if paragraphs[-1]:
+                paragraphs.append([])
+            continue
         verified = line if isinstance(line, research_evidence.Claim) else None
         line = verified.text if verified else line.strip()
         if not line or re.search(r"https?://|www\.|〔출처|\[\d+\]",line):
@@ -773,6 +805,10 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
             continue
         if (lost_context or not kept) and re.match(r"^(?:이는|이것은|이 수치는|이 금액은|해당 수치는)\s",line):
             continue
+        if (decision and not verified and not re.search(r"\d|[%％]",line)
+                and not research_evidence._external_claim(line)):
+            # Verification of an unrelated web source cannot veto qualitative advice.
+            verified = research_evidence.Claim(line,"HYPOTHESIS",(),True)
         claim = verified or research_evidence.local_claim(line,views)
         if not claim.admissible:
             lost_context = True
@@ -783,18 +819,21 @@ def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=
             if (re.search(r"\d|[％%]|에 따르면|발표|보도|통계상|조사 결과",line) or
                     not re.search(r"하세요|보세요|권합니다|세우세요|만드세요|확인하는 편|검토하는 편|확인해야|살펴봐야|함께 봐야|기준을 두는 편",line)):
                 continue
-        if line.endswith((",","，","이며","이고","하며")):
+        if not decision and line.endswith((",","，","이며","이고","하며")):
             if claim.kind != "INTERNAL_FACT":
                 continue
             line = re.sub(r"(?:이며|이고|하며)$","",line.rstrip(",，")).rstrip()+"입니다."
         if line not in kept and line != notice:
             kept.append(line)
+            paragraphs[-1].append(line)
             explained |= claim.kind == "LIMITATION" and "external_public_search" in claim.dependencies
             lost_context = False
     # Preserve model paragraphs whenever verification did not change the text.
     original = [part.strip() for part in claim_lines(answer) if part.strip()]
     body = answer.strip() if kept == original else "\n".join(kept)
-    if optional and body and (explained or cause=="missing_public_subject"):
+    if decision and kept != original:
+        body = "\n\n".join(" ".join(lines) for lines in paragraphs if lines)
+    if optional and body and (decision or explained or cause=="missing_public_subject"):
         return body
     if explained and cause in ("empty", "insufficient"):
         return body

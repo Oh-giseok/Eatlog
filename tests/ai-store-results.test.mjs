@@ -39,7 +39,11 @@ try {
     execution:{calendar_days:30,daily_gap_krw:18000,paid_orders:8,extra_krw_per_order_if_count_fixed:67500,
       extra_orders_if_net_per_order_fixed:3}}}}).replace(/<[^>]+>/g,'');
   assert.match(growth,/30% 성장 목표.*2,340,000원.*540,000원.*18,000원.*8건.*67,500원.*최소 3건/s);
-  for(const label of ['유사한 이름','가상 비교 자료','3곳 중앙값 4,000원','중앙값의 2.25배']) assert.ok(sample.replace(/<[^>]+>/g,'' ).includes(label),label);
+  for(const card of [sample,meanCard]) {
+    assert.match(card,/잇로그에 등록된 다른 매장의 가상 상품 시세/);
+    assert.doesNotMatch(card,/유사한 이름|가상 비교 자료|테스트 3곳 포함|지역 시세 아님/);
+  }
+  for(const label of ['3곳 중앙값 4,000원','중앙값의 2.25배']) assert.ok(sample.replace(/<[^>]+>/g,'' ).includes(label),label);
   assert.doesNotMatch(render(MerchantReadView,{view:{kind:'decision_options',options:[]}}),/EatLog 등록가 비교/);
   const {matchesPlace}=await vite.ssrLoadModule('/src/ai-chat-parts.tsx');
   const lookup={query:'가람역 한식',regions:['가람역'],categories:['한식']};
