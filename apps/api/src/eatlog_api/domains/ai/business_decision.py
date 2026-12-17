@@ -89,6 +89,10 @@ DESCRIPTION = ("Plan a read-only management decision whenever the user asks whet
     "Do not emit personal identifiers. For past proposals set continuation only for an explicit follow-up.")
 
 
+# 기본 식사 시간대(매장 현지 시각, 시작 시각 기준). 매장별 영업시간 반영은 결정 목록에서 정한다.
+MEAL_HOURS = {"아침": range(7, 10), "점심": range(11, 14), "저녁": range(17, 21)}
+
+
 def reviews_price(plan):
     return bool(plan.menu_name and (plan.price_question or plan.market_basis=="local_offer"
                                     or plan.proposed_price or plan.market_comparison))
@@ -299,6 +303,12 @@ class Decision:
             self.prior_offer = None
             self.prior = ""
             self.inputs = {k:v for k,v in self.inputs.items() if k=="unit_cost"}
+        # A meal-time question needs hourly segments even when the planner left the dimension empty.
+        meals = [name for name in MEAL_HOURS if name in message]
+        if plan.pos_dimension is None and meals and not plan.buckets:
+            plan.pos_dimension = "hour"
+            if len(meals) == 1:
+                plan.buckets = list(MEAL_HOURS[meals[0]])
         # Interpret calendar units only after the planner chose a segment dimension.
         if plan.pos_dimension=="weekday":
             weekdays=bool(re.search("평일|주중",message))

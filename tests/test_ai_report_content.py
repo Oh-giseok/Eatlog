@@ -238,3 +238,25 @@ class ReportContentTests(TestCase):
             answer=f"{motive} 관점에서 안내판을 두고 반납 흐름의 변화를 점검해 보세요."
             report=fixture("반납 동선",answer,None,mode)
             self.assertIn(answer,[s["body"] for s in report["analysis_sections"]])
+
+    def test_file_delivery_sentences_stay_out_of_the_report(self):
+        """#7: 분석 답변에 섞인 저장 안내 문장은 보고서 본문에 옮기지 않는다."""
+        import json
+        from eatlog_api.domains.ai import report_content
+        answer = ("결제 기록은 실제 정산 매출과 다를 수 있습니다. 요청하신 분석을 PDF로 저장하도록 처리했습니다.\n"
+                  "보고서가 저장되었습니다. 저장된 보고서는 분석 리포트의 분석 산출물에서 확인하실 수 있습니다.\n"
+                  "PDF 보고서 저장을 위한 분석 자료를 준비했습니다.\n"
+                  "기간 실적 요약을 PDF 보고서로 정리하는 방향이 적절합니다.\n"
+                  "현재 확인한 기간의 자료만으로 요청한 월간 분석을 저장했다고 말씀드릴 수는 없습니다.\n"
+                  "보고서에서는 결제 기록과 메뉴 금액을 구분하고, 추세·이익에 관한 결론은 제외하는 것이 좋습니다.")
+        view = {"kind":"store_visit_summary","paid_totals_by_currency":[
+            {"currency":"KRW","paid_amount":"100","net_amount":"70","refund_amount":"30"}]}
+        text = json.dumps(fixture("매출 분석해서 PDF로 저장해줘", answer, view), ensure_ascii=False)
+        self.assertIn("정산 매출과 다를 수 있습니다", text)
+        self.assertIn("결제 기록과 메뉴 금액을 구분", text)
+        for leaked in ("저장하도록 처리", "보고서가 저장되었습니다", "분석 산출물에서 확인", "저장을 위한", "PDF 보고서로 정리", "저장했다고 말씀"):
+            self.assertNotIn(leaked, text)
+        for line in ("POS 파일을 생성했다는 기록은 없습니다.", "검색 키워드별 유입은 확인할 수 없습니다.",
+                     "재고 기록을 저장하기 위해 마감 점검표를 쓰세요.",
+                     "POS에 주문을 저장했다는 기록만 있습니다."):
+            self.assertEqual([b for _, b in report_content.sentences(line)], [line])

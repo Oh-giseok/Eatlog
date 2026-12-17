@@ -16,6 +16,14 @@ PROPOSAL = re.compile(r"제안|권장|권합니다|추천|검토|점검|시도|�
 OPINION = re.compile(r"해석|판단|가능성|가설|시사|보입니다|어렵|한계|제한|표본|부족|수 있|단정")
 FILE_DIALOG = re.compile(r"(?:파일|다운로드|PDF|Word|JSON).{0,100}?(?:저장해|생성하거나|형식을 선택|만들어 달라|다운로드해)",re.I)
 SENTENCES = re.compile(r"(?<=[.!?。])\s+|\n+")
+# 채팅의 파일 전달 안내는 분석 내용이 아니다. 보고서 본문에 옮기지 않는다(#7).
+DELIVERY = re.compile(r"(?:PDF|Word|워드|JSON|보고서|파일|산출물)\S{0,4}\s?\S{0,12}?\s?(?:저장|다운로드|생성)"
+                      r"(?:하도록\s*처리|되었|됐|했|완료|해\s*두었|해\s*드렸)(?!다는|다고|는지)|분석\s*산출물에서\s*확인"
+                      r"|(?:PDF|Word|워드|JSON|보고서|파일)\S{0,3}\s?(?:저장|생성|작성)\S{0,2}\s?위(?:한|해)"
+                      # 저장 여부를 부정하는 안내('…분석을 저장했다고 말씀드릴 수는 없습니다')도 분석 내용이 아니다.
+                      r"|(?:분석|보고서|파일|자료)\S{0,2}\s?저장(?:했다고\s*(?:말씀|볼|할)|할\s*수\s*없|하지\s*못|이\s*어렵)"
+                      # 파일 형식을 말하는 문장은 보고서 제작 안내다. '키워드'는 형식 이름이 아니다.
+                      r"|(?<![A-Za-z])(?:PDF|Word|DOCX?|JSON)(?![A-Za-z])|(?<![가-힣])워드", re.I)
 
 
 def status_name(code):
@@ -91,7 +99,7 @@ def sentences(text):
         # Attach a citation placed after a full stop to its preceding claim.
         line = re.sub(r"([.!?。])\s+(〔출처[^〕]+〕)", r" \2\1", line)
         for sentence in SENTENCES.split(line):
-            if sentence:
+            if sentence and not DELIVERY.search(sentence):
                 yield heading, sentence.strip()
 
 

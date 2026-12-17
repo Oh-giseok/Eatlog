@@ -148,6 +148,21 @@ class Support(unittest.TestCase):
         for k,v in dict(store="b",currency="USD",menu="y",open_days=28,price=100,sample_verified=False,actual_price_verified=False).items():
             self.assertIsNone(m.comparable_arc(x,{**y,k:v}))
 
+    def test_meal_time_question_reads_hourly_segments(self):
+        """#3: '점심 매출' 상담은 모델이 차원을 비워도 시간대별(11~13시) POS를 읽는다."""
+        def plan(**kw):
+            return b.DecisionPlan(goal="점심 매출 회복",proposal="원인 진단",alternatives=[BASE,PILOT],**kw)
+        d=b.Decision(plan(),"요즘 점심 매출이 줄었는데 어떻게 하면 좋을까?",[])
+        self.assertEqual((d.plan.pos_dimension,d.plan.buckets),("hour",[11,12,13]))
+        self.assertEqual(dict(d.menu_reads({"store_pos_segments"}))["store_pos_segments"]["dimension"],"hour")
+        both=b.Decision(plan(),"점심이랑 저녁 중 어디에 집중할까?",[])
+        self.assertEqual((both.plan.pos_dimension,both.plan.buckets),("hour",[]))
+        chosen=b.Decision(plan(pos_dimension="weekday"),"점심 손님이 주말에 적어",[])
+        self.assertEqual(chosen.plan.pos_dimension,"weekday")
+        explicit=b.Decision(plan(pos_dimension="hour",buckets=[12]),"점심 12시만 봐줘",[])
+        self.assertEqual(explicit.plan.buckets,[12])
+        self.assertIsNone(b.Decision(plan(),"매출 늘리는 방법",[]).plan.pos_dimension)
+
     def test_segment_not_total(self):
         d=b.Decision(b.DecisionPlan(goal="수익",proposal="시간 한정",menu_name="제품",discount="10%",pos_dimension="weekday",
             alternatives=[BASE,PILOT]),"평일에만 10% 할인",[])
