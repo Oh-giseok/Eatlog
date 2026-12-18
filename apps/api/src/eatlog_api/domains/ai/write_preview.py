@@ -41,11 +41,11 @@ def definition(mode, *, include_records=False, actions=None):
     adapter = {'customer': customer_write_adapter, 'merchant': merchant_write_adapter}[mode]
     schema = adapter.json_schema()
     if mode == 'merchant':
-        # Legacy history still decodes recall requests, but the current call
-        # service accepts active waiting teams only.
-        ref = schema['discriminator']['mapping'].pop('recall_waitlist')
-        schema['oneOf'].remove({'$ref': ref})
-        del schema['$defs'][ref.rsplit('/', 1)[-1]]
+        # Decode historical approvals, but never expose manual queue calls to the model.
+        for action in ('call_waitlist', 'recall_waitlist'):
+            ref = schema['discriminator']['mapping'].pop(action)
+            schema['oneOf'].remove({'$ref': ref})
+            del schema['$defs'][ref.rsplit('/', 1)[-1]]
     if include_records and mode == 'customer':
         from .customer_record_actions import adapter as record_adapter
         schema['$defs']['AITableSelection'].pop('required', None)
@@ -115,6 +115,9 @@ def prepare_preview(account_id, mode, store_id, arguments):
     if not isinstance(arguments, dict) or set(arguments) != {'request'} or not isinstance(arguments['request'], dict):
         raise ValueError('Invalid preview arguments')
     from .write_prepare import prepare_customer_write, prepare_merchant_write
+
+    if mode == "merchant" and arguments["request"].get("action") == "replace_weekly_hours" and "edits" not in arguments["request"]:
+        raise HTTPException(422, detail={"code":"AI_HOURS_SCOPE_MISMATCH"})
 
     if mode == 'customer':
         from . import customer_record_actions as records

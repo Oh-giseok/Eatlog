@@ -1,5 +1,19 @@
 from .... import auth
+from .waitlist_reads import queue_counts
 from ...store_visit_writes import authorize
+
+
+def floor_snapshot(plan, tables):
+    """Card-only geometry, aligned with the returned rows from the same read."""
+    fields = ("x", "y", "width", "height", "rotation", "shape_code")
+    if not tables or not plan.get("canvas_width") or not plan.get("canvas_height"):
+        return {}
+    if not all(all(t.get(k) is not None for k in fields[:4]) for t in tables):
+        return {}
+    return {"seat_layout": {
+        "width": plan["canvas_width"], "height": plan["canvas_height"],
+        "placements": [{k: t.get(k) for k in fields} for t in tables],
+    }}
 
 
 def _overlaps(left, right, parents):
@@ -8,10 +22,10 @@ def _overlaps(left, right, parents):
 
 def store_current_seats(account_id, store_id, offset=0):
     with auth.connection() as conn, conn.transaction():
-        authorize(conn, account_id, store_id, "seating.manage")
+        staff = authorize(conn, account_id, store_id, "seating.manage")
         now = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]
         plans = conn.execute(
-            """SELECT id,version FROM floor_plan_versions WHERE store_id=%s
+            """SELECT id,version,canvas_width,canvas_height FROM floor_plan_versions WHERE store_id=%s
                AND status='published' AND effective_from<=%s
                AND (effective_to IS NULL OR effective_to>%s) LIMIT 2""",
             (store_id, now, now),
@@ -50,6 +64,11 @@ def store_current_seats(account_id, store_id, offset=0):
                WHERE store_id=%s AND starts_at<=%s AND ends_at>%s""",
             (store_id, now, now),
         ).fetchall()
+        permissions = staff["permissions"]
+        can_read_queue = staff["role_code"] == "owner" or (
+            isinstance(permissions, dict) and permissions.get("reservations.manage") is True
+        )
+        queue = queue_counts(conn, store_id) if can_read_queue else {}
     results = []
     counts = {key: 0 for key in ("free", "occupied", "reservation_hold", "waitlist_hold", "restricted", "unknown")}
     for row in tables:
@@ -74,6 +93,7 @@ def store_current_seats(account_id, store_id, offset=0):
                         "max_capacity": row["max_capacity"], "state": state})
     return {"status": "ok", "as_of": now.isoformat(), "scope": "current_published_plan",
             "plan_version": plans[0]["version"], "active_placed_count": len(tables),
-            "counts": counts, "tables": results[offset:offset + 50],
+            **(floor_snapshot(plans[0], tables) if offset == 0 and len(tables) <= 50 else {}),
+            "counts": counts, **queue, "tables": results[offset:offset + 50],
             "shown": len(results[offset:offset + 50]), "more_results": len(results) > offset + 50,
             "note": "Free means no current occupancy, hold or restriction; it does not prove reservation availability."}

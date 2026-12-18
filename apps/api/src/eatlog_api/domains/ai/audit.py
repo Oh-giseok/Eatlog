@@ -23,6 +23,28 @@ def safe_code(exc):
     return "AI_UNAVAILABLE"
 
 
+def tool_failure_code(exc):
+    """Only fixed categories. Never persist provider text, arguments or identifiers."""
+    import psycopg
+    from pydantic import ValidationError
+    if isinstance(exc, ValidationError):
+        return "AI_TOOL_SCHEMA_INVALID"
+    if isinstance(exc, psycopg.Error):
+        return "AI_TOOL_DATABASE_ERROR"
+    if isinstance(exc, HTTPException):
+        if exc.status_code in (401, 403):
+            return "AI_TOOL_ACCESS_DENIED"
+        code = safe_code(exc)
+        if code in {"AI_TABLE_UNAVAILABLE", "AI_HOURS_DAY_MISMATCH", "AI_HOURS_SCOPE_MISMATCH",
+                    "AI_WAITLIST_NOT_ELIGIBLE", "AI_WAITLIST_ALREADY_ACTIVE", "AI_WAITLIST_UNAVAILABLE",
+                    "AI_TIME_LIMIT", "AI_TOOL_LIMIT"}:
+            return code
+        return "AI_TOOL_CONFLICT" if exc.status_code == 409 else "AI_TOOL_REQUEST_FAILED"
+    if isinstance(exc, ValueError):
+        return "AI_TOOL_INVALID_ARGUMENTS"
+    return "AI_TOOL_FAILED"
+
+
 class ExecutionAudit:
     def __init__(self, account_id, mode, store_id):
         self.id = uuid4()
@@ -50,14 +72,14 @@ class ExecutionAudit:
                 (input_tokens, output_tokens, self.id),
             )
 
-    def tool(self, name, status, started_at):
+    def tool(self, name, status, started_at, *, failure_code=None):
         from .harness import APPROVED_DOMAIN_TOOLS
         from .business_decision import TOOL as DECISION
         from .merchant_routing import EXPAND
         safe_name = name if name in APPROVED_DOMAIN_TOOLS or name in {
             "ui_action", "prepare_write_preview", "external_public_search", EXPAND, DECISION
         } else "unknown"
-        error_code = "AI_TOOL_FAILED" if status == "failed" else None
+        error_code = (failure_code or "AI_TOOL_FAILED") if status == "failed" else None
         with auth.connection() as conn, conn.transaction():
             conn.execute(
                 "INSERT INTO ai_tool_events(id,run_id,tool_name,status,error_code,started_at,finished_at) "

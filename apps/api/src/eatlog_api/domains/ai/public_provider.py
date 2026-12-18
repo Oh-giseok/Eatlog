@@ -71,6 +71,7 @@ def request(query, *, run, transport=None, structured=True, selection=Options())
         payload["include_domains"] = list(selection.domains)
     rows = _post("search", payload, run, transport, structured)
     run.returned = len(rows)
+    run.total_returned += len(rows)
     # Only a URL returned in this authenticated research turn may be extracted.
     run.public_links = {r["url"] for r in rows[:selection.count]
                         if isinstance(r, dict) and isinstance(r.get("url"), str)
@@ -116,7 +117,9 @@ def _public_query(query):
         return False
     if canonical_text(query) != query or not query.isprintable():
         return False
-    if contains_sensitive_scalar(query):
+    from . import local_ner
+    scan = local_ner.current()
+    if contains_sensitive_scalar(query) or (scan and scan.spans(query)):
         return False
     # Reconstruct the allowed grammar independently of model and planner state.
     labels = " ".join([*(topic.value for topic in public.PublicTopic), *public.PURPOSES.values(),

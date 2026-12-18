@@ -142,7 +142,8 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("42.86%",response.json()["answer"])
         self.assertEqual(steps,[economy.DAILY,"store_menu_settings"])
         for fmt in ("json","pdf","docx"):
-            with patch("eatlog_api.domains.ai.conversation_reports.compose",side_effect=ValueError("offline")):
+            with patch("eatlog_api.domains.ai.conversation_reports.compose",side_effect=ValueError("offline")), \
+                 patch.object(httpx, "post", side_effect=httpx.ConnectError("offline")):
                 saved=client.post(f"/ai/sessions/{sid}/report/{fmt}",params={"store_id":str(fixture.store)})
             self.assertEqual(saved.status_code,200)
             if fmt=="json":

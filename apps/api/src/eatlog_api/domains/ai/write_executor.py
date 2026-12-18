@@ -34,7 +34,7 @@ def _invoke_shared_service(account_id, mode, store_id, arguments, preview):
         if proposal.action == 'recall_waitlist':
             raise HTTPException(409, detail={'code':'WAITLIST_STATE_CONFLICT'})
         if proposal.action == 'call_waitlist':
-            return waitlist.call_waitlist_entry(store_id, proposal.entry_id, waitlist.CallRequest(table_id=proposal.table_id), account)
+            raise HTTPException(409, detail={'code':'AI_WAITLIST_CALL_DISABLED'})
         if proposal.action == 'admit_waitlist':
             return waitlist.admit_waitlist_entry(store_id, proposal.entry_id, account)
         if proposal.action == 'admit_reservation':

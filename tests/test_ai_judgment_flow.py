@@ -7,6 +7,36 @@ from eatlog_api.domains.ai import agent, business_decision as b, presentation, p
 
 
 class JudgmentFlow(unittest.TestCase):
+    def test_openai_receives_complete_evidence_during_research_and_synthesis(self):
+        import json
+        from copy import deepcopy
+        from eatlog_api.domains.ai import external_search
+
+        outcome = evaluate("20만원 8만원 19만원", proposed_price="20만원", unit_cost="8만원",
+                           new_unit_cost="19만원", economic_focus=["게임이론"])
+        original = deepcopy(outcome)
+        state = b.reasoning_input(outcome)
+        self.assertEqual(state["economic_analysis"], outcome["economic_analysis"])
+        self.assertEqual(state["price_scenario"], outcome["price_scenario"])
+        payload = dict(model="fixture", tools=[], input=[
+            dict(type="function_call", name=b.TOOL, call_id="p", arguments="{}"),
+            dict(type="function_call_output", call_id="p", output=json.dumps(state, default=str))])
+        for final in (False, True):
+            payload["tool_choice"] = "none" if final else {"type":"function", "name":external_search.TOOL}
+            request = agent._model_request(payload, privacy.ModelBoundary(), outcome if final else None,
+                                           30, decision=True)
+            wire = json.loads(request["input"][-1]["output"])
+            self.assertEqual(wire["economic_focus"], ["게임이론"])
+            self.assertEqual(wire["price_scenario"]["scenarios"],
+                             json.loads(json.dumps(original["price_scenario"]["scenarios"], default=str)))
+            self.assertEqual(len(wire["economic_analysis"]), 8)
+            for stage, raw in zip(wire["economic_analysis"], original["economic_analysis"], strict=True):
+                self.assertEqual(stage["stage"], raw["stage"])
+                self.assertEqual(stage["result"], json.loads(json.dumps(raw["result"], default=str)))
+        self.assertEqual(outcome, original)
+        b.resolve_choice(outcome, 0, "후속 판단")
+        self.assertNotIn("후속 판단", json.dumps(b.reasoning_input(outcome), default=str, ensure_ascii=False))
+
     def test_advice_fields_keep_aggregate_language_without_creating_aliases(self):
         lines = [
             "재구매 고객 유지", "기존 고객", "잠재 고객", "신규 고객", "단골 고객",
@@ -156,6 +186,10 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(facts["item_scope"]["orders"],7)
         stages = [s.get("result") for s in state["economic_analysis"]]
         self.assertEqual(stages[1]["comparison"]["proposed_to_median"],4)
+        self.assertNotIn("similar_name",str(state))
+        self.assertEqual(facts["catalog_reference"]["product"],"세탁권")
+        self.assertEqual(b.choice_view(result)["catalog_reference"]["match"],"similar_name")
+        self.assertNotIn("Name the match level",b.answer_focus(result))
         self.assertEqual(stages[2][0]["value_gap"],8000)
         self.assertEqual(stages[4]["reference_stress"]["minimum_units"],36)
         self.assertEqual(stages[7]["status_quo"]["volume_delta_at_reference"],24)
@@ -193,6 +227,24 @@ class JudgmentFlow(unittest.TestCase):
         b.Decision(other,"세탁권을 올릴까?",[],[prior])
         self.assertEqual(other.menu_name,"세탁권")
 
+    def test_new_comparison_is_atomic_and_cannot_authorize_a_trial(self):
+        out = evaluate("운영 방향 검토")
+        original = list(out["alternatives_as_hypotheses"])
+        row = {k:"운영 부담 변화" for k in b.REVIEW_FIELDS}
+        row.update(action="서비스 세분화")
+        boundary = privacy.ModelBoundary()
+        for bad in (row, dict(row,action="비용 조정",trial_price="300원"),
+                    dict(row,action="변경 완료"),dict(row,action="예약자 010-1234-5678")):
+            self.assertEqual(b.revise_options(out,[row,bad],boundary),0)
+            self.assertEqual(out["alternatives_as_hypotheses"],original)
+        index = b.revise_options(out,[row],boundary)
+        self.assertEqual(index,len(original)+1)
+        b.resolve_choice(out,index,"기본 서비스와 부가 혜택을 분리하세요.")
+        card = b.choice_view(out)
+        self.assertEqual(len(card["options"]),len(original)+1)
+        self.assertEqual(card["recommendation"],row["action"])
+        self.assertIsNone(card["experiment"])
+
     def test_reassess_after_data_is_read_only(self):
         out = evaluate("운영 방향 검토")
         draft = {k:"비용과 반응을 검토" for k in b.REVIEW_FIELDS}
@@ -222,6 +274,20 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(result.category_basis,"라떼")
         self.assertTrue(plan([product,"김가상"]).blocked)
         self.assertNotEqual(ev.assess(result,dict(url="https://example.com/a",title="라떼",excerpt="라떼 4000원"),date.today())[0],"지정 상품명 미확인")
+
+    def test_offer_measure_is_not_part_of_the_subject(self):
+        from eatlog_api.domains.ai import external_search as es, research_evidence as ev
+        def plan(subject):
+            message = "라떼 한 잔의 가격 조사"
+            return ev.build(message, [], [subject], "offer", False, es.public_terms(message), es.CONCEPTS)
+        self.assertEqual(plan("라떼 가격").must, ("라떼",))
+        self.assertFalse(plan("라떼 가격").blocked)
+        self.assertEqual(plan("라떼가격").must, ("라떼",))
+        self.assertFalse(plan("라떼가격").blocked)
+        self.assertTrue(plan("라떼요금").blocked)
+        self.assertTrue(plan("김가상가격").blocked)
+        self.assertTrue(plan("김가상 가격").blocked)
+        self.assertTrue(plan("라떼 김가상 가격").blocked)
 
     def test_spaced_store_menu_searches_only_generic_menu(self):
         # 띄어 쓴 매장 메뉴명도 끝의 일반 메뉴 단어만 밖으로 나가고, 일반 시세와 비교했다는 표시가 남는다.

@@ -47,6 +47,24 @@ def annotate(metric):
     metric["exact_value"] = format(Decimal(str(metric["value"])), "f")
 
 
+def title_subjects(material):
+    """Share only requested topic labels backed by the corresponding turn's observations."""
+    fields = defaultdict(set)
+    for metric in material["metrics"]:
+        if not metric.get("conflict"):
+            fields[metric["message"]].add(metric["field"])
+    subjects = []
+    for index, request, _ in report_content.analysis_turns(material):
+        for terms, keys in TOPICS.values():
+            if not any(field.startswith(key) if key.endswith(":") else field == key
+                       for field in fields.get(index, ()) for key in keys):
+                continue
+            for term in terms:
+                if term in request and term not in subjects:
+                    subjects.append(term)
+    return subjects
+
+
 def enrich(report, material):
     metrics = [dict(metric) for metric in report["metrics"]]
     report["metrics"] = metrics

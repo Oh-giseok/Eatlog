@@ -39,6 +39,8 @@ class CustomerRoutingTests(unittest.TestCase):
 
     def test_scoped_preview_contract(self):
         for message, action in [
+            ("웨이팅해줘", "submit_waitlist"), ("웨이팅하게", "submit_waitlist"),
+            ("3명 웨이팅 신청해 줘", "submit_waitlist"),
             ("두 명 예약해 줘", "create_reservation"), ("예약 취소해줘", "cancel_reservation"),
             ("예약 변경해줘", "change_reservation"), ("대기 신청해줘", "submit_waitlist"),
             ("웨이팅 취소해 줘", "cancel_waitlist"), ("알림 읽음 처리해 줘", "read_notification"),
@@ -55,6 +57,10 @@ class CustomerRoutingTests(unittest.TestCase):
             self.assertEqual(set(re.findall(r"#/\$defs/([\w.-]+)", json.dumps(schema))), set(schema["$defs"]))
         self.assertEqual(route("별 세 개로", previous={"action":"edit_review", "missing":["rating"]}).actions,
                          {"edit_review"})
+
+    def test_waitlist_information_does_not_request_submission(self):
+        for text in ("웨이팅 가능해?", "3명", "웨이팅 방법 알려줘", "웨이팅하지 마", "웨이팅 현황 확인해줘"):
+            self.assertNotIn("submit_waitlist", route(text).actions)
 
     def test_single_call_notification_total(self):
         account = uuid4()

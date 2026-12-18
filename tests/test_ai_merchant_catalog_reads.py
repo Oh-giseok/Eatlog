@@ -56,6 +56,25 @@ class Connection:
 
 
 class MerchantCatalogReadTests(unittest.TestCase):
+    def test_seat_geometry_is_card_only(self):
+        from eatlog_api.domains.ai import privacy
+        from eatlog_api.domains.ai.merchant import operations_reads
+
+        rows = [dict(table_id=str(uuid4()), label=str(i), pos_state="occupied",
+                     floor_plan_id=1, canvas_width=800, canvas_height=500,
+                     x=i * 120, y=100, width=96, height=70, rotation=i * 90, shape_code="rect")
+                for i in range(2)]
+        with patch.object(operations_reads.store_visit_writes, "list_pos_tables", return_value=rows):
+            result = operations_reads.pos_tables(uuid4(), uuid4())
+            view = read_views.project("store_pos_tables", result)
+            placements = view["seat_layout"]["placements"]
+            self.assertEqual([(p["x"], p["rotation"]) for p in placements], [(0, 0), (120, 90)])
+            self.assertNotIn("table_id", placements[0])
+            self.assertNotIn("seat_layout", privacy.ModelBoundary().minimize(result))
+            rows[1]["floor_plan_id"] = 2
+            self.assertNotIn("seat_layout", operations_reads.pos_tables(uuid4(), uuid4()))
+        self.assertEqual(seat_reads.floor_snapshot({}, rows), {})
+
     def test_model_function_call_reaches_merchant_card_and_verified_progress(self):
         requests, events = [], []
         def provider(request):
@@ -273,6 +292,7 @@ class MerchantCatalogDatabaseTests(unittest.TestCase):
                     self.assertEqual(catalog_reads.store_current_policy(owner, store)["policy"]["slot_minutes"], 30)
                     self.assertEqual(catalog_reads.store_layout_overview(owner, store)["registered_count"], 5)
                     seats = seat_reads.store_current_seats(owner, store)
+                    self.assertEqual(len(seats["seat_layout"]["placements"]), 5)
                     self.assertEqual(seats["counts"], {"free": 1, "occupied": 1, "reservation_hold": 1,
                                                        "waitlist_hold": 1, "restricted": 1, "unknown": 0})
                     with self.assertRaises(HTTPException):

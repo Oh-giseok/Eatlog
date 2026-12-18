@@ -13,9 +13,11 @@ import test_ai_research_activation as activation
 from eatlog_api.domains.ai import agent, business_decision, conversation_reports, specialist, harness
 
 MODEL = "deepseek/deepseek-v4.1-flash-free"
-CONFIG = dict(DEEPSEEK_ENABLED="true", DEEPSEEK_MODEL=MODEL,
+CONFIG = dict(DEEPSEEK_ENABLED="true", DEEPSEEK_MODEL=MODEL, TAVILY_API_KEY="fixture",
               ORCAROUTER_API_KEY="fixture-only", ORCAROUTER_BASE_URL=specialist.BASE,
               DEEPSEEK_TIMEOUT_SECONDS="30", OPENAI_API_KEY="test-only")
+APPRAISAL = dict(offer_type="service", current_terms="questionable", proposal="conditional",
+                 direction="redesign", driver="substitution", reversal_test="cost", option=0)
 NOTES = dict(risk="수요 이탈 가능성", counterargument="대체 상품 고려", opportunity_cost="기존 고객 유지",
              alternative="범위 제한 시험", missing_evidence="공헌이익 자료 필요", consistency_check="인과 추론 유보")
 
@@ -301,6 +303,26 @@ class SpecialistTests(unittest.TestCase):
             self.assertNotIn(self.private,str(projected))
             self.assertNotIn("diverging_goals",specialist._economic_context(self.outcome))
 
+    def test_review_sees_relative_stress_and_closed_appraisal_not_private_amounts(self):
+        from decimal import Decimal
+        state = dict(self.outcome, price_question="raise", alternatives_as_hypotheses=[],
+                     verified_facts=dict(registered_price=150000, catalog_reference=dict(
+                         own_to_mean=14.12, test_stores=4, match="similar_name", product=self.private),
+                         reference_stress=dict(minimum_units=Decimal(170),baseline_units=Decimal(12))),
+                     initial_appraisal=dict(APPRAISAL,offer_type="single_meal"))
+        for appraisal in (state["initial_appraisal"], dict(APPRAISAL,driver=self.private),
+                          dict(APPRAISAL,reason=self.private), dict(APPRAISAL,option=True)):
+            self.advisor().review("economics", dict(state,initial_appraisal=appraisal))
+            msg = json.loads(self.sent[-1].content)["messages"][1]["content"]
+            self.assertNotIn(self.private,msg)
+            self.assertNotIn("150000",msg)
+            features=json.loads(msg)
+            self.assertNotIn("unit and strategy are hypotheses",json.loads(self.sent[-1].content)["messages"][0]["content"])
+            self.assertEqual(features["listing_multiple"],14.12)
+            self.assertEqual(features["sample_price_revenue_volume_multiple"],14.17)
+            self.assertEqual(features["price_question"],"raise")
+            self.assertEqual(features.get("initial_appraisal"),appraisal if appraisal==state["initial_appraisal"] else None)
+
     def test_closed_boundary_and_single_call(self):
         advisor = self.advisor()
         self.reply = dict(**NOTES, paragraph_draft="가격 저항의 영향은 추가로 확인해야 합니다.")
@@ -327,6 +349,9 @@ class SpecialistTests(unittest.TestCase):
         for self.finish,self.reply,status in (
             ("length", "{", "output_limit"), ("stop","{","invalid_json"),
             ("stop",{"unexpected":self.private},"invalid_schema"),
+            ("stop",dict(NOTES,risk="자료 부족: 비용"),"review_character"),
+            ("stop",dict(NOTES,risk="지출 123"),"review_numeric"),
+            ("stop",dict(NOTES,risk="가"),"review_length"),
             ("stop",dict(NOTES,risk="도구 호출"),"unsafe_or_invalid_review"),
             ("stop",dict(NOTES,paragraph_draft="임의 문단"),"draft_mismatch")):
             advisor = self.advisor()
@@ -469,6 +494,8 @@ class SpecialistTests(unittest.TestCase):
         client = httpx.Client
         calls = []
         enabled = False
+        replace = False
+        invalid = False
         def provider(req):
             body = json.loads(req.content)
             calls.append(body)
@@ -482,6 +509,10 @@ class SpecialistTests(unittest.TestCase):
                     params["specialist_task"] = "economics"
                 item = dict(type="function_call", name=business_decision.TOOL,
                             arguments=json.dumps(params), call_id="decision")
+            elif body["text"]["format"]["name"] == "initial_appraisal":
+                self.assertEqual(body["tools"], [])
+                self.assertNotIn("specialist_review",str(body["input"]))
+                item = dict(type="message",content=[dict(type="output_text",text=json.dumps({"driver":self.private} if invalid else APPRAISAL))])
             else:
                 text = "비용을 확인한 뒤 판단하세요."
                 reviewed = "specialist_review" in str(body["input"])
@@ -490,6 +521,15 @@ class SpecialistTests(unittest.TestCase):
                 if reviewed:
                     text = json.dumps(dict(answer=text, option=0, redesign=None, display_tools=[],
                                            public_claims=[], review_use="rejected"))
+                    if replace:
+                        self.assertIn("final_direction",schema["required"])
+                        self.assertIn(NOTES["counterargument"],str(body["input"]))
+                        rows=[dict(action=title,benefit_hypothesis="구매 부담 완화",cost_or_risk="비용 증가",
+                                   measure="재등록률",stop_condition="이익 감소",opportunity_cost="신규 회원 유치")
+                              for title in ("기본 요금 인하","이용권 분리")]
+                        text=json.dumps(dict(answer="기본 이용료를 낮추는 방안을 권합니다.", option=0,
+                             redesign=rows,display_tools=[],public_claims=[],review_use="changes_choice",
+                             final_direction="lower",final_driver="value_gap"))
                 item = dict(type="message", content=[dict(type="output_text", text=text)])
             return httpx.Response(200,json={"status":"completed","output":[item]})
 
@@ -516,10 +556,36 @@ class SpecialistTests(unittest.TestCase):
             self.assertIsNone(fallback["_slots"]["analysis_trace"]["model_reported_review_use"])
             self.assertNotIn("specialist_review",str(calls[-1]["input"]))
             self.assertEqual(len(self.sent),2)
+            self.reply = NOTES
+            replace = True
+            calls.clear()
+            revised = run()
+            card = revised["read_views"][0]
+            self.assertEqual(card["recommendation"],"기본 요금 인하")
+            self.assertEqual(card["selected_index"],1)
+            self.assertEqual(len(card["options"]),2)
+            self.assertIsNone(card["experiment"])
+            changed = revised["_slots"]["analysis_trace"]
+            self.assertEqual(changed["initial_appraisal"]["direction"],"redesign")
+            self.assertEqual(changed["final_assessment"]["direction"],"lower")
+            self.assertEqual(changed["final_option"],changed["revised_indices"][0])
+            self.assertEqual(changed["model_reported_review_use"],"changes_choice")
+            calls.clear()
+            invalid, replace = True, False
+            bad = run()
+            self.assertEqual(bad["_slots"]["analysis_trace"]["appraisal_status"], "invalid")
+            self.assertNotIn("initial_appraisal", str(calls[-1]["input"]))
+            self.assertNotIn(self.private,self.sent[-1].content.decode())
             calls[:] = success_calls
-        self.assertEqual(len(calls),before)
+        self.assertEqual(len(calls),before+1)
+        trace = result["_slots"]["analysis_trace"]
+        self.assertEqual(trace["initial_appraisal"], APPRAISAL)
+        self.assertEqual(trace["appraisal_status"], "accepted")
+        self.assertIn("initial_appraisal",str(calls[-1]["input"]))
+        features = json.loads(json.loads(self.sent[0].content)["messages"][1]["content"])
+        self.assertEqual(features["initial_appraisal"], APPRAISAL)
         self.assertEqual(result["answer"], baseline["answer"])
-        self.assertEqual(len(self.sent),2)
+        self.assertEqual(len(self.sent),4)
         self.assertGreater(self.sent[0].extensions["timeout"]["read"], 45)
         self.assertLessEqual(self.sent[0].extensions["timeout"]["read"], 110)
         self.assertIn("specialist_review",str(calls[-1]["input"]))

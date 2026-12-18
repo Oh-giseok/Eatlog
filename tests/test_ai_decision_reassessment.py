@@ -18,9 +18,28 @@ class Reassessment(unittest.TestCase):
         self.assertNotIn("이는",answer)
         self.assertIn("구성을",answer)
 
+    def test_model_scope_and_substitution_are_not_inferred_from_action_or_goal(self):
+        result=evaluate("가격 검토",price_question="raise",alternatives=[
+            dict(PILOT,scope="review",action="현재 가격 유지",substitution=False),
+            dict(PILOT,substitution=True),dict(BASE)])
+        state=b.synthesis_evidence(result)
+        self.assertEqual([a["scope"] for a in state["alternatives_as_hypotheses"]],["review","pilot","baseline"])
+        stages={s["stage"]:s["result"] for s in state["economic_analysis"]}
+        self.assertIs(stages["소비자 선택"][0]["substitution"],False)
+        self.assertIs(stages["소비자 선택"][1]["substitution"],True)
+        self.assertIsNone(stages["소비자 선택"][2].get("substitution"))
+        self.assertEqual(stages["게임이론"]["substitution_options"],[2,3])
+        self.assertEqual(stages["행동경제학"][1]["check"],PILOT["measure"])
+
+    def test_explicit_model_segments_win_over_keyword_defaults(self):
+        result=evaluate("평일과 비교해줘",pos_dimension="weekday",buckets=[6,7])
+        self.assertEqual(result["scope"]["buckets"],[6,7])
+        result=evaluate("점심 메뉴 이름만 바꾸면?",pos_dimension=None)
+        self.assertIsNone(result["scope"]["dimension"])
+
     def test_single_baseline_and_review(self):
         result=evaluate("현재 조건 평가",price_question="compare",market_basis="local_offer",
-                        alternatives=[dict(PILOT,action="현재 가격 유지"),dict(PILOT,scope="review",action="구성 평가")])
+                        alternatives=[dict(BASE,action="현재 가격 유지"),dict(PILOT,scope="review",action="구성 평가")])
         self.assertEqual([a["scope"] for a in result["alternatives_as_hypotheses"]],["baseline","review"])
         self.assertEqual(b.selectable(result),[0,1,2])
         self.assertEqual(b.match_step(result,1,"review"),0)  # Never infer a different choice.

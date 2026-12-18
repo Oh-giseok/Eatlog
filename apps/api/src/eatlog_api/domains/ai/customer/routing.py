@@ -38,7 +38,7 @@ ACTIONS = {
 RULES = {
     "store": "새 지역·메뉴·업종·예산은 이전 대상과 분리하세요. 역명과 음식은 함께 search_public_stores에 전달하고 조건을 풀거나 좌표를 추측하지 마세요. 주변 위치가 없으면 질문하세요. 등록 매장 우선, 카카오 보완 결과는 예약 대상이나 확정 건수로 말하지 마세요. 선택 매장의 최저가는 상세 cheapest_menu, 예산은 실제 메뉴 가격으로 확인하세요. 예정 영업과 실제 영업을 구분하세요.",
     "booking": "매장 현지 날짜와 인원을 유지하고 신청일(created)과 방문일(scheduled)을 구분하세요. 예약 가능 시간은 실제 슬롯과 가장 가까운 대체 시간으로 안내하세요. 하나의 매장이 정해지면 아는 조건만 reservation_available_times에 전달하고 조건 카드에서 좌석을 직접 고르게 하세요. 좌석 문의는 배치도를 조회하세요. 가능 여부는 예약 완료가 아닙니다.",
-    "queue": "현황·순번은 my_waitlist(current_only=true)로 본인의 현재 순서와 앞 팀 수만 안내하고 과거 내역과 구분하세요. 접수와 즉시 입장은 public_waitlist_policy에서 인원을 반영해 매번 확인하고 모르면 물어보세요. walk_in_now는 좌석 확보 없이 즉시 입장 가능하다고 먼저 안내하세요. 미운영·불가·미확인·오류를 구분하고 호출 상태만으로 만료나 대기 시간을 추정하지 마세요. 호출 기한은 필요할 때만 설명하세요.",
+    "queue": "현황·순번은 my_waitlist(current_only=true)로 본인의 현재 순서와 앞 팀 수만 안내하고 과거 내역과 구분하세요. 접수와 즉시 입장은 public_waitlist_policy에서 인원을 반영해 매번 확인하고 모르면 물어보세요. 신청 요청은 인원과 매장을 확인한 후 available_now일 때만 submit_waitlist 승인 카드를 준비하세요. walk_in_now는 좌석 확보 없이 즉시 입장 가능하다고 먼저 안내하세요. 미운영·불가·미확인·오류를 구분하고 호출 상태만으로 만료나 대기 시간을 추정하지 마세요. 호출 기한은 필요할 때만 설명하세요.",
     "visit": "본인 귀속이 확인된 결제만 답하고 누락을 0원이나 단체 결제로 대체하지 마세요.",
     "review": "첫 리뷰는 my_reviewable_visits의 입력 폼을 이용하세요. 리뷰 수정은 기존 증빙을 유지하세요.",
     "support": "본인 접수 건만 확인하세요. 새 문의는 제출할 정확한 문구를 확인하세요.",
@@ -99,9 +99,9 @@ def plan(message, last, previous, page, preferred, purpose):
         topics = set(READS)  # uncertain scope, let the model disambiguate
     actions = set()
     command = purpose in ("prepare", "mixed") or re.search(
-        r"(예약|웨이팅|대기|줄서|취소|변경|수정|삭제|문의|접수|신청|읽음|처리|등록|작성|잡아|걸어|보내|바꿔|지워|옮겨|미뤄|빼).{0,10}(줘|주세요|부탁|하고싶|할래|할게|하려고|해$|해줄|고싶|해주|진행)", text)
+        r"(예약|웨이팅|대기|줄서|취소|변경|수정|삭제|문의|접수|신청|읽음|처리|등록|작성|잡아|걸어|보내|바꿔|지워|옮겨|미뤄|빼).{0,10}(줘|주세요|부탁|하고싶|할래|할게|하게$|하려고|해$|해줄|고싶|해주|진행)", text)
     readonly = purpose == "no_write" or re.search(
-        r"방법|하는법|하지마|말아|여부|가능해|가능한지|(?:알려|보여|찾아|조회해|확인해|추천해|검색해)(?:줘|주세요|줄래|주실래요)$", text)
+        r"방법|하는법|하지마|하지말|하지않|현황|순번|말아|여부|가능해|가능한지|(?:알려|보여|찾아|조회해|확인해|추천해|검색해)(?:줘|주세요|줄래|주실래요)$", text)
     if not readonly and not re.search(r"가능(?:할까|한가|하니)|할수있|됐어|했어|취소된|신청한|취소한", text):
         if command and not unknown:
             actions = {name for name,(topic,verb) in ACTIONS.items() if topic in topics and re.search(verb,text)}

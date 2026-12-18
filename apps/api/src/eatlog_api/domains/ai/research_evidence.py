@@ -532,6 +532,15 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
                     and public_word(subject, vocabulary) and subject not in ("국내","최근","최신","공식")
                     and not attribute.fullmatch(subject) and not METRIC.search(subject)):
                 return (subject,)
+        # A fused subject + measure can refer to two separate public tokens.
+        # Bind only an entire independently attested subject, never a substring
+        # of a private name. The offer task already enforces the price measure.
+        if purpose == "offer" and compact not in text and compact.endswith(("가격", "요금")):
+            subject, measure = compact[:-2], compact[-2:]
+            if (subject and measure in text and public_word(subject, vocabulary)
+                    and not attribute.fullmatch(subject) and not METRIC.search(subject)
+                    and re.search(r"(?<!\w)" + re.escape(subject) + r"(?=[은는이가을를의]?(?:\W|$))", message)):
+                return (subject,)
         if compact in text and public_word(compact, vocabulary) and not any(
                 n != compact and n in compact for n in entities):
             return (compact,)

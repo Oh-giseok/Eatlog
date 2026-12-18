@@ -82,8 +82,36 @@ class AIChatTests(unittest.TestCase):
         self.assertEqual(model_output['answer_facts']['visible_reservation_times'][0]['scheduled_start'],
                          '2026-12-09T19:06:00+09:00')
         self.assertNotIn('customer_label', model_output['reservations'][0])
+        self.assertNotIn('비공개 고객', json.dumps(payloads[1], ensure_ascii=False))
+        self.assertTrue(model_output['answer_facts']['visible_reservation_times'][0]['name_on_card'])
+        self.assertEqual(model_output['answer_facts']['visible_reservation_times'][0]['local_time'], '오후 7시 06분')
         self.assertEqual(response['read_views'][0]['reservations'][0]['scheduled_start'],
                          '2026-12-09T19:06:00+09:00')
+
+    def test_prior_booking_reference_reaches_request_without_card_identity(self):
+        from eatlog_api.domains.ai import sessions, local_ner
+        store = uuid4()
+        card = {"kind":"store_today_reservation_people","timezone":"Asia/Seoul","total":1,"date":"2026-12-18",
+                "reservations":[{"customer_label":"한가상","party_size":1,"status":"confirmed",
+                                 "scheduled_start":"2026-12-18T05:50:00+00:00"}]}
+        with patch("eatlog_api.domains.store_reservation_writes.authorize_manager") as authz:
+            message, ref = sessions._reservation_reference(None,self.account_id,store,"한가상 고객 예약",[card])
+            authz.assert_called_once_with(None,self.account_id,store)
+        previous = {"role":"assistant","content":"오늘 예약 목록입니다.","read_views":[card],"reservation_reference":ref}
+        sent = []
+        def handler(request):
+            sent.append(json.loads(request.content))
+            return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":"직전 목록 기준 오후 2시 50분 예약입니다."}]}]})
+        manager = MagicMock()
+        manager.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+        client = httpx.Client
+        with patch.dict(os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="gpt-6-luna"), \
+             patch.object(agent.httpx,"Client",side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))), \
+             patch.object(agent.auth,"connection",return_value=manager), local_ner.scope(local_ner.Scan()):
+            agent.respond(message, [], "merchant", self.account_id, store, trusted_history=[previous])
+        self.assertNotIn("한가상",json.dumps(sent,ensure_ascii=False))
+        self.assertIn("오후 2시 50분",json.dumps(sent[0]["input"],ensure_ascii=False))
 
     def test_missing_live_eta_does_not_distract_from_waiting_count(self):
         payloads = []

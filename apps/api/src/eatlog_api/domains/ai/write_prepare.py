@@ -243,26 +243,6 @@ def prepare_merchant_write(account_id: UUID, session_id: UUID, arguments: dict) 
         return prepare_merchant_waitlist(conn, store_id, context, proposal)
 
 
-def merchant_table(conn, store_id, table_id, party_size, now, end):
-    from ..store_reservation_writes import admission_window_open
-
-    if not admission_window_open(conn, store_id, now, end):
-        reject('STORE_NOT_OPEN_FOR_CALL')
-    if storage.reservation_setup_reached(
-        conn, store_id=store_id, table_id=table_id, now=now, expected_end=end,
-    ):
-        reject('TABLE_UNAVAILABLE')
-    plan_id = schedule.published_plan_id(conn, store_id, now)
-    plan = storage.load_registered_floor_plan(
-        conn, store_id=store_id, floor_plan_id=plan_id,
-        starts_at=now, ends_at=end, party_size=party_size,
-    )
-    table = next((t for t in plan.tables if t.table_id == table_id and t.is_available), None) if plan else None
-    if table is None:
-        reject('TABLE_UNAVAILABLE')
-    return table
-
-
 def merchant_held_table(conn, store_id, target_id, *, reservation, now):
     column = 'reservation_id' if reservation else 'waitlist_entry_id'
     rows = conn.execute(
@@ -280,7 +260,7 @@ def merchant_held_table(conn, store_id, target_id, *, reservation, now):
 
 
 def prepare_merchant_waitlist(conn, store_id, context, proposal):
-    from ..store_waitlist_calls import require_call_policy, require_waiting_turn
+    from ..store_waitlist_calls import require_call_policy
 
     row = conn.execute(
         '''SELECT w.*, p.waitlist_call_grace_minutes, p.occupancy_minutes, a.display_name
@@ -319,19 +299,9 @@ def prepare_merchant_waitlist(conn, store_id, context, proposal):
                 reject('WAITLIST_CUSTOMER_IDENTITY_CONFLICT')
         before.update(table_id=held['resource_id'], table_label=held['label'], call_expires_at=row['called_at'] + timedelta(minutes=grace))
         return existing_preview(proposal.action, '웨이팅 입장 내용을 확인해 주세요.', before, {**before, 'status': 'admitted'})
-    if proposal.action != 'call_waitlist':
-        reject('WAITLIST_STATE_CONFLICT')
-    if row['status'] != 'waiting' or not row['is_active']:
-        reject('WAITLIST_STATE_CONFLICT')
-    grace, occupancy = require_call_policy(row)
-    table = merchant_table(conn, store_id, proposal.table_id, row['party_size'], now, now + timedelta(minutes=max(grace, occupancy)))
-    resource = conn.execute('SELECT min_capacity FROM seating_resources WHERE id=%s AND store_id=%s', (proposal.table_id, store_id)).fetchone()
-    if resource is None:
-        reject('TABLE_UNAVAILABLE')
-    require_waiting_turn(conn, row, proposal.table_id, resource['min_capacity'], table.max_capacity)
-    after = {**before, 'status': 'called', 'table_id': proposal.table_id, 'table_label': table.label,
-             'called_at': None, 'call_grace_minutes': grace}
-    return existing_preview(proposal.action, '웨이팅 호출 내용을 확인해 주세요.', before, after)
+    if proposal.action == 'call_waitlist':
+        reject('AI_WAITLIST_CALL_DISABLED')
+    reject('WAITLIST_STATE_CONFLICT')
 
 
 def prepare_merchant_reservation(conn, store_id, context, proposal):

@@ -59,7 +59,8 @@ class AnswerModeTests(unittest.TestCase):
             with self.subTest(mode=mode),patch.dict(os.environ,{'OPENAI_API_KEY':'test-key','EATLOG_OPENAI_MODEL':'gpt-6-luna'}),patch.object(agent.httpx,'Client',side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
                 r=agent.respond('운영 방법 알려줘',[],'merchant',uuid4(),uuid4(),answer_mode=mode)
                 self.assertEqual([x['temperature'] for x in calls],[temp])
-                self.assertEqual([t["name"] for t in calls[0]["tools"]], ["request_merchant_tools"])
+                self.assertEqual(calls[0]["tools"], [])
+                self.assertEqual(calls[0]["text"]["format"]["name"], "merchant_turn")
                 self.assertEqual(calls[0]['instructions'].count(agent.MODE_SETTINGS[mode][1]), 1)
                 if mode in ('analysis','strategy','creative','data'):
                     self.assertEqual(r['applied_answer_mode'],mode)

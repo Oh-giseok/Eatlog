@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from .... import auth
+from .waitlist_reads import queue_counts
 from ... import store_crm
 from ...store_visit_writes import authorize
 
@@ -251,13 +252,9 @@ def current_waiting(account_id, store_id):
         authorize(conn, account_id, store_id, "reservations.manage")
         zone = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()["timezone"]
         today = datetime.now(ZoneInfo(zone)).date()
-        row = conn.execute("""SELECT count(*) FILTER (WHERE status='waiting') AS waiting,
-                                 count(*) FILTER (WHERE status='called') AS called
-                          FROM waitlist_entries WHERE store_id=%s AND is_active
-                            AND status IN ('waiting','called')""",
-                           (store_id,)).fetchone()
+        counts = queue_counts(conn, store_id)
     return {"status": "ok", "date": today.isoformat(), "timezone": zone,
-            "waiting_teams": int(row["waiting"]), "called_teams": int(row["called"]),
+            **counts,
             "estimated_minutes": None, "basis": "currently_active_queue_across_service_dates; no_reliable_live_eta"}
 
 

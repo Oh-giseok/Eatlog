@@ -10,6 +10,102 @@ from eatlog_api.domains.ai import agent, merchant_routing as routing
 
 
 class MerchantRoutingTests(unittest.TestCase):
+    def test_monetary_followup_keeps_decision_optional_before_report_fallback(self):
+        from eatlog_api.domains.ai import business_decision as b
+        history = [{"role":"user","content":"세탁 서비스 가격을 올릴까?"}]
+        for message in ("나는 20만원으로 올려도 충분히 팔릴 것 같은데?", "그럼 32,000원이면?"):
+            for available in (True, False):
+                scope = routing.route(message, history, "auto", previous_decision=True, report_available=available)
+                payload = {"instructions":"", "tools":[], "tool_choice":"auto"}
+                agent._offer_decision(payload, "merchant", may_research=False, message=message)
+                request = scope.request(payload, True, "", "", "", "")
+                definition = next(t for t in request["tools"] if t["name"] == b.TOOL)
+                self.assertIn("proposed_price", definition["parameters"]["required"])
+                self.assertEqual(request["tool_choice"],"auto")
+        self.assertNotIn(b.TOOL,routing.route("야",history,"auto", previous_decision=True).names)
+
+    def test_queue_roster_keeps_crm_separate_and_expandable(self):
+        for msg in ("대기 고객 목록", "대기중인 고객님 목록 보여줘", "웨이팅 손님 명단", "호출 중인 고객"):
+            plan = routing.route(msg, [{"role": "user", "content": "현재 웨이팅"}], "auto")
+            self.assertIn("store_active_waitlist", plan.names)
+            self.assertNotIn("store_customers", plan.names)
+            self.assertIn("store_customers", plan.extend({"crm"}).names)
+        for msg in ("고객 목록", "대기 고객과 CRM 고객 목록 따로 보여줘"):
+            self.assertIn("store_customers", routing.route(msg, [], "auto").names)
+
+    def test_waitlist_seat_snapshot_survives_empty_display_selection(self):
+        from eatlog_api.domains.ai.presentation import visible
+        entry = {"kind": "store_waitlist_entry"}
+        pos = {"kind": "store_pos_tables", "tables": [{"pos_state": "occupied"}] * 8}
+        seats = {"kind": "store_current_seats", "status": "ok"}
+        def cards(views, selected=(), confirmations=()):
+            return visible(dict(read_views=views, _display_tools=list(selected),
+                                confirmations=list(confirmations)))["read_views"]
+        self.assertEqual(cards([entry, pos]), [pos])
+        self.assertEqual(cards([entry, pos, seats], ["store_pos_tables"]), [seats])
+        self.assertEqual(cards([entry, pos], confirmations=[{}]), [])
+        self.assertEqual(cards([pos]), [])
+        self.assertEqual(cards([entry]), [])
+
+    def test_partial_read_keeps_summary_and_model_explanation(self):
+        from eatlog_api.domains.ai import presentation, audit
+        from fastapi import HTTPException
+        answer = "대기 중인 팀은 1팀입니다. 팀별 목록은 확인하지 못했습니다."
+        requests = []
+        def model(request):
+            data = json.loads(request.content)
+            requests.append(data)
+            if len(requests) == 1:
+                output = [dict(type="function_call", name=name, arguments=json.dumps(args), call_id=name)
+                          for name, args in (("store_current_waiting", {}),
+                                             ("store_active_waitlist", {"status": "invalid"}))]
+            else:
+                self.assertIn("AI_TOOL_SCHEMA_INVALID", str(data["input"]))
+                self.assertIn("waiting_teams", str(data["input"]))
+                self.assertNotIn("store_customers", {t["name"] for t in data.get("tools", [])})
+                self.assertNotIn("text", data)  # only one successful card
+                output = [dict(type="message", content=[dict(type="output_text", text=answer)])]
+            return httpx.Response(200, json={"status":"completed", "output":output})
+        real = httpx.Client
+        summary = dict(status="ok", waiting_teams=1, called_teams=0, waiting_people=2, called_people=0)
+        with patch.dict(os.environ, OPENAI_API_KEY="mock", EATLOG_OPENAI_MODEL="mock"), \
+                patch.object(httpx, "Client", side_effect=lambda **kw: real(transport=httpx.MockTransport(model))), \
+                patch.object(agent.harness, "dispatch", return_value=summary), patch.object(audit,"current") as current:
+            result = agent.respond("대기 고객 목록", [], "merchant", uuid4(), uuid4(), trusted_history=[])
+        self.assertEqual(result["answer"], answer)
+        self.assertEqual(presentation.visible(result)["read_views"][0]["kind"], "store_current_waiting")
+        self.assertEqual(current.return_value.tool.call_args.kwargs["failure_code"], "AI_TOOL_SCHEMA_INVALID")
+        self.assertEqual(audit.tool_failure_code(HTTPException(409, {"code":"AI_PRIVATE_VALUE"})), "AI_TOOL_CONFLICT")
+        self.assertEqual(audit.tool_failure_code(HTTPException(409, {"code":"AI_TABLE_UNAVAILABLE"})), "AI_TABLE_UNAVAILABLE")
+
+    def test_explicit_weekday_guard(self):
+        from fastapi import HTTPException
+        from eatlog_api.domains.ai.merchant_settings import verify_weekly_scope
+        def check(message, days):
+            verify_weekly_scope(message,dict(action="replace_weekly_hours",edits=[dict(days=days,operation="clear_break")]))
+        for message, correct, wrong in [("금요일 브레이크 타임 없애줘",["금"],["토"]),
+                                        ("월요일 휴게시간 삭제",["월"],["화"]),
+                                        ("평일만 브레이크타임 삭제","평일",["화","수","목","금","토"])]:
+            check(message,correct)
+            with self.assertRaises(HTTPException) as error:
+                check(message,wrong)
+            self.assertEqual(error.exception.detail["code"],"AI_HOURS_DAY_MISMATCH")
+
+    def test_explicit_plan_calendar_and_research_choice(self):
+        from eatlog_api.domains.ai.business_decision import Decision, DecisionPlan
+        plan = dict(goal="원가",proposal="검토",market_basis="local_offer",
+                    alternatives=[dict(action="조사",benefit_hypothesis="정보",cost_or_risk="시간",
+                                       measure="원가",stop_condition="기간 종료")])
+        for overrides, expected in (({},True),({"requires_research":False},False),
+                                    ({"requires_research":True,"market_basis":"internal"},True)):
+            decision=Decision(DecisionPlan(**{**plan,**overrides}),"원가 검토",[])
+            self.assertEqual(decision.needs_market(),expected)
+        for end in (None,"2026-01-01","2026-05-20"):
+            with self.assertRaises(ValueError):
+                DecisionPlan(**plan,start_date="2026-02-01",end_date=end)
+        chosen=DecisionPlan(**plan,start_date="2026-02-01",end_date="2026-02-28")
+        self.assertEqual(chosen.end_date.day,28)
+
     def test_audit_accepts_only_registered_decision_name(self):
         from datetime import datetime, timezone
         from eatlog_api.domains.ai import audit
@@ -20,13 +116,17 @@ class MerchantRoutingTests(unittest.TestCase):
                 log.tool(name, "completed", datetime.now(timezone.utc))
                 self.assertEqual(db.return_value.__enter__.return_value.execute.call_args.args[1][2], expected)
 
-    def capture(self, question, expand=False, history=None, read=None, mode="auto"):
+    def capture(self, question, expand=False, history=None, read=None, mode="auto", context=None):
         requests = []
 
         def handler(request):
             requests.append(json.loads(request.content))
             output = {"type":"message","content":[{"type":"output_text","text":"확인했습니다."}]}
-            if expand and len(requests) == 1:
+            if requests[-1].get("text", {}).get("format", {}).get("name") == "merchant_turn":
+                output["content"][0]["text"] = json.dumps(
+                    {"answer":"","request_quote":question,"areas":expand["areas"]} if expand else
+                    {"answer":"확인했습니다.","request_quote":"","areas":[]})
+            elif expand and len(requests) == 1:
                 output = {"type":"function_call","name":routing.EXPAND,
                           "arguments":json.dumps(expand if isinstance(expand, dict) else {}),"call_id":"more"}
             if read and len(requests) == 1:
@@ -37,24 +137,117 @@ class MerchantRoutingTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY":"offline","EATLOG_OPENAI_MODEL":"gpt-6-luna"}), \
                 patch.object(agent.write_preview, "current_scope", return_value=None), \
                 patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
-            result = agent.respond(question, [], "merchant", uuid4(), uuid4(), trusted_history=history or [], answer_mode=mode)
+            result = agent.respond(question, [], "merchant", uuid4(), uuid4(), trusted_history=history or [], answer_mode=mode, screen_context=context)
         self.assertEqual(result["answer"], "확인했습니다.")
         return requests
 
     def test_unknown_opener_has_no_default_read_and_can_expand(self):
         for q in ("야", "저기요", "잠시만요"):
             first, = self.capture(q)
-            self.assertEqual([tool["name"] for tool in first["tools"]], [routing.EXPAND])
-            self.assertIn(first.get("tool_choice"), (None, "auto"))
+            self.assertEqual(first["tools"], [])
+            self.assertEqual(first["tool_choice"], "none")
         for prev in ("오늘 매출 얼마야?", "순대국 가격 올릴까?"):
             history = [{"role":"user","content":prev},{"role":"assistant","content":"확인했습니다."}]
             followup, = self.capture("야",history=history)
-            self.assertEqual([tool["name"] for tool in followup["tools"]], [routing.EXPAND])
+            self.assertEqual(followup["tools"], [])
         first, second = self.capture("이쪽 좀 봐줘", expand={"areas":["booking","sales"]})
-        self.assertEqual(len(first["tools"]), 1)
+        self.assertEqual(first["tools"], [])
         self.assertTrue({"store_reservations","store_recorded_payments"} <= {t["name"] for t in second["tools"]})
         direct, = self.capture("오늘 매장 현황 알려줘")
         self.assertIn("store_today_operations", {t["name"] for t in direct["tools"]})
+
+    def test_follow_up_receives_verified_totals_not_just_prior_prose(self):
+        first = {"role":"assistant", "content":"기간 실적입니다.", "created_at":"2026-12-18T14:55:28+09:00",
+                 "tools_used":["store_sales_summary"], "read_views":[{"kind":"store_visit_summary",
+                 "start":"2026-12-11T05:55:28+00:00","end":"2026-12-18T05:55:28+00:00","visit_count":8,
+                 "paid_totals_by_currency":[{"currency":"KRW","paid_amount":"880000","net_amount":"880000","refund_amount":"0"}]}]}
+        req, = self.capture("뭐라고?", history=[first])
+        self.assertEqual(req["tools"], [])
+        self.assertEqual(req["input"][-1]["content"],"뭐라고?")
+        prior = json.loads(req["input"][0]["content"].split("[조회 근거] ")[1])
+        self.assertEqual(prior["reads"],["store_sales_summary"])
+        self.assertEqual(prior["recorded_at"],first["created_at"])
+        self.assertIn(["순결제액","880000","KRW"],prior["metrics"][0]["values"])
+        self.assertIn(["환불액","0","KRW"],prior["metrics"][0]["values"])
+        self.assertNotIn("empty",prior)
+        self.assertEqual(first["content"],"기간 실적입니다.")
+        today = {**first,"read_views":[{**first["read_views"][0],"visit_count":0,
+                    "start":"2026-12-17T15:00:00+00:00","paid_totals_by_currency":[]}]}
+        history = [first,{"role":"user","content":"오늘 매출 분석"},today]
+        req, = self.capture("없는게 맞아?", history=history)
+        wire = json.dumps(req["input"],ensure_ascii=False)
+        self.assertIn("no_records",wire)
+        self.assertNotIn("880000",wire)
+        self.assertIn("no_records",req["instructions"])
+        self.assertEqual(req["tools"],[])
+        history.extend([{"role":"user","content":"없는게 맞아?"},{"role":"assistant","content":"기록이 없습니다."}])
+        req, = self.capture("확인해봐",history=history)
+        self.assertIn("no_records",json.dumps(req["input"]))
+        self.assertEqual(req["input"][-1]["content"],"확인해봐")
+
+    def test_prior_snapshot_respects_private_and_empty_boundaries(self):
+        current = {"role":"assistant","created_at":"2026-12-18T14:56:00+09:00","content":"조회 결과",
+                   "read_views":[{"kind":"store_recorded_payments","period":{"start_date":"2026-12-18","end_date":"2026-12-18"},
+                    "previous_start":"2026-12-17","previous_end":"2026-12-18","current":[], "previous":[]}]}
+        self.assertEqual(agent.harness.recent_evidence([current])[1]["empty"][0]["payments"],"no_records")
+        self.assertEqual(agent.harness.prior_evidence([current],"observations")["entries"][0]["payments"],"no_records")
+        for extra in ({"has_approval":True},{"tools_used":["store_customer"]},
+                      {"read_views":[{"kind":"store_today_reservation_people"}]}):
+            self.assertIsNone(agent.harness.recent_evidence([current,{**current,**extra}]))
+        self.assertEqual(agent.model_read_facts("store_recorded_payments",{"status":"ok","current":[]})["payments"],"no_records")
+        self.assertIsNone(agent.model_read_facts("store_recorded_payments",{"status":"ok","current":[{"paid_amount":0}]}))
+
+    def test_decision_followup_retains_checked_basis_and_not_raw_review(self):
+        view = {"kind":"decision_options","menu":"가상 메뉴","registered_price":15000,
+                "catalog_reference":{"mean":10000,"own_to_mean":1.5,"stores":4,"test_stores":4,"match":"similar_name"},
+                "reference_stress":{"baseline_units":12,"minimum_units":18},
+                "selected_index":1,"options":[{"action":"구성 개선","cost_or_risk":"추가 비용",
+                                              "measure":"판매 수량","stop_condition":"수량 감소"}]}
+        prior = {"role":"assistant","content":"구성을 재검토하세요.","created_at":"2026-12-18T14:55:28+09:00",
+                 "read_views":[view],"_slots":{"analysis_trace":{"economic_focus":["기회비용"],
+                 "final_assessment":{"current_value":"overpriced","direction":"defer","driver":"never_send_this"},
+                 "model_reported_review_use":"changes_conditions","specialist":{"raw":"never_send_this"}}}}
+        req, = self.capture("이유를 다시 설명해 줘",history=[prior])
+        content = req["input"][0]["content"]
+        data = json.loads(content.split("[조회 근거] ")[1])
+        self.assertIn("가상 표본",data["catalog_notes"][0])
+        self.assertIn("1.5배",data["catalog_notes"][0])
+        self.assertIn("scenario", {group["classification"] for group in data["metrics"]})
+        self.assertEqual(data["selected_action"],"구성 개선")
+        self.assertEqual(data["prior_price_advice"],{"current_value":"overpriced","direction":"defer"})
+        self.assertIn("보류와 전제 조건",req["instructions"])
+        self.assertEqual(data["trial_conditions"]["stop_condition"],"수량 감소")
+        self.assertEqual(data["economic_focus"],["기회비용"])
+        self.assertEqual(data["model_reported_review_use"],"changes_conditions")
+        self.assertNotIn("never_send_this",content)
+
+    def test_dashboard_and_prior_reads_are_not_instructions(self):
+        prior = [{"role":"user","content":"매장 현황"},
+                 {"role":"assistant","content":"운영 현황입니다.","read_views":[{"kind":"store_today_operations"}]}]
+        for question in ("di", "야", "어이!", "잠깐만요"):
+            with patch.object(agent.harness,"dispatch") as dispatch:
+                first, = self.capture(question, history=prior, context=agent.harness.ScreenContext(page="dashboard"))
+                self.assertEqual(first["input"][-1]["content"],question)
+                self.assertEqual(first["tools"],[])
+                self.assertEqual(first["tool_choice"],"none")
+                self.assertEqual(first["text"]["format"]["name"],"merchant_turn")
+                dispatch.assert_not_called()
+        for quote in ("매장 현황", "", " "):
+            with self.assertRaises(ValueError):
+                routing.unpack_turn(json.dumps({"answer":"","request_quote":quote,"areas":["operations"]}),"야")
+
+    def test_unscoped_plan_cannot_unlock_full_registry_or_execute(self):
+        for areas in (["other"], ["operations","other"], ["store_today_operations"], []):
+            with self.assertRaises(ValueError):
+                routing.unpack_turn(json.dumps({"answer":"","request_quote":"다시","areas":areas}),"다시")
+        with patch.object(agent.harness, "dispatch") as dispatch:
+            first, second = self.capture("그때는?", expand={"areas":["booking"]},
+                                         history=[{"role":"user","content":"예약 현황"}])
+            self.assertEqual(first["tools"], [])
+            names = {tool["name"] for tool in second["tools"]}
+            self.assertIn("store_reservations", names)
+            self.assertTrue(names.isdisjoint({"store_staff_summary", "prepare_write_preview", routing.EXPAND}))
+            dispatch.assert_not_called()
 
     def test_model_can_replace_mistaken_shortlist_without_granting_access(self):
         q = "예약 현황 보여줘"
@@ -76,7 +269,7 @@ class MerchantRoutingTests(unittest.TestCase):
             self.assertLess(len(request["instructions"]), 900)
         self.assertEqual(len(self.capture("고마워요")), 1)
         first, = self.capture("운영 방법 알려줘", mode="creative")
-        self.assertEqual([t["name"] for t in first["tools"]], [routing.EXPAND])
+        self.assertEqual(first["tools"], [])
         self.assertEqual(first["temperature"], 0.9)
 
     def test_natural_prompts_all_modes(self):
@@ -93,7 +286,7 @@ class MerchantRoutingTests(unittest.TestCase):
                 self.assertEqual(request["temperature"], 0.2)
             for q in ("비가 올 때 쓸 환영 문구를 써줘", "직원 간 의사소통 개선 방법 알려줘"):
                 request, = self.capture(q, mode=mode)
-                self.assertEqual([t["name"] for t in request["tools"]], [routing.EXPAND])
+                self.assertEqual(request["tools"], [])
 
     def test_targeted_expansion_keeps_registry_and_resets_temperature(self):
         first, second = self.capture("환영 문구 써줘",
@@ -156,7 +349,10 @@ class MerchantRoutingTests(unittest.TestCase):
     def test_model_writes_advice_using_verified_store_fields(self):
         self._growth_turn(True)
 
-    def _growth_turn(self, bound):
+    def test_advice_and_card_anonymous_roles_in_final_turn(self):
+        self._growth_turn(True, roles=True)
+
+    def _growth_turn(self, bound, roles=False):
         from test_ai_decision_support import BASE, PILOT
         from unittest.mock import MagicMock
         from eatlog_api.domains.ai import harness
@@ -175,6 +371,8 @@ class MerchantRoutingTests(unittest.TestCase):
             if len(requests)==1:
                 plan=dict(goal="운영",proposal="판매 활성화",alternatives=[BASE,PILOT],
                           evidence_tools=[*reads,"store_pos_report"])
+                if roles:
+                    plan["alternatives"] = [BASE, dict(PILOT,action="특정 시간대에 직원 배치")]
                 item=dict(type="function_call",name="evaluate_business_decision",
                           arguments=json.dumps(plan),call_id="plan")
             else:
@@ -185,6 +383,10 @@ class MerchantRoutingTests(unittest.TestCase):
                     self.assertIn("{{store.difference}}=4,000원",schema["properties"]["answer"]["description"])
                     answer.update(answer="목표까지 {{store.difference}} 남았습니다.\n\n건당 순액을 유지하면 매장 전체 주문 {{store.extra_orders_if_net_per_order_fixed}}을 더 확보하세요.",
                                   public_claims=["불필요한 외부 주장 https://example.org"])
+                    if roles:
+                        self.assertNotIn("generic_roles",schema["properties"])
+                        answer.update(answer="시범 운영으로 직원 부담을 확인하세요. 목표까지 {{store.difference}} 남았습니다.",
+                                      public_claims=[])
                 item=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
             return httpx.Response(200,json=dict(status="completed",output=[item]))
         client=httpx.Client
@@ -209,7 +411,11 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(facts["growth_goal"]["target"],"20000")
         execution=facts["growth_goal"]["execution"]
         self.assertEqual(response["read_views"][0]["growth_goal"]["execution"],execution)
-        if bound:
+        if roles:
+            self.assertEqual(response["answer"],"시범 운영으로 직원 부담을 확인하세요. 목표까지 4,000원 남았습니다.")
+            self.assertEqual(response["read_views"][0]["options"][1]["action"], "특정 시간대에 직원 배치")
+            self.assertNotIn("generic_roles",str(final["input"]))
+        elif bound:
             self.assertEqual(response["answer"],"목표까지 4,000원 남았습니다.\n\n건당 순액을 유지하면 매장 전체 주문 1건을 더 확보하세요.")
         else:
             self.assertEqual(response["answer"],"주문당 구매 품목을 살펴보세요.")
@@ -374,11 +580,22 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertTrue(names.isdisjoint({"store_reviews","external_public_search","prepare_write_preview"}))
         self.assertNotIn("store_customer_booking_analysis", request["instructions"])
 
+    def test_all_merchant_reads_still_have_an_area(self):
+        self.assertFalse(set(routing.harness.tools.MERCHANT_SPECS) - routing.capabilities(set(routing.GROUPS), True))
+
+    def test_explicit_window_survives_route_hint(self):
+        dates = dict(start_date="2026-11-01",end_date="2026-11-30")
+        chosen = dict(start_date="2026-12-01",end_date="2026-12-16")
+        self.assertEqual(routing.report_args("store_recorded_payments",chosen,dates),chosen)
+
     def test_expansion_restores_only_authorized_tools(self):
-        first, second = self.capture("오늘 매출 얼마야?", True)
+        first, second = self.capture("오늘 매출 얼마야?", {"areas":["feedback"],"mode":"add"})
         names = {t["name"] for t in second["tools"]}
         self.assertGreater(len(names), len(first["tools"]))
         self.assertIn("store_reviews", names)
+        self.assertNotIn("store_staff_summary", names)
+        self.assertIsNone(routing.expansion("{}"))
+        self.assertIsNone(routing.expansion('{"areas":["other"]}'))
         self.assertNotIn(routing.EXPAND, names)
         self.assertNotIn("prepare_write_preview", names)
         self.assertEqual(second["input"][-1]["call_id"], "more")
@@ -394,7 +611,7 @@ class MerchantRoutingTests(unittest.TestCase):
     def test_greeting_and_unrecognized_followup(self):
         self.assertFalse(self.capture("안녕")[0]["tools"])
         first = self.capture("그건?",history=[{"role":"assistant","content":"다시 확인할까요?"}])[0]
-        self.assertIn(routing.EXPAND, {t["name"] for t in first["tools"]})
+        self.assertEqual(first["tools"], [])
         self.assertNotIsInstance(first.get("tool_choice"), dict)
 
     def test_shortlist_never_forces_a_first_read(self):

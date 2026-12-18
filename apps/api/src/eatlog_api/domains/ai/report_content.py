@@ -387,8 +387,12 @@ def structure(report, turns, topics, overview, material):
         report["analysis_request"] = request
         if request and (overview or not topics or not metrics):
             report["analysis_purpose"] = request
-            if (not topics or not metrics) and not re.search(r"종합|전체|전반|운영 보고서",request):
-                report["report_title"] = request.rstrip(".?!") + " — 분석 보고서"
+            if not topics:
+                from .report_fields import FIELDS
+                labels = {FIELDS[m["field"]][0] for m in metrics
+                          if m["field"] in FIELDS and not m.get("conflict")}
+                if len(labels) == 1:
+                    report["report_title"] = next(iter(labels)) + " 분석 보고서"
     eligible = [i for i,m in enumerate(metrics) if not m["conflict"] and m["period_role"]!="comparison"]
     if overview or len(topics)>1:
         featured = []

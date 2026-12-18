@@ -214,7 +214,8 @@ class ReportContentTests(TestCase):
         report=reports.get_report(uuid4(),uuid4(),uuid4(),"검수",reports.evidence(rows),use_saved_evidence=True)
         chart=next(c for c in report["charts"] if c["type"]=="line")
         self.assertEqual([p["value"] for p in chart["data"]],[3,4,5])
-        self.assertIn("응대 체감도", report["report_title"])
+        self.assertIn("응대 체감도", report["analysis_purpose"])
+        self.assertEqual(report["report_title"], "평균 별점 분석 보고서")
 
     def test_cross_tool_unseen_groups_and_private_branches(self):
         answer="방문 인원은 8명입니다. 보리차 가격은 2,000원입니다. 시음대를 입구 가까이 배치해 보세요."

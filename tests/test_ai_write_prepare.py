@@ -290,15 +290,9 @@ class MerchantPrepareTests(unittest.TestCase):
         self.assertEqual(caught.exception.detail['code'], code)
 
     def test_call_preview(self):
-        self.rows.append({'min_capacity': 1})
-        result = self.run_action('call_waitlist')
-        self.assertEqual(result['after']['table_label'], 'T01')
-        self.assertEqual(result['after']['status'], 'called')
-        self.assertIsNone(result['after']['called_at'])
-        self.assertFalse(result['execution_available'])
-        self.assertIsNone(result['confirmation_id'])
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
         self.authorize_manager.assert_called_once_with(self.conn, self.account, self.store)
-        self.require_waiting_turn.assert_called_once()
+        self.require_waiting_turn.assert_not_called()
         self.assertTrue(all(c.args[0].lstrip().startswith('SELECT') for c in self.conn.execute.call_args_list))
 
     def test_wrong_mode(self):
@@ -318,24 +312,24 @@ class MerchantPrepareTests(unittest.TestCase):
 
     def test_call_wrong_state(self):
         self.row['status'] = 'called'
-        self.reject_action('call_waitlist', 'WAITLIST_STATE_CONFLICT')
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
 
     def test_call_closed(self):
         self.admission_window_open.return_value = False
-        self.reject_action('call_waitlist', 'STORE_NOT_OPEN_FOR_CALL')
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
 
     def test_call_table_unavailable(self):
         self.load_registered_floor_plan.return_value.tables[0].is_available = False
-        self.reject_action('call_waitlist', 'TABLE_UNAVAILABLE')
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
 
     def test_call_at_reservation_setup_cutoff(self):
         self.reservation_setup_reached.return_value = True
-        self.reject_action('call_waitlist', 'TABLE_UNAVAILABLE')
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
 
     def test_call_queue_conflict(self):
         self.rows.append({'min_capacity': 1})
         self.require_waiting_turn.side_effect = HTTPException(409, detail={'code': 'WAITLIST_TURN_NOT_READY'})
-        self.reject_action('call_waitlist', 'WAITLIST_TURN_NOT_READY')
+        self.reject_action('call_waitlist', 'AI_WAITLIST_CALL_DISABLED')
 
     def test_recall_expired_app_entry_is_rejected(self):
         self.row.update(status='call_expired', is_active=False)

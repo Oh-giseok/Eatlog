@@ -66,11 +66,15 @@ def project(name, result):
 def _project_card(name, result):
     if not isinstance(result, dict):
         return None
+    if name == "store_staff_summary" and result.get("status") == "ok" and result.get("show_roster") is True:
+        # Store only a marker. The visible session response resolves current staff.
+        return {"kind": name}
     if name in ("store_pos_tables","store_pos_arrivals","store_conversation_index") and result.get("status") in ("ok","no_results"):
         fields = {"tables":("label","pos_state","min_capacity","max_capacity"),
                   "arrivals":("receipt_number","party_size","kind","status","table_label","business_date"),
                   "folders":("name",),"records":("title","created_at")}
         return {"kind":name,"more_results":bool(result.get("more_results")),
+                **({"seat_layout":result["seat_layout"]} if name=="store_pos_tables" and result.get("seat_layout") else {}),
                 **{k:[{f:r[f] for f in keys if f in r} for r in result[k]] for k,keys in fields.items() if k in result}}
     if name in ("store_phone_groups", "store_anonymous_visits", "store_pos_segments") and result.get("status") == "ok":
         return {"kind": name, **{k:result[k] for k in (
@@ -90,7 +94,7 @@ def _project_card(name, result):
         return {"kind":name, "entries":result["entries"]}
     if name == "store_active_waitlist" and result.get("status") in ("ok", "no_results"):
         return {"kind": name, **{key: result[key] for key in
-                ("status", "as_of", "timezone", "total_active", "waiting_teams", "called_teams", "offset", "more_results", "next_queue_candidate_ref",
+                ("status", "as_of", "timezone", "total_active", "total", "queue_status", "waiting_teams", "called_teams", "waiting_people", "called_people", "offset", "more_results", "next_queue_candidate_ref",
                  "call_execution_available", "entries") if key in result}}
     if name == "store_today_reservation_people" and result.get("status") in ("ok", "no_results"):
         return {"kind": name, **{key: result[key] for key in
@@ -113,7 +117,7 @@ def _project_card(name, result):
             "store_recorded_payments": ("period", "current", "previous", "previous_start", "previous_end", "basis"),
             "store_repeat_visits": ("period", "identified_customers", "returning_customers", "basis"),
             "store_daily_report": ("days", "timezone", "period_start", "period_end", "visit_count", "visitor_count", "paid_totals_by_currency", "refund_totals_by_currency", "net_totals_by_currency", "daily", "basis"),
-            "store_current_waiting": ("date", "timezone", "waiting_teams", "called_teams", "estimated_minutes", "basis"),
+            "store_current_waiting": ("date", "timezone", "waiting_teams", "called_teams", "waiting_people", "called_people", "estimated_minutes", "basis"),
             "store_current_visits": ("visit_count", "guest_count", "offset", "visits", "more_results", "basis"),
         }[name]
         return {"kind": name, **{key: result[key] for key in allowed if key in result}}
@@ -146,7 +150,7 @@ def _project_card(name, result):
                  "tables", "tables_more_results", "placements", "placements_more_results")}}
     if name == "store_current_seats" and result.get("status") in ("ok", "not_configured", "ambiguous"):
         return {"kind": name, "status": result["status"], **{key: result[key] for key in
-                ("as_of", "plan_version", "active_placed_count", "counts", "tables", "more_results")
+                ("as_of", "plan_version", "seat_layout", "active_placed_count", "counts", "waiting_teams", "called_teams", "waiting_people", "called_people", "tables", "more_results")
                 if key in result}}
     if name == "store_selected_customer_membership" and result.get("status") == "not_found":
         return {"kind": name, "status": "not_found"}

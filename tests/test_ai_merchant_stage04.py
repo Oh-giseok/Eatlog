@@ -136,12 +136,21 @@ class MerchantStage04Reads(unittest.TestCase):
         first = waitlist_reads.active_waitlist(self.owner, self.store, 0)
         second = waitlist_reads.active_waitlist(self.owner, self.store, 20)
         self.assertEqual((first["total_active"], first["waiting_teams"], first["called_teams"]), (24, 20, 4))
+        for page in (first, second):
+            self.assertEqual((page["waiting_people"], page["called_people"]), (40, 8))
         self.assertEqual((len(first["entries"]), len(second["entries"])), (20, 4))
         self.assertTrue(first["more_results"])
         self.assertFalse(second["more_results"])
         self.assertEqual([entry["queue_number"] for entry in first["entries"] + second["entries"]], list(range(1, 25)))
         self.assertEqual(len({entry["entry_id"] for entry in first["entries"] + second["entries"]}), 24)
         self.assertFalse(second["call_execution_available"])
+        for status, size in (("waiting", 20), ("called", 4)):
+            page = read_views.project("store_active_waitlist", waitlist_reads.active_waitlist(
+                self.owner, self.store, status=status))
+            self.assertEqual((page["queue_status"], page["total"], page["total_active"]), (status, size, 24))
+            self.assertEqual(len(page["entries"]), size)
+            self.assertFalse(page["more_results"])
+            self.assertTrue(all(row["status"] == status for row in page["entries"]))
         self.assertEqual(read_views.project("store_active_waitlist", second)["offset"], 20)
 
     def test_stage044_waiting_page_cardinality_boundaries(self):
@@ -398,6 +407,7 @@ class MerchantStage04Reads(unittest.TestCase):
         waiting = report_reads.current_waiting(self.owner, self.store)
         present = report_reads.current_visits(self.owner, self.store)
         self.assertEqual((waiting["waiting_teams"], waiting["called_teams"]), (1, 1))
+        self.assertEqual((waiting["waiting_people"], waiting["called_people"]), (2, 2))
         self.assertIsNone(waiting["estimated_minutes"])
         self.assertEqual((present["visit_count"], present["guest_count"]), (1, 3))
         self.assertNotIn("customer_ref", present["visits"][0])
@@ -428,9 +438,10 @@ class MerchantStage04Reads(unittest.TestCase):
         self.assertIn("sales", route(q, refund_history,"auto").topics)
         self.assertIn("store_recorded_payments",route(q,refund_history,"auto").names)
         self.assertIn("store_customer_payment_menu_analysis",route("평균 얼마씩 결제해?",[],"auto",selected=uuid4()).names)
-        self.assertTrue(agent.customer_target_changed("김민지 고객 결제 내역 알려줘"))
-        self.assertTrue(agent.customer_target_changed("다른 고객 분석해줘"))
-        self.assertFalse(agent.customer_target_changed("선택한 고객 방문은?"))
+        for message in ("김민지 고객 결제 내역 알려줘", "다른 고객 분석해줘", "선택한 고객 방문은?"):
+            plan = route(message, [], "auto", selected=uuid4())
+            self.assertTrue({"store_customer_name_candidates", "store_customer_visit_analysis"} <= plan.names)
+            self.assertNotIn("prepare_write_preview", plan.names)
 
     def test_stage041_shared_refund_amounts_and_partial_then_full(self):
         visit, order, payment = uuid4(), uuid4(), uuid4()

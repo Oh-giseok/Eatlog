@@ -1,6 +1,7 @@
 """Prepare staff setting changes against the same locked records as the settings screen."""
 import hashlib
-from datetime import date
+import re
+from datetime import date, time
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -75,11 +76,103 @@ class DeleteException(Proposal):
     service_date: date
 
 
-class Weekly(Proposal):
+class LegacyWeekly(Proposal):
     action: Literal["replace_weekly_hours"]
     weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(min_length=1, max_length=7)
     period_kind: Literal["open", "break"]
     periods: list[hours.WeeklyPeriod] = Field(max_length=70)
+
+
+Day = Literal["월", "화", "수", "목", "금", "토", "일"]
+DAYS = "월화수목금토일"
+
+
+class WeeklyEdit(Proposal):
+    days: Literal["영업일", "평일", "주말"] | list[Day] = Field(
+        description="기존 영업일 전체, 평일(월~금), 주말(토·일)은 그룹명 그대로 사용. 특정 요일만 배열로 지정.")
+    operation: Literal["open", "close", "reopen", "break", "add_break", "clear_break"] = Field(
+        description="영업시간 수정(open)은 요청한 시각만, 정기휴무(close)는 시간 생략. 휴무 해제(reopen)는 명시한 요일과 양쪽 시각 필수. break는 교체, add_break는 추가.")
+    starts_at: time | None = None
+    ends_at: time | None = None
+    crosses_midnight: bool | None = None
+
+
+class Weekly(Proposal):
+    action: Literal["replace_weekly_hours"]
+    edits: list[WeeklyEdit] = Field(min_length=1, max_length=21,
+        description="한 요청의 변경 사항만 모두 포함. 현 시간표를 복사하지 말 것. 날짜별 예외는 별도 처리.")
+
+
+def verify_weekly_scope(message, request):
+    """Check literal day constraints before preview. Never silently rewrite a model proposal."""
+    proposal = Weekly.model_validate(request)
+    days = set(re.findall(r"([월화수목금토일])\s*요일", message))
+    groups = set(re.findall(r"평일|주말|영업일", message))
+    if len(days) == 1 and not groups and not re.search(r"[~～·,/]|부터|까지|제외|빼고|말고", message):
+        if any(isinstance(e.days, str) or set(e.days) != days for e in proposal.edits):
+            raise HTTPException(422, detail={"code":"AI_HOURS_DAY_MISMATCH"})
+    if len(groups) == 1 and not days and not re.search(r"제외|빼고|말고", message):
+        if any(not isinstance(e.days, str) or e.days not in groups for e in proposal.edits):
+            raise HTTPException(422, detail={"code":"AI_HOURS_DAY_MISMATCH"})
+
+
+def weekly_patch(current, edits):
+    rows = [dict(row) for row in current]
+    opened = {r["weekday"] for r in current if r["period_kind"] == "open"}
+    groups = {"평일": set(range(5)), "주말": {5, 6}, "영업일": opened}
+    touched = set()
+    def reject():
+        raise HTTPException(422, detail={"code":"AI_HOURS_SCOPE_MISMATCH"})
+
+    for edit in edits:
+        op = edit.operation
+        if isinstance(edit.days, str):
+            if op == "reopen":
+                reject()
+            days = groups[edit.days] & opened
+        else:
+            days = {DAYS.index(day) for day in edit.days}
+        if not days:
+            reject()
+        kind = "open" if op in ("open", "close", "reopen") else "break"
+        for day in sorted(days):
+            if (day, kind) in touched and op != "add_break":
+                reject()
+            touched.add((day, kind))
+            matching = [r for r in rows if r["weekday"] == day and r["period_kind"] == kind]
+            if op in ("close", "clear_break"):
+                if any(x is not None for x in (edit.starts_at, edit.ends_at, edit.crosses_midnight)):
+                    reject()
+                rows = [r for r in rows if r["weekday"] != day or (op != "close" and r["period_kind"] != kind)]
+            elif op == "open":
+                if not matching or (edit.starts_at is None and edit.ends_at is None):
+                    reject()
+                # Adjust outer boundaries only. Never collapse split service intervals.
+                if edit.starts_at is not None:
+                    matching[0]["starts_at"] = edit.starts_at
+                if edit.ends_at is not None:
+                    matching[-1]["ends_at"] = edit.ends_at
+                    if edit.crosses_midnight is not None:
+                        matching[-1]["crosses_midnight"] = edit.crosses_midnight
+            else:
+                if edit.starts_at is None or edit.ends_at is None or (op == "reopen" and matching):
+                    reject()
+                if op == "break":
+                    rows = [r for r in rows if r not in matching]
+                rows.append(dict(weekday=day, period_kind=kind, starts_at=edit.starts_at,
+                                 ends_at=edit.ends_at, crosses_midnight=bool(edit.crosses_midnight)))
+    rows.sort(key=lambda r: (r["weekday"], r["starts_at"], r["period_kind"]))
+    return hours.WeeklySchedule(periods=rows), sorted({day for day, _ in touched})
+
+
+def describe_week(rows, days):
+    descriptions = []
+    for day in days:
+        periods = [("브레이크 " if r["period_kind"] == "break" else "") +
+                   f"{r['starts_at']:%H:%M}~" + ("다음 날 " if r["crosses_midnight"] else "") +
+                   f"{r['ends_at']:%H:%M}" for r in rows if r["weekday"] == day]
+        descriptions.append(DAYS[day] + "요일 " + (" / ".join(periods) or "정기휴무"))
+    return ", ".join(descriptions)
 
 
 class EarnRate(Proposal):
@@ -165,7 +258,9 @@ def prepare(conn, store_id, account_id, request, key):
     authorize(conn, account_id, store_id, "stores.settings.read")
     staff = authorize(conn, account_id, store_id, "stores.settings.manage")
     store = settings.read_settings(conn, store_id, staff["role_code"])
-    proposal = adapter.validate_python(request)
+    # Pending approvals created before the named-day contract keep their original snapshot.
+    proposal = (LegacyWeekly.model_validate(request) if request.get("action") == "replace_weekly_hours" and "weekdays" in request
+                else adapter.validate_python(request))
     action = proposal.action
     old = {}
     target = store["name"]
@@ -211,6 +306,12 @@ def prepare(conn, store_id, account_id, request, key):
             model = model.model_copy(update={"note":old["note"]})
         changes = model.model_dump() if model else {k:None for k in ("is_closed","starts_at","ends_at","note")}
     elif isinstance(proposal, Weekly):
+        current = hours.read_hours(conn,store_id)["periods"]
+        model, days = weekly_patch(current, proposal.edits)
+        target = "·".join(DAYS[d] for d in days) + " 주간 일정"
+        old = {"periods":describe_week(current,days)}
+        changes = {"periods":describe_week(model.model_dump()["periods"],days)}
+    elif isinstance(proposal, LegacyWeekly):
         days = set(proposal.weekdays)
         def selected(row):
             return row["weekday"] in days and row["period_kind"]==proposal.period_kind
@@ -240,7 +341,7 @@ def prepare(conn, store_id, account_id, request, key):
 
 
 def execute(conn, store_id, account_id, request, key):
-    _, p, model = prepare(conn, store_id, account_id, request, key)
+    preview, p, model = prepare(conn, store_id, account_id, request, key)
     account = {"id":account_id}
     if isinstance(p, EarnRate):
         memberships.update_membership_settings(store_id, p.changes, account)
@@ -262,19 +363,21 @@ def execute(conn, store_id, account_id, request, key):
         layout.update_table(store_id,p.table_id,model,account)
     elif isinstance(p, ChangePolicy):
         policies.publish_policy(store_id,model,account)
-    elif isinstance(p, Weekly):
+    elif isinstance(p, (Weekly, LegacyWeekly)):
         hours.replace_weekly_hours(store_id,model,account)
     elif isinstance(p, ExceptionDay):
         hours.put_exception(store_id,p.service_date,model,account)
     elif isinstance(p, DeleteException):
         hours.delete_exception(store_id,p.service_date,account)
-    if isinstance(p, (Basic, Weekly, ExceptionDay, DeleteException)):
+    if isinstance(p, (Basic, Weekly, LegacyWeekly, ExceptionDay, DeleteException)):
         from .merchant.store_reads import get_own_store_operations
         from .read_views import project
         report = get_own_store_operations(account_id, store_id)
         report["hours_as_of"] = conn.execute("SELECT clock_timestamp() AS at").fetchone()["at"].isoformat()
         receipt = {"updated_view": project("get_own_store_operations", report)}
-        if isinstance(p, Weekly) and len(set(p.weekdays)) == 1:
+        if isinstance(p, Weekly):
+            receipt["summary"] = "주간 영업시간 변경 결과 · " + preview["after"]["periods"]
+        if isinstance(p, LegacyWeekly) and len(set(p.weekdays)) == 1:
             windows = [row for row in report["weekly_hours"]
                        if row["weekday"] == p.weekdays[0] and row["kind"] == p.period_kind]
             if len(windows) == 1:

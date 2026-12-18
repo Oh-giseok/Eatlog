@@ -55,7 +55,13 @@ class DecisionMathTests(unittest.TestCase):
         self.assertEqual(d.evaluate()["price_scenario"]["required_units"],9)
         self.assertEqual(len(d.evaluate()["economic_analysis"]),8)
         self.assertEqual(d.reads({b.POS,b.MENU}),[])
-        self.assertEqual(b.Decision(plan,"처음 듣는 말",[]).evaluate()["missing_data"],["registered_price","pos_units_before_refunds"])
+        absent = plan.model_copy(update={"proposed_price":None})
+        missing = ["registered_price","pos_units_before_refunds"]
+        self.assertEqual(b.Decision(absent,"처음 듣는 말",[]).evaluate()["missing_data"],missing)
+        unverified = b.Decision(plan,"처음 듣는 말",[]).evaluate()
+        self.assertEqual(unverified["missing_data"],[*missing,"unverified_proposed_price"])
+        self.assertIsNone(unverified["inputs"]["proposed_price"])
+        self.assertIsNone(unverified["price_scenario"])
 
     def test_scoped_plan_reads_and_report_evidence_without_extra_model_round(self):
         from test_ai_merchant_stage04 import MerchantStage04Reads

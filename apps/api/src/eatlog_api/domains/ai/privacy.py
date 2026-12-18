@@ -4,6 +4,7 @@ import re
 import unicodedata
 from uuid import uuid4
 
+from . import local_ner
 from .report_fields import AGGREGATE_BASES, BASIS_LABELS, CALENDAR_LABELS, GROUPS, fixed_text
 
 EMAIL = re.compile(r'(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}')
@@ -17,7 +18,7 @@ PRIVATE_KEYS = {'email','phone','contact_phone','phone_cipher','phone_lookup_has
 
 
 PRIVATE_KEYS.update({
-    "customer_name", "staff_name", "employee_name", "contact_name", "booker_name",
+    "seat_layout", "customer_name", "staff_name", "employee_name", "contact_name", "booker_name",
     "real_name", "full_name", "email_address", "phone_number", "mobile", "contact",
     "invite_token", "invitation_token", "access_token", "refresh_token", "authorization",
     "database_url", "connection_string", "client_secret", "secret", "address_detail",
@@ -72,7 +73,7 @@ PERSON = re.compile(
     r"|(?:^|[\n;,])\s*(?:성명|실명|이름)\s*[:=：]\s*)"
     r"""['"‘“]?(?P<explicit>[가-힣]{2,12}?)(?=님|씨|입니다|이에요|예요|인데|이고|[은는의이가]?(?:$|[^\w]))"""
     r"|(?<![가-힣])(?P<name>[가-힣]{2,4})(?=님(?:\s|[의은이을과]|$)|\s*(?:고객|직원|회원|예약자)님)"
-    r"|(?:고객|직원|회원|예약자)(?:\s*(?:성명|실명|이름))?[\s:=]+(?P<label>[가-힣]{2,4})"
+    r"|(?:고객|직원|회원|예약자)(?:\s*(?:성명|실명|이름))?[\s:=]+(?P<label>[가-힣]{2,4}?)"
     r"(?=님|씨|의\s|에게|\s+(?:방문|예약|웨이팅|연락처|전화|결제|주문|검색|조회))")
 NON_NAMES = frozenset("고객 직원 회원 예약자 사장 관리자 대표 점주 신규 기존 방문 예약 단골 익명 매장 우리 오늘 최근 현재 전체 등록 해당 선택 확인 이용 모든 재방문 대기 추가 채용 신규고용 평일 주말 시간대별 잠재 주요 일반 외국인 외부 할인 시간제 야간 근무 매출 특성별 재방문율".split())
 
@@ -80,21 +81,27 @@ NON_NAMES = frozenset("고객 직원 회원 예약자 사장 관리자 대표 �
 # The identity scan is independent of bare role proximity. In particular
 # a role in a sentence must not consume a following explicit name field.
 _ROLE_PREFIX = re.compile(
-    r"(?<![가-힣])(?P<name>[가-힣]{2,4})(?=\s*(?:고객|직원|회원|예약자)(?:님|의|에게|은|이|을|\s|$))")
+    r"(?<![가-힣])(?P<name>[가-힣]{2,4})(?=\s*(?:고객|직원|회원|예약자)(?:님|의|에게|은|이|을|입니다|인데|인\s|[.,!?]|\s|$))")
 
 
 _ROLE_NOUNS = frozenset("반응 가치 이탈 수요 유입 만족도 주문 구매 방문".split())
 
 
-def _aggregate_label(match):
+def _aggregate_label(match, *, analysis=False):
     # A genitive metric after a role is not a labelled identity. Never apply to
     # explicit name fields, colon-delimited records or honorifics.
     label = match["label"]
     if not label or not re.fullmatch(r"(?:고객|직원|회원|예약자)\s+[가-힣]+", match[0]):
         return False
     following = match.string[match.end():]
-    if following.startswith("의 ") and label in (_ROLE_NOUNS | NON_NAMES):
-        return True
+    if following.startswith("의 "):
+        if label in (_ROLE_NOUNS | NON_NAMES):
+            return True
+        if analysis:
+            # Only the existing report proposal grammar in an analytical
+            # field. Never exempt a named record, title or user message.
+            from .report_content import PROPOSAL
+            return bool(PROPOSAL.fullmatch(label))
     # The role can also start a second PERSON match. A complete, server-defined
     # count metric followed by a grammatical particle is a single phrase.
     if not following.startswith(" "):
@@ -102,12 +109,22 @@ def _aggregate_label(match):
     return label.endswith(("는","가","를","의","와","도")) and match[0][:-1] in _COUNT_METRICS
 
 
-def _strong_identity(match):
+def _strong_identity(match, *, analysis=False):
     """Explicit fields and honorifics bind across fields. A nearby role alone never does."""
     if match["explicit"]:
+        # Whitespace alone does not make the next word a name field.
+        # Use the same decision during discovery and substitution so an
+        # unconfirmed match cannot seed a request-wide alias.
+        scan = local_ner.current()
+        prefix = match.string[match.start():match.start("explicit")]
+        if scan and re.fullmatch(r"(?:고객|직원|회원|예약자|담당자)\s*(?:성명|실명|이름)[은는이가]?[ \t]+", prefix):
+            start, end = match.span("explicit")
+            if (not re.match(r"님|씨|입니다|이에요|예요|인데|이고|에게|의", match.string[end:])
+                    and not scan.possible_name(match.string, start, end, bound=prefix.rstrip()[-1] in "은는이가")):
+                return None
         return match["explicit"]
     if match["label"]:
-        if _aggregate_label(match) or (match["label"].endswith(("과","와"))
+        if _aggregate_label(match, analysis=analysis) or (match["label"].endswith(("과","와"))
                 and re.match(r"\s+\S+\s+수(?:[를가의는도]|[.,\s]|$)", match.string[match.end():])):
             return None
         return match["label"]
@@ -115,6 +132,12 @@ def _strong_identity(match):
     # The second span is not another person (explicit name fields win above).
     if match["name"].removesuffix("님") in ("고객","직원","회원","예약자","사장","점주","관리자","대표"):
         return None
+    # With local NER, an honorific alone is not an identity signal.
+    scan = local_ner.current()
+    if scan is not None:
+        start, end = match.span("name")
+        if not any(i < end and j > start for i, j in scan.spans(match.string)):
+            return None
     if match["name"] in NON_NAMES and not match.string[match.end():].startswith("님"):
         return None
     return match["name"]
@@ -228,15 +251,15 @@ def _bare_role_risk(match, labels, *, generated):
     return not (prior=="가격" and word=="민감")
 
 
-def _identities(item, personal=False, *, server=False):
+def _identities(item, personal=False, *, server=False, analysis=False, authored=(), metric=False):
     """Discover explicit identities before siblings are processed, regardless of order."""
     if isinstance(item, str):
         for match in PERSON.finditer(canonical_text(item)):
-            if name := _strong_identity(match):
+            if name := _strong_identity(match, analysis=not personal and (metric or item in authored)):
                 yield name
     elif isinstance(item, (list,tuple)):
         for child in item:
-            yield from _identities(child,personal,server=server)
+            yield from _identities(child,personal,server=server,analysis=analysis,authored=authored,metric=metric)
     elif isinstance(item,dict):
         individual = personal or any(_field(k) in _PERSON_IDS for k in item)
         for key, child in item.items():
@@ -248,7 +271,9 @@ def _identities(item, personal=False, *, server=False):
                     yield name
             else:
                 yield from _identities(child, field in _PERSON_OBJECTS or
-                                       (individual and field in _PERSON_DETAILS), server=server and not individual)
+                                       (individual and field in _PERSON_DETAILS), server=server and not individual,
+                                       analysis=analysis and not individual, authored=authored,
+                                       metric=analysis and not individual and field in _ANALYSIS_FIELDS)
 
 
 class ModelBoundary:
@@ -262,6 +287,10 @@ class ModelBoundary:
         self.unresolved_contact = False
         self._advice_people = None
         self._display_labels = frozenset()
+        self.display_changes = {}
+        # Only a detached display boundary may carry authored prose.
+        self._authored = frozenset()
+        self._source_text = ""
 
     def pin_advice_people(self):
         """Keep user/history aliases. Model echoes can introduce spurious name candidates."""
@@ -281,17 +310,58 @@ class ModelBoundary:
             self._reverse[ref] = name
         return self._people[name]
 
-    def display(self, value, *, labels=()):
-        """Keep trusted identities, isolate speculative tool aliases from rendered advice."""
+    def display(self, value, *, labels=(), authored=(), sources=()):
+        """One display pass over the answer and cards. Never changes wire policy.
+
+        Authorship comes from server-selected response fields, never model
+        annotations. Unknown origin, copied contacts and records fail closed.
+        """
         output = ModelBoundary()
         output._display_labels = frozenset(labels)
+        if self._advice_people is not None and sources and authored:
+            raw = canonical_text(json.dumps(sources, ensure_ascii=False, default=str))
+            output._source_text = re.sub(r"[^가-힣]", "", raw)
+            output._authored = frozenset(
+                line for line in authored if isinstance(line, str) and not contains_sensitive_scalar(line)
+            )
         known = self._advice_people if self._advice_people is not None else self._people.keys() - self._tool_candidates
         output._people = dict.fromkeys(known, "익명")
-        output._people.update(dict.fromkeys(_identities(value), "익명"))
-        return output.minimize(value, advice=True)
+        # Private record fields may already have been dropped from the wire
+        # copy. Bind their names even when repeated without a role in prose.
+        if sources:
+            output._people.update(dict.fromkeys(_identities(sources, server=True), "익명"))
+        output._people.update(dict.fromkeys(_identities(value, authored=output._authored), "익명"))
+        # Count categories only. Never persist matched strings or offsets.
+        result = output.minimize(value, advice=True)
+        self.display_changes = output.display_changes
+        return result
 
-    def minimize_text(self, value, *, advice=False, metric=False, query=False, tool_text=False):
+    def minimize_text(self, value, *, advice=False, metric=False, query=False, tool_text=False, personal=False):
         normalized = canonical_text(value)
+        scan = local_ner.current()
+        contextual = scan is not None and (query or metric or (advice and value in self._authored))
+        if contextual and normalized.strip():
+            spans = scan.spans(normalized)
+            # A standalone queue roster can look like a named contact. Only
+            # substitute a closed status label, never pass through a flagged span.
+            if query and len(spans) == 1 and spans[0][0] == 0:
+                end = spans[0][1]
+                label = normalized[:end]
+                if (label not in scan.names and re.fullmatch(r"(대기|호출)(중)?", label)
+                        and re.fullmatch(r"\s+고객님?들?\s*(목록|명단)(?:을)?(?:\s*보여\s*(?:줘|주세요))?[.!?]*", normalized[end:])):
+                    group = "호출 중인" if label.startswith("호출") else "대기 중인"
+                    normalized = value = group + normalized[end:]
+                    spans = scan.spans(normalized)
+            if spans:
+                value = normalized
+                for start, end in reversed(spans):
+                    if advice:
+                        role = _ROLE_PREFIX.match(normalized, start)
+                        kind = "role_proximity" if role and role.end() == end else "identity"
+                        self.display_changes[kind] = self.display_changes.get(kind, 0) + 1
+                    alias = "익명" if advice else self._alias_person(normalized[start:end])
+                    value = value[:start] + alias + value[end:]
+                normalized = value
         if normalized != value and any(p.search(normalized) for p in
                 (CREDENTIAL, EMAIL, PHONE, LANDLINE, DETAIL_ADDRESS, SECRET, PERSON, _ROLE_PREFIX, UUID_PATTERN)):
             value = normalized
@@ -303,10 +373,13 @@ class ModelBoundary:
         value = DETAIL_ADDRESS.sub('[상세 주소]', value)
 
         def redact(m, name, *, tentative=False):
+            if advice:
+                kind = "role_proximity" if m.re is _ROLE_PREFIX else "identity"
+                self.display_changes[kind] = self.display_changes.get(kind, 0) + 1
             return m[0][:-len(name)] + ("익명" if advice else self._alias_person(name, tentative=tentative))
 
         def identity(m):
-            name = _strong_identity(m)
+            name = _strong_identity(m, analysis=metric or (advice and value in self._authored))
             if not name:
                 return m[0]
             if self._advice_people is not None:
@@ -318,7 +391,26 @@ class ModelBoundary:
             for suffix in ("", "이나", "나", "은", "는", "의", "이", "가", "과", "와"):
                 stem = name.removesuffix(suffix)
                 if stem in self._people and stem not in self._tool_candidates:
+                    if advice:
+                        return redact(m, name) + suffix
                     return self._people[stem] + suffix
+            # Only a weak adjacency match can be ignored. Explicit identities
+            # across all siblings were collected before this pass. A source
+            # match still uses the conservative record policy below.
+            if advice and value in self._authored and self._source_text:
+                tail = value[m.end():]
+                # Absence from the sources alone is not evidence of anonymity.
+                # A standalone role contact, a direct addressee or a bare
+                # unqualified name remains protected even in generated text.
+                if (tail.startswith(" ") and len(tail.split()) > 1
+                        and not tail.split()[0].endswith(("에게","께","한테"))
+                        and (name.endswith(("과","와","이나","까지","에","에서","로","면서","서","보다","리"))
+                             or name.endswith("도") and value[:m.start()].strip())
+                        and not _INTERNAL_CLAUSE.match(tail.lstrip())
+                        and not tail.lstrip().startswith(("고객님","직원님","회원님","예약자님"))
+                        and name not in self._source_text
+                        and not any(name.startswith(n) for n in self._people)):
+                    return name
             if name.removesuffix("님") in NON_NAMES:
                 return name
             if name == "않고" and re.search(r"지\s+$", value[:m.start()]):
@@ -328,14 +420,23 @@ class ModelBoundary:
                 return name
             if query:
                 self.unresolved_contact = True
-            return redact(m, name, tentative=tool_text)
+            # Weak matches in generated hypotheses must not bind a person
+            # across later calls. The external copy still masks the candidate;
+            # explicit names and user contacts remain request-wide.
+            return redact(m, name, tentative=tool_text or metric)
 
         value = PERSON.sub(identity, value)
-        value = _ROLE_PREFIX.sub(adjacent, value)
+        # Legacy fallback only for unscanned sources. Do not reinterpret
+        # locally scanned merchant speech, including previous turns.
+        if not contextual:
+            value = _ROLE_PREFIX.sub(adjacent, value)
         for name, ref in self._people.items():
             # The role pass has already masked every ambiguous contact.
             # Keep masking isolated repetitions, even of an uncertain name.
             def reference(hit):
+                if (scan and not personal and (query or advice or metric)
+                        and scan.ordinary_use(hit.string, *hit.span())):
+                    return hit[0]
                 if name in self._tool_candidates and (query or metric or advice):
                     role = _ROLE_PREFIX.match(hit.string, hit.start())
                     if role and role.end() == hit.end():
@@ -388,11 +489,11 @@ class ModelBoundary:
                                   server=server) for x in value]
         if not isinstance(value, str):
             return value
-        return self.minimize_text(value, advice=advice, metric=metric,
+        return self.minimize_text(value, advice=advice, metric=metric, personal=personal,
                                   tool_text=server and not (personal or metric or advice))
 
-    def _bind_people(self, items, *, server=False):
-        for name in _identities(items,server=server):
+    def _bind_people(self, items, *, server=False, analysis=False):
+        for name in _identities(items,server=server,analysis=analysis):
             self._alias_person(name)
             if self._advice_people is not None:
                 self._advice_people.add(name)
@@ -434,7 +535,10 @@ class ModelBoundary:
                             row[key] = item[key]
             items.append(row)
         for item in items:
-            self._bind_people(item, server=isinstance(item,dict) and item.get("type")=="function_call_output")
+            planned = (isinstance(item,dict) and isinstance(item.get("call_id"),str)
+                       and item["call_id"] in plan_ids)
+            self._bind_people(item, server=isinstance(item,dict) and item.get("type")=="function_call_output",
+                              analysis=planned)
         def clean(item, original):
             if not isinstance(item,dict) or not item.keys() & {"type","role","arguments","output"}:
                 return self.minimize(item)
@@ -483,7 +587,12 @@ def check_merchant_input(message, *, previous_views=()):
     """Do not persist or send a guessed identity. No client override or unmask flag."""
     from fastapi import HTTPException
     boundary = ModelBoundary()
-    boundary.minimize_text(message, query=True)
+    protected = boundary.minimize_text(message, query=True)
+    # A masked personal target must never turn into a request against the
+    # previous selection. Resolve the target through the private picker first.
+    if local_ner.current() and re.search(
+            r"인물_[a-f0-9]{12}\s*(?:고객|회원|예약자|직원)", protected):
+        boundary.unresolved_contact = True
     # After a roster the next standalone value may be a name, including one
     # never registered. Require a selection rather than guessing an identity.
     choosing = any(view.get("kind") in ("store_customers", "store_customer_name_candidates",
@@ -502,10 +611,13 @@ def public_request(message):
         r"참고해서|제외하고|활용해서|비교해서|살펴보고|조회한 뒤|확인한 후|검토한 뒤)\s+|"
         r"(?<=내역)과\s+|(?<=기록)과\s+|(?<=이력)과\s+|(?<=원)과\s+)",
         message)
+    scan = local_ner.current()
     # Learn local aliases before evaluating clauses, regardless of mention order.
     boundary.minimize_text(message)
     keep = []
     for clause in clauses:
+        if scan and scan.spans(clause):
+            continue
         if boundary.minimize_text(clause) != clause or _INTERNAL_CLAUSE.search(clause):
             continue
         keep.append(clause)

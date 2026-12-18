@@ -307,7 +307,8 @@ class PublicEvidenceTests(unittest.TestCase):
             self.assertNotIn("8개 이하", str(trial.get("trial_basis")))
             self.assertIsNone(result["action_plan"])
             b.resolve_choice(result,1,"소량 시험")
-            self.assertEqual(result["review_conditions"],[result["action_plan"]["stop"]])
+            self.assertEqual(result["action_plan"]["stop"],trial["stop_condition"])
+            self.assertEqual(b.choice_view(result)["experiment"]["stop"],trial["stop_condition"])
             self.assertEqual(trial.get("trial_basis",{}).get("required_units"),minimum)
             if minimum:
                 view=dict(kind=b.POS,data=[{}],scenario_menu="A",price_scenario=result["price_scenario"],

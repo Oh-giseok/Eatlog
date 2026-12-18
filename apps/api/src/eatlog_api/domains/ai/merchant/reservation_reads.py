@@ -78,5 +78,5 @@ def today_reservation_people(account_id: UUID, store_id: UUID, scope: str, offse
             "reservations": [{"reservation_id": str(row["id"]), "status": row["status"],
                               "customer_label": row["customer_label"] or "익명 고객",
                               "party_size": row["party_size"],
-                              "scheduled_start": row["scheduled_start"].isoformat()}
+                              "scheduled_start": row["scheduled_start"].astimezone(ZoneInfo(store["timezone"])).isoformat()}
                              for row in rows[:20]]}

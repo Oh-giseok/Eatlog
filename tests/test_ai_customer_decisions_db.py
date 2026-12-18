@@ -103,6 +103,9 @@ class CustomerDecisionsDB(TestCase):
                 conn.execute("""INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
                              SELECT %s,store_id,%s,id,%s,now()-interval '1 minute',now()+interval '29 minutes','reserved'
                              FROM floor_plan_versions WHERE store_id=%s""",(uuid4(),self.table,reservation,self.store))
+        if actions == ["admit_waitlist"]:
+            from eatlog_api.domains import store_waitlist_calls as calls
+            calls.call_waitlist_entry(self.store, entry, calls.CallRequest(table_id=self.table), {"id":self.account})
         if "recall_waitlist" in actions:
             with self.connect() as conn:
                 conn.execute("UPDATE waitlist_entries SET status='call_expired',called_at=now()-interval '20 minutes',is_active=false WHERE id=%s",(entry,))
@@ -166,7 +169,106 @@ class CustomerDecisionsDB(TestCase):
                                          (session,customer_decisions.SUCCESS_MESSAGES[actions[-1]])).fetchone()["n"],1)
 
     def test_merchant_call_and_admission(self):
-        self.merchant_case(["call_waitlist","admit_waitlist"])
+        self.merchant_case(["admit_waitlist"])
+
+    def test_waitlist_card_name_call_approval(self):
+        import json
+        import httpx
+        from eatlog_api.domains.ai import agent, sessions, read_views
+        from eatlog_api.domains.ai.merchant.waitlist_reads import active_waitlist
+        self.staff_owner()
+        entry = uuid4()
+        with self.connect() as conn:
+            conn.execute("UPDATE accounts SET display_name='한가상' WHERE id=%s",(self.account,))
+            conn.execute("UPDATE operating_policies SET waitlist_call_grace_minutes=10 WHERE store_id=%s",(self.store,))
+            conn.execute("""INSERT INTO waitlist_entries(id,store_id,requested_by_account_id,policy_id,service_date,
+                         queue_number,party_size,status,registered_at) SELECT %s,store_id,%s,id,current_date,2,2,'waiting',now()
+                         FROM operating_policies WHERE store_id=%s""",(entry,self.account,self.store))
+        session = self.client.get("/ai/sessions").json()[0]["id"]
+        base=f"/ai/sessions/{session}"
+        card=read_views.project("store_active_waitlist",active_waitlist(self.account,self.store))
+        def assert_held(view):
+            from fastapi import HTTPException
+            with self.connect() as conn, self.assertRaises(HTTPException) as error:
+                sessions._waitlist_call_reference(conn,self.account,self.store,"한가상 고객 호출해줘",[view],None)
+            self.assertEqual(error.exception.detail["code"],"AI_CONTACT_CLARIFICATION_REQUIRED")
+        assert_held({**card,"entries":card["entries"] * 2,"total_active":2})
+        assert_held({**card,"more_results":True})
+        def send(message):
+            return self.client.post(base+"/messages",json={"message":message,"request_key":str(uuid4())})
+        with patch.object(sessions,"respond",return_value={"answer":"대기 1팀","tools_used":[card["kind"]],"read_views":[card]}):
+            self.assertEqual(send("대기중인 사람").status_code,201)
+        original=self.business_snapshot()
+        real_client=httpx.Client
+        requests = []
+        def roster(req):
+            payload = json.loads(req.content)
+            requests.append(payload)
+            self.assertNotIn("한가상", str(payload))
+            if len(requests) == 1:
+                names = {tool["name"] for tool in payload["tools"]}
+                self.assertIn("store_active_waitlist", names)
+                self.assertNotIn("store_customers", names)
+                item = dict(type="function_call", call_id="list", name="store_active_waitlist",
+                            arguments=json.dumps({"status":"waiting", "offset":0}))
+            else:
+                item = dict(type="message", content=[dict(type="output_text",
+                            text='{"answer":"대기 중인 팀입니다.","display_tools":[]}')])
+            return httpx.Response(200, json=dict(status="completed", output=[item]))
+        with patch.dict(os.environ,OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="test-model"), patch.object(
+                agent.httpx,"Client",side_effect=lambda **kwargs:real_client(transport=httpx.MockTransport(roster))):
+            response = send("대기 고객 목록")
+        self.assertEqual(response.status_code, 201, response.text)
+        visible = response.json()["read_views"]
+        self.assertEqual([v["kind"] for v in visible], ["store_active_waitlist"])
+        self.assertEqual(visible[0]["entries"][0]["entry_id"], str(entry))
+        for status, label, size in (("called","호출",0), ("waiting","대기",1)):
+            request = dict(message=label+" 목록 보기", request_key=str(uuid4()), queue_list=status)
+            with patch.object(sessions, "respond", side_effect=AssertionError("Unexpected model call")):
+                for _ in range(2):
+                    listed = self.client.post(base+"/messages", json=request)
+                    self.assertEqual(listed.status_code,201,listed.text)
+                    view = listed.json()["read_views"][0]
+                    self.assertEqual((view["queue_status"],len(view["entries"])),(status,size))
+        # No manual queue calls in chat, even with a forged tool request.
+        from eatlog_api.domains import store_waitlist_calls as calls
+        from fastapi import HTTPException
+        schema = write_preview.definition("merchant", include_records=True)["parameters"]
+        self.assertNotIn("call_waitlist", schema["properties"]["request"]["discriminator"]["mapping"])
+        with write_preview.preview_scope(session, self.account, "merchant", self.store), self.assertRaises(HTTPException) as denied:
+            write_preview.prepare_preview(self.account, "merchant", self.store, {"request":dict(
+                action="call_waitlist",entry_id=str(entry),table_id=str(self.table))})
+        self.assertEqual(denied.exception.detail["code"], "AI_WAITLIST_CALL_DISABLED")
+        self.assertEqual(original,self.business_snapshot())
+        calls.call_waitlist_entry(self.store, entry, calls.CallRequest(table_id=self.table), {"id":self.account})
+        assert_held(card)
+
+        # Replay the live lookup followed by a policy lookup after automatic/manual call.
+        before = self.business_snapshot()
+        steps = []
+        def already_called(req):
+            payload = json.loads(req.content)
+            steps.append(payload)
+            if len(steps) == 1:
+                item = dict(type="function_call", call_id="queue", name="store_active_waitlist",
+                            arguments=json.dumps({"status":"all", "offset":0}))
+            elif len(steps) == 2:
+                self.assertEqual(json.loads(payload["input"][-1]["output"])["called_teams"], 1)
+                item = dict(type="function_call", call_id="policy", name="store_recall_candidates", arguments="{}")
+            else:
+                self.assertEqual(json.loads(payload["input"][-1]["output"])["scope"], "policy_only")
+                answer = "대기 중인 팀은 없고 1팀이 이미 호출 중입니다."
+                if payload.get("text", {}).get("format", {}).get("type") == "json_schema":
+                    answer = json.dumps({"answer":answer, "display_tools":[]})
+                item = dict(type="message", content=[dict(type="output_text", text=answer)])
+            return httpx.Response(200, json=dict(status="completed", output=[item]))
+        with patch.dict(os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="test-model"), patch.object(
+                agent.httpx, "Client", side_effect=lambda **kwargs:real_client(transport=httpx.MockTransport(already_called))):
+            response = send("웨이팅 고객 중 첫 순서인 팀 호출해줘")
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertIn("이미 호출 중", response.json()["answer"])
+        self.assertFalse(response.json().get("confirmations"))
+        self.assertEqual(before, self.business_snapshot())
 
     def test_merchant_recall(self):
         self.merchant_case(["recall_waitlist"])
@@ -200,7 +302,7 @@ class CustomerDecisionsDB(TestCase):
     def staff_actions(self):
         session=self.client.post("/ai/sessions",json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
 
-        def prepare(action, **values):
+        def prepare(action, *, context=None, **values):
             request={"action":action,**values}
             original=self.business_snapshot()
             import json
@@ -216,7 +318,9 @@ class CustomerDecisionsDB(TestCase):
                 return httpx.Response(200,json={"id":"fixture-response","status":"completed","output":[call]})
             with patch.dict(os.environ,{"OPENAI_API_KEY":"offline-fixture","EATLOG_OPENAI_MODEL":"gpt-6-luna"}), patch.object(
                     agent.httpx,"Client",side_effect=lambda **kwargs:real_client(transport=httpx.MockTransport(model))):
-                response=self.client.post(f"/ai/sessions/{session}/messages",json={"message":"선택한 업무를 준비해 주세요","request_key":str(uuid4())})
+                response=self.client.post(f"/ai/sessions/{session}/messages",json={
+                    "message":"해당 고객 호출해줘" if context else "선택한 업무를 준비해 주세요",
+                    "request_key":str(uuid4()), **({"screen_context":context} if context else {})})
             self.assertEqual(response.status_code,201,response.text)
             self.assertEqual(response.json()["answer"], "변경 내용을 확인해 주세요. 승인하시면 적용하겠습니다.")
             history = self.client.get(f"/ai/sessions/{session}/messages").json()["messages"]
@@ -290,6 +394,51 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM issued_coupons").fetchone()["n"],2)
             self.assertTrue(conn.execute("SELECT app_visible FROM store_campaigns").fetchone()["app_visible"])
 
+    def test_owner_staff_roster_display_only(self):
+        import httpx, json
+        from eatlog_api.domains.ai import harness, sessions
+        self.staff_owner()
+        member = uuid4()
+        with self.connect() as conn:
+            conn.execute("INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','가상직원명')",(member,))
+            conn.execute("""INSERT INTO store_staff(id,store_id,account_id,role_code,status,permissions)
+                VALUES (%s,%s,%s,'hall','active','{"visits.read":true,"pos.manage":false}')""",(uuid4(), self.store,member))
+        with self.assertRaises(HTTPException) as denied:
+            harness.dispatch("store_staff_summary",{"show_roster":True},member,"merchant",self.store)
+        self.assertEqual(denied.exception.status_code,403)
+        session=self.client.post("/ai/sessions",json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
+        url=f"/ai/sessions/{session}/messages"
+        sent=[]
+        def respond(request):
+            body=json.loads(request.content)
+            sent.append(body)
+            if len(sent)==1:
+                self.assertIn("store_staff_summary",{tool["name"] for tool in body["tools"]})
+                item=dict(type="function_call",name="store_staff_summary",call_id="staff",arguments='{"show_roster":true}')
+            else:
+                item=dict(type="message",content=[dict(type="output_text",text=json.dumps(dict(
+                    answer="직원 명단을 확인하세요.",display_tools=[])))])
+            return httpx.Response(200,json=dict(status="completed",output=[item]))
+        client=httpx.Client
+        with patch.dict(os.environ,OPENAI_API_KEY="offline-fixture"), patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(respond))):
+            response=self.client.post(url,json={"message":"직원 명단 보여줘","request_key":str(uuid4())})
+        self.assertEqual(response.status_code,201,response.text)
+        self.assertEqual(len(sent),2)
+        self.assertNotIn("가상직원명",str(sent))
+        self.assertNotIn(str(member),str(sent))
+        card=response.json()["read_views"][0]
+        self.assertIn({"display_name":"가상직원명","role_code":"hall","permissions":["visits.read"]},card["data"])
+        self.assertNotIn(str(member),str(card))
+        self.assertIn("가상직원명",self.client.get(url).text)
+        with self.connect() as conn:
+            self.assertNotIn("가상직원명",str(conn.execute("SELECT response_json FROM ai_turns").fetchall()))
+            history=sessions.visible_history(conn,session,{"id":self.account},analysis_only=True)
+            self.assertNotIn("가상직원명",str(history))
+            conn.execute("UPDATE store_staff SET ended_at=now() WHERE account_id=%s",(member,))
+        restored=self.client.get(url)
+        self.assertEqual(restored.status_code,200)
+        self.assertNotIn("가상직원명",restored.text)
+
     def test_invitation_read_preview_and_revoke(self):
         from eatlog_api.domains.ai import harness
         from fastapi import HTTPException
@@ -346,7 +495,8 @@ class CustomerDecisionsDB(TestCase):
             card = result["read_views"][0]
             self.assertEqual(card["selected_index"],2)
             self.assertEqual(business_decision.owner_options(card)[0][1]["action"],"재방문 정액 쿠폰")
-            draft=ask("1안으로 쿠폰 만들어줘")
+            with self.campaign_choices("new",client_type=real):
+                draft=ask("1안으로 쿠폰 만들어줘")
             self.assertEqual(draft["read_views"][0]["fields"],dict(discount_amount=2000,minimum_payment_amount=30000))
             self.assertFalse(draft["confirmations"])
             start=datetime.now(UTC).date()+timedelta(days=3)
@@ -365,6 +515,23 @@ class CustomerDecisionsDB(TestCase):
             self.assertFalse(row["app_visible"])
             self.assertFalse(conn.execute("SELECT id FROM issued_coupons WHERE campaign_id=%s",(row["id"],)).fetchone())
 
+    def campaign_choices(self,*operations,client_type=None):
+        import httpx,json
+        from eatlog_api.domains.ai import workflow
+        choices=iter(operations)
+        client_type = client_type or httpx.Client
+        original=client_type.post
+        def choose(client,url,**kw):
+            if not str(url).startswith("https://api.openai.com/"):
+                return original(client,url,**kw)
+            body=kw["json"]
+            self.assertIn(workflow.FORM,{t["name"] for t in body["tools"]})
+            self.assertIn(body.get("tool_choice"),(None,"auto"))
+            args=dict(operation=next(choices),coupon=True,analyze=False)
+            out=dict(type="function_call",call_id="draft",name=workflow.FORM,arguments=json.dumps(args))
+            return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[out]})
+        return patch.object(client_type,"post",choose)
+
     def test_campaign_terms_form_and_months(self):
         self.staff_owner()
         session=self.client.post("/ai/sessions",json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
@@ -372,14 +539,17 @@ class CustomerDecisionsDB(TestCase):
             response=self.client.post(f"/ai/sessions/{session}/messages",json={"message":message,"request_key":str(uuid4()),**kw})
             self.assertEqual(response.status_code,201,response.text)
             return response.json()
-        first=ask("다음 주 월요일부터 일주일 동안 3만원 이상 결제하면 5천원 할인하는 쿠폰을 만들고 싶어.")
+        with self.campaign_choices("new"):
+            first=ask("다음 주 월요일부터 일주일 동안 3만원 이상 결제하면 5천원 할인하는 쿠폰을 만들고 싶어.")
         card=first["read_views"][0]
         self.assertEqual(card["kind"],"campaign_input")
         self.assertEqual(card["fields"]["discount_amount"],5000)
         self.assertFalse(first["confirmations"])
-        revised=ask("할인 금액을 3천원으로 바꿔줘")["read_views"][0]["fields"]
+        with self.campaign_choices("edit"):
+            revised=ask("할인 금액을 3천원으로 바꿔줘")["read_views"][0]["fields"]
         self.assertEqual((revised["discount_amount"],revised["minimum_payment_amount"]),(3000,30000))
-        limited=ask("발급 수량을 100개로 해줘")
+        with self.campaign_choices("edit"):
+            limited=ask("발급 수량을 100개로 해줘")
         self.assertIn("수량",limited["answer"])
         approved=ask("내용 확인",form=dict(action="create_campaign",title="기간 한정",start_date=revised["start_date"],
             end_date=revised["end_date"],coupon=dict(name="방문 혜택",discount_amount=3000,minimum_payment_amount=30000)))
@@ -397,8 +567,10 @@ class CustomerDecisionsDB(TestCase):
             self.assertFalse(rows[0]["app_visible"])
             self.assertEqual(rows[0]["discount_amount"],3000)
             self.assertFalse(conn.execute("SELECT id FROM issued_coupons WHERE campaign_id=%s",(rows[0]["id"],)).fetchone())
-        ask("쿠폰 하나 만들어줘")
-        self.assertFalse(ask("쿠폰 생성 취소할게")["read_views"])
+        with self.campaign_choices("new"):
+            ask("쿠폰 하나 만들어줘")
+        with self.campaign_choices("dismiss"):
+            self.assertFalse(ask("쿠폰 생성 취소할게")["read_views"])
         import httpx, json
         from unittest.mock import patch
         original=httpx.Client.post
@@ -594,7 +766,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             policy=store_policies.list_policies(conn,self.store)["current_policy"]
             self.assertEqual((policy["occupancy_minutes"],policy["slot_minutes"]),(90,15))
-        apply(prepare("replace_weekly_hours",weekdays=[0],period_kind="open",periods=[{"weekday":0,"starts_at":"10:00","ends_at":"21:00","period_kind":"open"}]))
+        apply(prepare("replace_weekly_hours",edits=[{"days":["월"],"operation":"open","starts_at":"10:00","ends_at":"21:00"}]))
         session = self.client.get("/ai/sessions").json()[0]["id"]
         receipt = self.client.get(f"/ai/sessions/{session}/messages").json()["messages"][-1]
         self.assertIn("10:00~21:00", receipt["content"])
@@ -616,6 +788,33 @@ class CustomerDecisionsDB(TestCase):
         store_settings.update_settings(self.store,store_settings.BasicStoreUpdate(address="다른 직원 변경"),account)
         apply(url,"changed")
         self.assertEqual(store_settings.get_settings(self.store,account)["address"],"다른 직원 변경")
+
+    def test_weekly_edits_preserve_closures_and_weekends(self):
+        prepare, apply = self.staff_owner()
+        with self.connect() as conn:
+            conn.execute("UPDATE operating_hours SET ends_at='22:00' WHERE store_id=%s",(self.store,))
+            conn.execute("""INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+                         VALUES (%s,%s,6,'break','12:00','13:00',false),(%s,%s,0,'break','16:00','16:30',false)""",
+                         (uuid4(),self.store,uuid4(),self.store))
+        def change(*edits):
+            apply(prepare("replace_weekly_hours", edits=list(edits)))
+            session = self.client.get("/ai/sessions").json()[0]["id"]
+            receipt = self.client.get(f"/ai/sessions/{session}/messages").json()["messages"][-1]
+            return receipt["content"], receipt["read_views"][0]["weekly_hours"]
+
+        text, rows = change(dict(days=["일"],operation="close"))
+        self.assertIn("일요일 정기휴무", text)
+        self.assertFalse(any(r["weekday"]==6 for r in rows))
+        text, rows = change(dict(days="영업일",operation="open",starts_at="09:00"))
+        self.assertEqual([(r["weekday"],r["starts_at"],r["ends_at"]) for r in rows if r["kind"]=="open"],
+                         [(d,"09:00:00","22:00:00") for d in range(6)])
+        self.assertEqual([r["starts_at"] for r in rows if r["kind"]=="break"],["16:00:00"])
+        text, rows = change(dict(days="평일",operation="break",starts_at="15:00",ends_at="17:00"),
+                            dict(days=["토"],operation="open",ends_at="20:00"))
+        self.assertEqual([r["weekday"] for r in rows if r["kind"]=="break"],list(range(5)))
+        self.assertIn("토요일 09:00~20:00",text)
+        self.assertNotIn("일요일",text)
+        self.assertEqual(text.count("브레이크 15:00~17:00"),5)
 
     def test_structured_selection_requires_current_conversation_offer(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "unit-test", "EATLOG_OPENAI_MODEL": "gpt-6-luna"}):
@@ -720,6 +919,70 @@ with TestClient(app) as client:
                        check=True, capture_output=True, env=env, timeout=30)
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM reservations").fetchone()["n"],1)
+
+    def test_selected_reservation_call(self):
+        prepare,apply=self.staff_owner()
+        reservation=uuid4()
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO reservations(id,store_id,policy_id,party_size,scheduled_start,scheduled_end,status)
+                         SELECT %s,store_id,id,2,now()-interval '1 minute',now()+interval '29 minutes','confirmed'
+                         FROM operating_policies WHERE store_id=%s""",(reservation,self.store))
+            conn.execute("""INSERT INTO seat_allocations(id,store_id,resource_id,floor_plan_id,reservation_id,starts_at,ends_at,status)
+                         SELECT %s,store_id,%s,id,%s,now()-interval '1 minute',now()+interval '29 minutes','reserved'
+                         FROM floor_plan_versions WHERE store_id=%s""",(uuid4(),self.table,reservation,self.store))
+        url=prepare("call_reservation",reservation_id=str(reservation),context=dict(page="dashboard",
+            selected_booking_kind="reservation",selected_booking_ref=str(reservation),selected_store_id=str(self.store)))
+        apply(url)
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("""SELECT count(*) AS n FROM reservation_events WHERE reservation_id=%s
+                AND event_type='reservation_pos_called'""",(reservation,)).fetchone()["n"],1)
+            self.assertEqual(conn.execute("""SELECT resource_id FROM seat_allocations WHERE reservation_id=%s
+                AND status='called_hold'""",(reservation,)).fetchone()["resource_id"],self.table)
+
+    def test_waitlist_signup_party_reply(self):
+        import json
+        import httpx
+        from eatlog_api.domains.ai import agent
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO seating_blocks(id,store_id,resource_id,starts_at,ends_at,reason)
+                         VALUES (%s,%s,%s,now()-interval '1 day',now()+interval '1 day','test')""",(uuid4(),self.store,self.table))
+        real_client=httpx.Client
+        def ask(message, steps, **extra):
+            def model(req):
+                body=json.loads(req.content)
+                name=steps.pop(0)
+                if name:
+                    self.assertIn(name,[t["name"] for t in body["tools"]])
+                    if name==write_preview.TOOL_NAME:
+                        self.assertEqual(body["tool_choice"]["name"],name)
+                    item=dict(type="function_call",call_id=str(uuid4()),name=name,
+                              arguments=json.dumps(dict(store_id=str(self.store),party_size=1) if name=="public_waitlist_policy" else dict()))
+                else:
+                    answer="몇 분인가요?"
+                    if "text" in body:
+                        answer=json.dumps(dict(answer=answer,display_tools=["public_waitlist_policy"]))
+                    item=dict(type="message",content=[dict(type="output_text",text=answer)])
+                return httpx.Response(200,json=dict(status="completed",output=[item]))
+            with patch.dict(os.environ,OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="test-model"), patch.object(
+                    agent.httpx,"Client",side_effect=lambda **kwargs:real_client(transport=httpx.MockTransport(model))):
+                resp=self.client.post(f"/ai/sessions/{self.session}/messages",json=dict(message=message,request_key=str(uuid4()),**extra))
+            self.assertEqual(resp.status_code,201,resp.text)
+            self.assertFalse(steps)
+            return resp.json()
+        original=self.business_snapshot()
+        first=ask("연동 시험 식당 웨이팅해줘",["public_waitlist_policy",None],
+                  screen_context=dict(page="store_detail",selected_store_id=str(self.store)))
+        self.assertFalse(first["confirmations"])
+        second=ask("3명",["public_waitlist_policy",write_preview.TOOL_NAME])
+        self.assertEqual(self.business_snapshot(),original)
+        card=second["confirmations"][0]
+        self.assertEqual(card["action"],"submit_waitlist")
+        self.assertEqual(card["after"]["party_size"],3)
+        url=f"/ai/sessions/{self.session}/confirmations/"+card["confirmation_id"]
+        self.assertEqual(self.confirm(url),"completed")
+        self.assertEqual(self.confirm(url),"completed")
+        with self.connect() as conn:
+            self.assertEqual([r["party_size"] for r in conn.execute("SELECT party_size FROM waitlist_entries")],[3])
 
     def test_waitlist_and_cancelled_decision(self):
         with self.connect() as conn:

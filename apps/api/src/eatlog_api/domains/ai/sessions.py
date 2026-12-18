@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from queue import Queue
 from threading import Thread
 from typing import Annotated, Literal
@@ -45,6 +46,7 @@ class NewMessage(BaseModel):
     screen_context: ScreenContext | None = None
     form: forms.ReviewForm | forms.PhoneForm | workflow.CampaignInput | None = None
     report_choice_message_id: UUID | None = None
+    queue_list: Literal["waiting", "called"] | None = None
 
 
 class ReadPageRequest(BaseModel):
@@ -188,9 +190,22 @@ def _crm_display(conn, account_id, session, messages):
     from .merchant.extra_reads import crm_display_names
 
     cards = []
+    staff = None
     ids = set()
     for message in messages:
         for index, view in enumerate(message.get("read_views") or []):
+            if view.get("kind") == "store_staff_summary":
+                if staff is None:
+                    from .. import store_staff
+                    staff = [
+                        {"display_name": row["display_name"] or "이름 미등록",
+                         "role_code": row["role_code"],
+                         "permissions": [key for key, enabled in (row["permissions"] or {}).items() if enabled]}
+                        for row in store_staff.staff_rows(conn, session["store_id"], account_id)
+                        if row["status"] == "active" and row["ended_at"] is None
+                    ]
+                message["read_views"][index] = {"kind": "store_staff_summary", "data": staff}
+                continue
             if view.get("kind") not in ("store_customers", "store_customer", "store_customer_name_candidates"):
                 continue
             data = view.get("candidates") if view["kind"] == "store_customer_name_candidates" else view.get("data")
@@ -321,6 +336,8 @@ def read_page(session_id: UUID, account: Annotated[dict, Depends(auth.current_ac
         if session["mode"] != "merchant":
             raise HTTPException(403, detail={"code": "MERCHANT_SESSION_REQUIRED"})
     arguments = {"offset": data.offset}
+    if data.kind == "store_active_waitlist" and data.status is not None:
+        arguments["status"] = data.status
     if data.kind == "store_today_reservation_people":
         arguments["scope"] = data.scope
     if data.kind in ("store_field_customer_candidates", "store_customer_name_candidates"):
@@ -375,11 +392,87 @@ def request_digest(data: NewMessage) -> str:
     excluded = {"request_key"}
     if data.form is None:
         excluded.add("form")
+    if data.queue_list is None:
+        excluded.add("queue_list")
     if data.report_choice_message_id is None:
         excluded.add("report_choice_message_id")
     serialized = json.dumps(data.model_dump(mode="json", exclude=excluded),
                             sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _waitlist_call_reference(conn, account_id, store_id, message, views, context):
+    """Resolve a displayed name locally. Never send a name or guess between queue entries."""
+    from ..store_reservation_writes import authorize_manager
+    from .privacy import canonical_text
+
+    cards = [v for v in views if v.get("kind") in ("store_active_waitlist", "store_waitlist")]
+    if len(cards) != 1 or "호출" not in message:
+        return None
+    card = cards[0]
+    text = canonical_text(message)
+    rows = card.get("entries", [])
+    matches = []
+    for row in rows:
+        label = canonical_text(row.get("customer_label") or "").strip()
+        if not label or label == "익명 고객":
+            continue
+        for hit in re.finditer(r"(?<!\w)" + re.escape(label) + r"\s*(?:고객님?|님)(?=\s|호출|을|에게|$)", text):
+            matches.append((row, label, hit))
+    if not matches:
+        return None
+    def clarify():
+        raise HTTPException(422, detail={"code": "AI_CONTACT_CLARIFICATION_REQUIRED"})
+    if (len(matches) != 1 or card.get("offset") or card.get("more_results") or card.get("source_may_be_truncated")
+            or card.get("total_active", len(rows)) != len(rows)):
+        clarify()
+    row, label, hit = matches[0]
+    if row.get("status") != "waiting" or not row.get("entry_id"):
+        clarify()
+    authorize_manager(conn, account_id, store_id)
+    current = conn.execute("""SELECT a.display_name,w.contact_snapshot,w.queue_number
+        FROM waitlist_entries w LEFT JOIN accounts a ON a.id=w.requested_by_account_id
+        WHERE w.id=%s AND w.store_id=%s AND w.status='waiting' AND w.is_active""",
+        (row["entry_id"], store_id)).fetchone()
+    if (not current or current["queue_number"] != row.get("queue_number")
+            or canonical_text(current["display_name"] or current["contact_snapshot"] or "").strip() != label):
+        clarify()
+    screen = context or ScreenContext(page="crm_waitlist")
+    entry = UUID(str(row["entry_id"]))
+    if screen.selected_booking_ref and (screen.selected_booking_kind != "waitlist" or screen.selected_booking_ref != entry):
+        clarify()
+    safe = text[:hit.start()] + f"선택한 웨이팅 {current['queue_number']}번 팀" + text[hit.end():]
+    return safe, screen.model_copy(update={"selected_booking_kind":"waitlist", "selected_booking_ref":entry})
+
+
+def _reservation_reference(conn, account_id, store_id, message, views):
+    """Resolve a unique label in the previous server card, never a CRM or write target."""
+    from ..store_reservation_writes import authorize_manager
+    from .privacy import canonical_text
+    from .agent import model_read_facts
+
+    cards = [v for v in views if v.get("kind") == "store_today_reservation_people"]
+    if len(cards) != 1 or "예약" not in message:
+        return message, None
+    card = cards[0]
+    rows = card.get("reservations", [])
+    if card.get("offset") or card.get("total") != len(rows):
+        return message, None
+    text = canonical_text(message)
+    matches = []
+    for index, row in enumerate(rows, 1):
+        label = canonical_text(row.get("customer_label") or "").strip()
+        if not label or label == "익명 고객":
+            continue
+        for hit in re.finditer(r"(?<!\w)" + re.escape(label) + r"\s*(?:고객|예약자)(?:님)?(?=\s|의|예약|$)", text):
+            matches.append((index, row, hit))
+    if len(matches) != 1:
+        return message, None
+    authorize_manager(conn, account_id, store_id)
+    index, row, hit = matches[0]
+    safe = text[:hit.start()] + f"직전 예약 목록 {index}번 예약자" + text[hit.end():]
+    facts = model_read_facts(card["kind"], {**card, "status":"ok", "reservations":[row]})
+    return safe, {"date":card.get("date"), "position":index, **facts["visible_reservation_times"][0]}
 
 
 @router.post("/{session_id}/messages", status_code=201)
@@ -396,6 +489,10 @@ def send_message(session_id: UUID, data: NewMessage,
                         (session_id,account["id"]))
     with auth.connection() as conn, conn.transaction():
         session = load_session(conn, session_id, account["id"], lock=True)
+        if data.queue_list:
+            expected = "대기 목록 보기" if data.queue_list == "waiting" else "호출 목록 보기"
+            if session["mode"] != "merchant" or data.form or data.report_choice_message_id or data.message != expected:
+                raise HTTPException(422, detail={"code": "AI_QUEUE_ACTION_INVALID"})
         if session["mode"] == "customer" and data.answer_mode != "auto":
             raise HTTPException(422, detail={"code": "AI_ANSWER_MODE_INVALID"})
         if data.screen_context:
@@ -454,6 +551,8 @@ def send_message(session_id: UUID, data: NewMessage,
                 raise HTTPException(409,detail={"code":"AI_REPORT_CHOICE_EXPIRED"})
         history_rows = list(reversed(conn.execute(
             """SELECT m.role,m.content,m.created_at, t.response_json->'report_card' AS report_card,
+                      CASE WHEN m.role='assistant' THEN t.response_json->'tools_used' END AS tools_used,
+                      CASE WHEN m.role='assistant' THEN t.response_json#>>'{confirmations,0,action}' END AS approval_action,
                       CASE WHEN m.role='assistant' AND t.response_json#>>'{confirmations,0,action}'='create_reservation'
                            THEN t.response_json#>>'{confirmations,0,state}' END AS booking_state,
                       CASE WHEN m.role='assistant' AND coalesce(t.response_json#>>'{confirmations,0,state}','pending')='pending'
@@ -463,10 +562,24 @@ def send_message(session_id: UUID, data: NewMessage,
                FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
                WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 10""", (session_id,),
         ).fetchall()))
+        from . import local_ner
+        scan = None
+        reservation_reference = None
         if session["mode"] == "merchant" and not data.form:
             from .privacy import check_merchant_input
             previous_views = (history_rows[-1]["read_views"] or []) if history_rows else ()
-            check_merchant_input(data.message, previous_views=previous_views)
+            if not file_command and not getattr(data.screen_context, "selected_customer_ref", None):
+                safe, reservation_reference = _reservation_reference(
+                    conn, account["id"], session["store_id"], data.message, previous_views)
+                if reservation_reference:
+                    data = data.model_copy(update={"message":safe})
+                elif resolved := _waitlist_call_reference(conn, account["id"], session["store_id"],
+                                                         data.message, previous_views, data.screen_context):
+                    data = data.model_copy(update={"message":resolved[0], "screen_context":resolved[1]})
+            scan = local_ner.prepare(conn, account["id"], session["store_id"],
+                                     [data.message, *(row["content"] for row in history_rows)])
+            with local_ner.scope(scan):
+                check_merchant_input(data.message, previous_views=previous_views)
         # Capture the editable proposal before superseding it under the same session lock.
         if not file_command:
             supersede_pending(conn, session_id)
@@ -479,6 +592,14 @@ def send_message(session_id: UUID, data: NewMessage,
                     **({"read_views": row["read_views"]} if row["read_views"] else {}),
                     **({"store_cards": row["store_cards"]} if row["store_cards"] else {})}
                    for row in history_rows]
+        if session["mode"] == "merchant":
+            for turn, row in zip(history, history_rows, strict=True):
+                if row["tools_used"]:
+                    turn["tools_used"] = row["tools_used"]
+                if row["approval_action"]:
+                    turn["has_approval"] = True
+        if reservation_reference:
+            history[-1]["reservation_reference"] = reservation_reference
         turn_id = uuid4()
         conn.execute(
             """INSERT INTO ai_turns(id,session_id,request_key,request_digest,status)
@@ -486,9 +607,17 @@ def send_message(session_id: UUID, data: NewMessage,
             (turn_id, session_id, data.request_key, digest),
         )
     try:
-        with write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]) as captured:
+        with local_ner.scope(scan), write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]) as captured:
             runner = respond
-            if isinstance(file_command, report_commands.SaveRequest):
+            if data.queue_list:
+                def runner(*args, **kwargs):
+                    from . import harness
+                    name = "store_active_waitlist"
+                    result = harness.dispatch(name, {"status": data.queue_list, "offset": 0},
+                                              account["id"], "merchant", session["store_id"])
+                    return {"answer": "조회 시점의 웨이팅 목록입니다.", "tools_used": [name],
+                            "read_views": [read_views.project(name, result)], "reservation_execution_available": False}
+            elif isinstance(file_command, report_commands.SaveRequest):
                 def runner(*args, **kwargs):
                     from . import harness
                     return harness.dispatch(report_commands.TOOL, file_command.model_dump(), account["id"],

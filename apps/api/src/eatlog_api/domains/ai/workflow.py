@@ -12,6 +12,17 @@ from .. import store_campaigns
 from . import merchant_records, write_preview, report_fields
 
 
+FORM = "open_campaign_form"
+FORM_TOOL = {
+    "type":"function", "name":FORM, "strict":True,
+    "description":"Call alone to open or edit a private campaign form, or dismiss an unfinished form. Only when requested. For both advice and a form call this first with analyze=true. Never for advice alone, issuance, publication or cancellation of an existing campaign.",
+    "parameters":{"type":"object","properties":{
+        "operation":{"type":"string","enum":["new","edit","dismiss"]},
+        "coupon":{"type":"boolean"}, "analyze":{"type":"boolean"}},
+        "required":["operation","coupon","analyze"], "additionalProperties":False}
+}
+
+
 class CampaignInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["create_campaign"]
@@ -111,17 +122,28 @@ def fields(text,today,previous=None):
     return data
 
 
-def campaign_draft(message,history,account,store,purpose,*,structured=False):
+def campaign_draft(message,history,account,store,purpose,*,structured=False,form=None):
     last=history[-1] if history and history[-1].get("role")=="assistant" else {}
     prior=next((v for v in last.get("read_views",[]) if v.get("kind")=="campaign_input"),None)
     options=next((v for v in last.get("read_views",[]) if v.get("kind")=="decision_options"),None)
     offer=selected_offer(message,options)
-    coupon="쿠폰" in message
-    follow=prior and re.search(r"할인|최소결제|쿠폰|수량|캠페인|^\s*(?:기간|철회|취소|그만|시작일|종료일)|원으로",message)
-    if re.search(r"발급해|지급해|공개해|삭제해|발급해줘|예약|웨이팅|전화번호",message) and not structured:
+    if purpose=="no_write" or (purpose=="advice" and not form):
         return None
-    if purpose in ("advice","no_write"):
-        return None
+    if form is not None:
+        if (not isinstance(form,dict) or set(form)!={"operation","coupon","analyze"}
+                or form["operation"] not in ("new","edit","dismiss")
+                or type(form["coupon"]) is not bool or type(form["analyze"]) is not bool):
+            raise ValueError("Invalid campaign form")
+        if form["operation"] in ("edit","dismiss") and not prior:
+            return result("수정하거나 닫을 미제출 양식이 없습니다. 변경한 내용은 없습니다.")
+        if form["operation"]=="dismiss":
+            return result("입력을 종료했어요. 생성하거나 발급한 쿠폰은 없습니다.")
+        follow = form["operation"]=="edit"
+        coupon = form["coupon"]
+        purpose = "mixed" if form["analyze"] else "prepare"
+    else:
+        follow = structured and bool(prior)
+        coupon = "쿠폰" in message
     if offer is not None and purpose=="prepare" and not re.search("발급|지급|공개|삭제|취소",message):
         if not offer or offer.get("blocked") or offer.get("prerequisite") or offer.get("scope")=="review":
             return result("실행할 수 있는 대안 번호와 조건을 다시 확인해 주세요. 변경한 내용은 없습니다.")
@@ -135,25 +157,18 @@ def campaign_draft(message,history,account,store,purpose,*,structured=False):
             values=fields(message,datetime.now(ZoneInfo(row["timezone"])).date(),values)
             return result("선택한 제안 · "+offer["action"]+"\n금액과 적용 기간을 확인해 주세요. 아직 생성·발급되지 않았습니다.",
                 [dict(kind="campaign_input",store_name=row["name"],coupon=True,fields=values)])
-    if follow and re.search("취소|철회|그만",message):
-        return result("입력을 종료했어요. 생성하거나 발급한 쿠폰은 없습니다.")
-    if not (follow or structured or (purpose in ("prepare","mixed") and (coupon or "캠페인" in message)
-                                      and re.search("만들|생성|등록|신규|개설",message))):
-        return None
-    if re.search(r"기존\s*캠페인|발급해|지급해|공개해|삭제해",message) and not follow:
+    if not (structured or form):
         return None
     row=context(account,store)
     if re.search(r"\d\s*(%|퍼센트)|정률",message):
         return result("현재 정액 할인만 등록할 수 있어요. 원화 할인 금액을 지정해 주세요. 아직 생성하지 않았습니다.")
-    if re.search("새로운|별도|다른 쿠폰",message):
-        follow=False
     coupon=coupon or bool(follow and prior.get("coupon"))
     values=fields(message,datetime.now(ZoneInfo(row["timezone"])).date(),prior["fields"] if follow else None)
     card=dict(kind="campaign_input",store_name=row["name"],coupon=coupon,fields=values)
     note="캠페인에 쿠폰 조건을 저장합니다. 고객 발급과 앱 공개는 별도 승인이 필요해요." if coupon else "캠페인 운영 정보를 확인해 주세요."
     if re.search(r"수량|\d+\s*(장|개)",message):
         note+=" 생성 단계에서는 발급 수량을 지정할 수 없어요."
-    elif purpose!="mixed":
+    elif purpose!="mixed" and not form:
         try:
             form=CampaignInput(action="create_campaign",**{k:values.get(k) for k in ("title","start_date","end_date")},
                 coupon={k:values.get(k) for k in ("name","minimum_payment_amount","discount_amount")} if coupon else None)

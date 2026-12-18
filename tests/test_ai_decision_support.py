@@ -31,6 +31,21 @@ def evaluate(message, history=(), units=12, **kwargs):
 
 
 class Support(unittest.TestCase):
+    def test_new_quoted_price_units_bind_only_to_verified_selling_price(self):
+        for text, quote, intent, minimum in [
+            ("20만원으로 올려도 팔릴 것 같은데?", "200,000원", "raise", 9),
+            ("30만원으로 고급화한다면?", "300000원", "raise", 6),
+            ("15만원에서 30만 원으로 바꾸는 안을 비교", "300,000원", "compare", 6),
+            ("10만원이면?", "100,000원", "assess", 18)]:
+            outcome = evaluate(text, price_question=intent, proposed_price=quote)
+            self.assertEqual(outcome["price_scenario"]["required_units"],minimum)
+        for text in ("30만원", "130만원", "3만원"):
+            outcome = evaluate(text, price_question="raise", proposed_price="20만원")
+            self.assertIsNone(outcome["price_scenario"])
+            self.assertIn("unverified_proposed_price",outcome["missing_data"])
+        self.assertIsNone(evaluate("원가가 8만원", price_question="raise",unit_cost="8만원")["price_scenario"])
+        self.assertIsNone(evaluate("등록가 15만원", price_question="assess",proposed_price="150000원")["price_scenario"])
+
     def test_unpriced_options_keep_their_links_for_model_review(self):
         state = b.reasoning_input(evaluate("가격을 변경하는 게 좋을까?", units=None))
         rows = {r["stage"]: r["result"] for r in state["economic_analysis"]}

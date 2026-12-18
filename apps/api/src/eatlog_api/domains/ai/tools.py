@@ -122,6 +122,10 @@ class OwnStoreOperations(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class StaffSummary(OwnStoreOperations):
+    show_roster: bool = False
+
+
 class RecordId(BaseModel):
     model_config = ConfigDict(extra="forbid")
     record_id: UUID
@@ -155,6 +159,10 @@ class MenuQueryArguments(BaseModel):
 class PageArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     offset: int = Field(default=0, ge=0, le=10000)
+
+
+class ActiveQueueArguments(PageArguments):
+    status: Literal["all", "waiting", "called"] = "all"
 
 
 class ReportArguments(BaseModel):
@@ -307,7 +315,7 @@ MERCHANT_SPECS = {
     "store_conversation_index": {"schema": PageArguments, "description":"Page through shared folders and own chat record titles and categories for explicit organization tasks. Use record_id, never a chat session ID.", "permissions":("reports.read",),"handler":operations_reads.conversation_index},
     "store_pos_tables": {"schema":OwnStoreOperations,"description":"Current store POS tables, capacity, status and upcoming reservations for reception and calls.", "permissions":("seating.manage",),"handler":operations_reads.pos_tables},
     "store_pos_arrivals": {"schema": ArrivalArguments, "description": "POS reception queue for the current store including reservation start reminders, calls and admission eligibility. Read only; no arrival or visit inferred from calls. Offset pages of 20, not totals.", "permissions": ("visits.read",), "handler": operations_reads.arrivals},
-    "store_staff_summary": {"schema": OwnStoreOperations, "description": "Owner only. Count active staff by role and list pending invitations with creation and expiry timestamps and IDs for explicit revocation. Do not guess the target.", "permissions": ("staff.owner",), "handler": operations_reads.staff_summary},
+    "store_staff_summary": {"schema": StaffSummary, "description": "Owner only. Set show_roster=true for employee names, staff list, roles or permissions. The private card resolves current names and permissions locally. Never request names in chat. Count active staff by role and list pending invitations with creation and expiry timestamps and IDs for explicit revocation. Do not guess the target.", "permissions": ("staff.owner",), "handler": operations_reads.staff_summary},
     "store_phone_groups": {"schema": OwnStoreOperations, "description": "CRM phone reservation groups, bookings and visits. Not individual customers or full history.", "permissions": ("crm.customers.read",), "handler": operations_reads.phone_groups},
     "store_anonymous_visits": {"schema": OwnStoreOperations, "description": "CRM anonymous visits and guests excluding phone reservation groups. Recent sample only.", "permissions": ("crm.customers.read",), "handler": operations_reads.anonymous_visits},
     "store_pos_segments": {"schema": SegmentArguments, "description": "Compare POS order counts, menu units, item amounts, discounts and historical unit price range by ISO weekday or local hour. Optional exact menu_name. Not payments, visitors or net revenue.", "permissions": ("reports.read",), "handler": operations_reads.pos_segments},
@@ -331,10 +339,10 @@ MERCHANT_SPECS = {
     "store_refunds": {"schema": PagedReportArguments, "description": "Read full-store refund event counts and amounts by currency plus at most 20 events in a store-local period. Full/partial describes cumulative payment refund state after an event. No reason or customer identity. Requires reports.read and pos.manage.", "permissions": ("reports.read", "pos.manage"), "handler": merchant_reports.refund_records},
     "store_no_show_report": {"schema": ReportArguments, "description": "Read scheduled-date reservation, grace-expired, confirmed no-show and cancelled counts. Default 7/30 day range reuses shared CRM service; 15 days or explicit dates follow its store-local current-status basis. Counts only; no agreed no-show rate. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_reports.no_show_report},
     "store_review_report": {"schema": ReportArguments, "description": "Read full-store published review rating and published-reply counts plus bounded review cards. Public reply body is shown only in application card, not model input. Requires reviews.read.", "permissions": ("reviews.read",), "handler": merchant_extra.review_report},
-    "store_current_waiting": {"schema": OwnStoreOperations, "description": "Read currently active waiting and called team counts across service dates in the selected store. No reliable live estimated minutes; never invent one. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_reports.current_waiting},
+    "store_current_waiting": {"schema": OwnStoreOperations, "description": "Summary only for overall queue or explicit count requests. For a specific live queue status use store_active_waitlist. No reliable live estimated minutes; never invent one. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_reports.current_waiting},
     "store_note_candidates": {"schema": RecordId, "description": "Find note references and creation dates for a selected CRM customer before editing a note. Ask which note if several match. No private note contents.", "permissions": ("crm.notes.read",), "handler": merchant_crm.note_candidates},
-    "store_recall_candidates": {"schema": OwnStoreOperations, "description": "Check the current recall policy. Expired calls cannot be recalled and have no eligible targets.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.recall_candidates},
-    "store_active_waitlist": {"schema": PageArguments, "description": "Read active waiting and called customer cards, full active count, and a queue-order candidate. Names stay in authorized UI only. For expired calls use store_recall_candidates. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.active_waitlist},
+    "store_recall_candidates": {"schema": OwnStoreOperations, "description": "Policy only for explicit expired-call policy questions. Never determines a team's status. For live or first-in-line calls use store_active_waitlist.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.recall_candidates},
+    "store_active_waitlist": {"schema": ActiveQueueArguments, "description": "List live teams and automatic call status. No manual waitlist calls in chat. For waiting teams (including short status follow-ups) use status=waiting, called teams status=called, both status=all. Includes team and people counts. Names stay in authorized UI only. Use status=all for the first waiting candidate and distinguish already called teams. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.active_waitlist},
     "store_current_visitor_people": {"schema": PageArguments, "description": "Read currently arrived, not completed visits and only linked CRM or source-booking name labels in authorized UI. A booking label is not proof of personal attribution. Requires visits.read, crm.customers.read and reservations.manage.", "permissions": ("visits.read", "crm.customers.read", "reservations.manage"), "handler": merchant_reports.current_visitor_people},
     "store_current_visits": {"schema": PageArguments, "description": "Read current arrived and not-yet-completed visits and guest counts in selected store, in authorized 20-record pages. No customer identity. Requires visits.read.", "permissions": ("visits.read",), "handler": merchant_reports.current_visits},
     "store_repeat_visits": {"schema": ReportArguments, "description": "Count distinct identified store customers with one or at least two actual attributed visits in a period. Anonymous visits excluded. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_reports.repeat_visits},
@@ -401,6 +409,8 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         if account_id is None or store_id is None or name not in MERCHANT_SPECS:
             raise ValueError("Unknown or disallowed tool")
         args = MERCHANT_SPECS[name]["schema"].model_validate(arguments)
+        if name == "store_staff_summary" and args.show_roster:
+            return {**operations_reads.staff_summary(account_id, store_id), "show_roster": True}
         if name == "store_coupon_history":
             return benefit_reads.coupon_history(account_id,store_id,args.offset)
         if name == "store_conversation_index":
@@ -428,7 +438,7 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
         if name == "store_today_reservation_people":
             return merchant_reservations.today_reservation_people(account_id, store_id, args.scope, args.offset)
         if name == "store_active_waitlist":
-            return merchant_waitlist.active_waitlist(account_id, store_id, args.offset)
+            return merchant_waitlist.active_waitlist(account_id, store_id, args.offset, args.status)
         if name == "store_current_visitor_people":
             return merchant_reports.current_visitor_people(account_id, store_id, args.offset)
         if name == "store_current_visits":

@@ -1,3 +1,5 @@
+**M16 매장 AI · 선택형 로컬 인명 보호**  일반·스트리밍 채팅과 단건 채팅에서 `local_ner.prepare`와 `privacy.ModelBoundary`가 요청별로 매장 고객·직원 표시명과 로컬 모델 탐지 구간을 보호한다. 고객 목록은 CRM 조회 권한, 직원 목록은 소유자 권한으로 한정한다. `store_customers`, `store_staff`, `accounts`를 조회하며 새 인물은 생성하지 않는다. `test_ai_local_ner`, `test_ai_sessions_db`에서 원문 보존·가명화·전송 보류·모델 장애를 검증한다. [설치와 제한](../team/merchant-local-ner.md)
+
 **M16 매장 AI · 도구 후보 정정과 미등록 인명 보호**  `agent.respond`에서 `merchant_routing.Plan.extend`를 통해 모델이 후보 그룹을 한 번 추가하거나 교체한다. 실행 시 소속·권한과 승인 검증을 유지한다. `privacy.ModelBoundary`는 명시한 이름과 반복 언급을 요청 범위에서 가명으로 연결한다. 기존 매장·예약·매출 엔터티를 사용하고 인명 등록은 하지 않는다. `test_ai_privacy`와 `test_ai_merchant_routing`에서 미등록 이름 보호 및 후보 추가·교체를 확인한다.
 
 **M16 매장 경영 상담 · 독립 검토**  `specialist.review`가 경제 분석의 대안별 매출·공헌이익 문턱 충족 여부만 상대적으로 표시하며 원수량과 원금액은 제외한다. 반론 채택 여부는 `agent.respond`의 마지막 OpenAI 응답에서 결정한다. 기존 대화 상태의 `analysis_trace.model_reported_review_use`에 모델 자체 보고 분류만 남기며 새 DB 엔터티나 별도 실행 권한은 없다. `test_ai_research_specialist.py`에서 대안 연결, 비용 미확인, 반론 기각과 429 복귀를 검증한다.
@@ -494,3 +496,41 @@ M16 | 매장 가격 후속 상담 → market_comparison.offer_context → 공개
 - M16 매장 상담 → 도구 응답 → 후속 분석 · privacy.ModelBoundary에서 명시된 이름 및 고객 필드와 비개인 도구 문구에서 추정한 후보를 구분한다. test_ai_privacy에서 가상 연락 대상의 노출 차단, 중복 가명 치환 방지, 명시적 인명 우선 적용을 검증한다. 기존 ai_messages와 카드·산출물의 데이터 구조를 유지한다.
 - M16 매장 AI 상담 → 공개 조사 및 의사결정 → 최종 답변. API의 research_evidence, public_provider, research_loop, external_search에서 공개 지역·품목만 전송하고 복합 메뉴명은 요청 내 해시로 대조한다. 지정 기관 검색과 월 요금 귀속, 연도 경계의 기준월, 미충족 사유 분리를 test_ai_research_scopes와 test_ai_research_depth로 확인한다. business_decision과 agent의 대안별 대체 가능성·미산출 손익분기 정보는 test_ai_decision_support로 검증한다. 기존 매장·메뉴·POS와 AI 대화 엔터티를 유지한다.
 - M16 매장 AI → 전송 전 확인에서 CRM 고객 찾기 → /ai/sessions/{id}/read-page → 고객 선택. sessions.send_message와 router.chat은 모호한 이름을 저장·모델 요청 전에 보류한다. store_customers, ai_sessions, ai_turns, ai_messages 구조 유지. test_ai_privacy와 test_ai_sessions_db에서 입력 수정, 동명이인, 미등록 고객, 타 계정 차단과 미저장을 확인한다.
+**M16 매장 AI · 현재 요청 우선**  `ai-chat.tsx` → 세션 메시지 → `agent.respond` → `merchant_routing.Plan.request`. 초기 업무 후보가 없으면 OpenAI가 직접 답하거나 현재 발화에서 요청을 인용해 필요한 업무 영역을 선택한다. 기존 도구 실행 권한 및 승인 검사를 거치고 ai_sessions, ai_messages, ai_turns, ai_tool_events를 그대로 사용한다. test_ai_merchant_routing에서 대시보드, 이전 조회, 현재 요청 인용, 추가 영역 선택을 검증한다.
+
+**M16 매장 AI · 경영 상담과 표시 보호**  매장 채팅 → 기존 메시지 API → agent.respond → 판단 본문과 대안 카드. 화면·데이터 엔터티 변경 없음. merchant_routing은 허용된 업무 후보만 제시하고 OpenAI가 도구와 대안 유형 및 대체 가능성을 지정한다. business_decision은 8단계 근거와 계산을 연결한다. privacy는 모델이 새로 쓴 일반 역할 표현을 원본 범위와 대조하며 외부 전송에는 표시 규칙을 적용하지 않는다. specialist와 research_loop의 거부·검색 단계는 기존 분석 기록에 비식별 분류로 남긴다. test_ai_merchant_routing, test_ai_privacy, test_ai_decision_reassessment, test_ai_judgment_flow, test_ai_research_specialist에서 권한 범위, 표시, 기간, 모델 선택, 공개 검색과 오류 복귀를 검증한다.
+
+**M16 매장 AI · 양식과 조회 범위**  매장 채팅에서 모델이 `open_campaign_form`을 선택하면 `agent.respond`와 `workflow.campaign_draft`가 미제출 양식을 표시한다. 캠페인·쿠폰 변경은 기존 확인과 승인 경로에서만 실행한다. 매출·POS 조회는 분석 계획의 날짜 쌍을 검증하며 외부 조사 의사는 `Decision.needs_market`에서 확인한다. `test_ai_customer_decisions_db`, `test_ai_merchant_routing`, `test_ai_privacy`에서 양식 수정·승인, 기간·조사 선택, 역할 표현과 개인정보를 검증한다.
+
+**M16 매장 경영 상담 · 개인정보 표시 경계**  agent._finalize_decision과 presentation.decision_display는 모델이 작성한 본문과 대안 필드를 한 번에 privacy.ModelBoundary.display로 전달한다. 대화·조회 결과·외부 자료의 신원 단서는 보호하며 모델의 별도 역할 신고를 받지 않는다. 기존 대화 메시지와 카드의 표시 결과를 저장하고 보고서용 외부 전송 검사는 분리한다. test_ai_privacy, test_ai_advice_synthesis, test_ai_merchant_routing에서 원문 재생, 출처 혼합, 출력 형식과 전송 보호를 검증한다.
+
+**M16 매장 AI · 직원 명단 조회**  점주가 매장 채팅에서 명단을 요청하면 store_staff_summary(show_roster=true)가 표시용 카드 표식만 만든다. sessions._crm_display는 응답·재조회 시 store_staff.staff_rows에서 점주 권한을 재검증하고 store_staff와 accounts의 활성 소속 이름·역할·허용 권한을 연결한다. 직원 이름 검색은 카드 안에서만 처리한다. test_ai_customer_decisions_db.test_owner_staff_roster_display_only에서 모델 입력, 저장본, 분석 입력, 접근 종료와 권한 거부를 검증한다.
+**M16 매장 채팅 · 분석 산출물 제목**  `report_artifacts._edition`은 새 판본의 분석 문단·지표·성장 목표를 `conversation_reports.edition_title`에 전달한다. 전체 보고서 작성 경로는 기존 OpenAI 제목을 재사용한다. `crm_ai_saved_reports.report_title`과 파일을 판본별로 공유한다. `test_ai_sessions_db`와 `test_ai_conversation_reports`에서 누적 범위, 제목 검증, 형식 추가 시 재호출 방지를 확인한다.
+**M16 매장 AI · 인명과 일반 표현 구분**  매장 채팅의 `privacy._strong_identity`와 `local_ner.Scan`에서 이름 항목과 일반 요청을 구분한다. 계정·매장 고객 등록명 일치 위치를 개별 확인한다. `test_ai_local_ner`에서 대화 간 가명 전파 방지, 카드와 보고서의 일반 표현 유지, 미등록 인명 보호를 확인한다.
+등록명과 겹친 복합어·지명의 글자별 판정, 불완전한 인식 구간과 개인 기록 조회의 보호도 같은 테스트에서 검증한다.
+**M16 매장 AI · 보고서 재저장**  `report_artifacts.save`는 구버전이 질문을 복사한 제목만 갱신한다. `test_ai_sessions_db`에서 같은 판본의 `crm_ai_saved_reports`와 `crm_ai_saved_report_files` 제목·파일명 일치와 기존 ID 유지를 검증한다.
+**M16 매장 AI · 예약 후속 조회**  `sessions._reservation_reference`는 직전 당일 예약 카드의 유일한 이름 일치를 예약 관리 권한 재검증 후 위치로 바꾼다. `reservations`의 매장 현지 시각을 사용한다. `test_ai_sessions_db`, `test_ai_agent`에서 동명이인, 불완전 목록, 모델 입력과 채팅 기록의 이름 보호를 확인한다.
+매장 채팅의 `MerchantReadView`에서 동명이인 두 행을 각각 선택하여 서로 다른 `selected_booking_ref`가 기존 예약 상세 조회 흐름으로 전달되는지 검증한다. 별도 고객명 검색 양식은 제거한다.
+**M16 매장 AI · 후속 질문**  `sessions.send_message`는 매장 권한 확인 후 `ai_messages`와 `ai_turns`에서 이력을 복원한다. `harness.recent_evidence`는 보고서와 같은 집계 근거를 추출하고 `agent.respond`가 이전 답변에 연결해 모델에만 전달한다. `test_ai_sessions_db`와 `test_ai_merchant_routing`에서 기간 전환, 기록 없음과 0원, 추천 근거, 개인정보·승인 제외 및 도구 없는 재설명을 검증한다.
+
+**M16 예약 호출 · C07 웨이팅 신청**  선택한 예약은 `agent.respond` → `merchant_records` → 승인 → `store_visit_writes.call_pos_arrival`로 연결한다. `reservations`와 `seat_allocations`의 매장·배정 좌석을 확인하고 `pos_arrivals`와 `reservation_events`에 호출을 기록한다. 고객 채팅은 같은 매장의 신청 요청에 인원이 보충되면 `public_waitlist_policy`로 다시 확인하고 `submit_waitlist` 승인 후 `waitlist_entries`에 접수한다. `test_ai_customer_decisions_db`에서 승인 전 무변경과 재승인 시 단일 처리, `test_ai_customer_routing`에서 단순 조회 분리를 검증한다.
+
+**M16 매장 분석 산출물 제목**  매장 채팅 → 분석 산출물 저장 시 report_analysis.title_subjects와 conversation_reports.edition_title이 질문별 조회 지표에서 주제명을 추출하여 crm_ai_saved_reports와 파일의 공통 제목에 반영한다. test_ai_conversation_reports에서 요약 후 주제 유지와 부수 설명 제목 대체를 검증한다.
+
+**M16 매장 AI · 주간 영업시간 변경**  매장 채팅 → replace_weekly_hours → merchant_settings.weekly_patch → 승인 → store_hours.replace_weekly_hours. operating_hours의 기존 영업일과 월~금·토~일 범위를 적용하고 operating_exceptions는 유지한다. test_ai_customer_decisions_db에서 정기휴무, 오픈만 변경, 평일 브레이크 및 토요일 마감 동시 변경, 완료 카드와 중복 승인을 검증한다.
+
+**M16 가격 상담**  금액을 포함한 경영 후속 질문에서도 evaluate_business_decision을 선택할 수 있다. 제안가의 원화 환산값을 원문과 대조하고 POS 항목 수량으로 매출 유지 조건을 계산한다. ai_turns의 price_binding 진단 및 test_ai_decision_support·test_ai_merchant_routing에서 제안가·원가·현행가 구분과 후속 상담을 검증한다.
+
+**M16 경영 상담**  evaluate_business_decision의 8단계 관측·가설·계산 결과를 검색 계획과 최종 답변 요청에 보존한다. OpenAI가 분석 관점과 핵심 근거를 고른다. ai_tool_events 및 기존 POS 조회를 유지하며 test_ai_judgment_flow와 test_ai_research_market에서 요청별 근거 보존과 외부 공개 범위를 검증한다.
+
+**M16 웨이팅 호출 상태**  매장 채팅 수동 호출은 도구·승인·실행에서 제외한다. 관리 화면 호출 후 입장과 POS 배치도 표시는 유지한다.  매장 채팅에서 store_active_waitlist로 waitlist_entries의 대기·호출 중 상태를 확인한다. store_recall_candidates는 만료 정책만 제공한다. 호출 뒤 정책을 조회해도 만료로 오안내하거나 추가 실행하지 않는지 test_waitlist_card_name_call_approval에서 확인한다.
+
+**M16 좌석 현황**  매장 AI store_current_seats·store_pos_tables는 floor_plan_versions·floor_plan_placements의 조회 당시 배치를 카드에만 전달한다. 회전 좌표, 권한, 모델 입력 제외, 좁은 창에서 목록 전환과 배치도 크기를 검증한다.
+
+**M16 매장 AI · 웨이팅 호출 및 요일 대조**  일부 조회 실패 시 agent가 성공 카드와 모델의 설명을 보존하고 audit가 ai_tool_events에 고정 오류 분류만 기록한다. test_partial_read_keeps_summary_and_model_explanation으로 확인한다.  웨이팅 상세와 함께 조회된 좌석은 승인 카드가 없으면 presentation.visible에서 좌석 현황 또는 POS 테이블 카드로 표시한다. test_ai_merchant_routing에서 표시 누락과 중복을 검증한다.  store_current_waiting 요약 → 오른쪽 목록 보기 → 세션에 새 READ 응답 저장(queue_list, 동일 request_key 재사용 검증) → store_active_waitlist에서 상태 필터 적용 후 페이지 조회(혼합 24팀 검증). waitlist_reads.queue_counts는 매장별 활성 waitlist_entries의 대기·호출 팀 수와 인원을 집계한다. 현재 좌석 카드에서 예약 관리 권한이 있으면 집계를 함께 표시하고 POS로 이동한다. test_ai_merchant_stage04에서 페이지별 총인원을 확인한다.  웨이팅 상세를 포함한 목록의 호출하기(대기 중인 팀에만 표시) 또는 직전 목록의 단일 고객명 → sessions._waitlist_call_reference → 선택한 waitlist_entries 대상 확인 → call_waitlist 승인. test_ai_customer_decisions_db에서 동명이인·부분 목록·상태 변경·중복 승인을 검사한다. operating_hours 변경 전 merchant_settings.verify_weekly_scope가 단일 요일과 제안 범위를 대조하며 test_ai_merchant_routing에서 불일치를 검사한다.
+
+**M16 매장 AI 경영 상담**  매장 채팅 → agent.respond → business_decision의 조회·계산 근거로 OpenAI가 잠정 판단 → specialist.review의 비식별 독립 검토 → OpenAI 최종 선택과 대안 카드. 위임과 여유 호출이 있는 경우에만 잠정 판단을 요청한다. ai_turns.response_json의 내부 analysis_trace에 판단 코드와 선택 번호를 남기며 원문은 기록하지 않는다. test_ai_research_specialist, test_ai_research_market, test_ai_judgment_flow에서 위임 순서, 비식별화, 실패 복귀, 대안 교체와 실행 권한 분리를 검증한다.
+
+**C06·M16 고객 및 매장 AI**  ai-chat.tsx 공통 대화창에서 최신 메시지와 75px 이상 떨어지면 하단 중앙에 이동 버튼을 표시한다. 클릭 후 끝으로 이동하고 버튼이 사라지는지 확인한다. 드래그 선택 중 가장자리 자동 스크롤을 유지하며 Chrome에서 막대만 4px로 표시한다. 매장 창은 우측 하단 장식 없이 크기 조절을 유지한다. API와 데이터 변경은 없다.
+
+**M16 매장 AI 가격 상담**  agent와 business_decision은 자사 제공 단위를 일괄적으로 가설로 지정하지 않는다. specialist는 비식별 상품 유형을 받아 검토한다. 비교 매장과의 동등성 검증, POS 단가 대조, 기존 화면과 저장 구조를 유지한다. test_ai_research_market, test_ai_research_specialist, test_ai_advice_synthesis로 확인한다.

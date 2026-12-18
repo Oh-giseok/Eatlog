@@ -55,10 +55,16 @@ class ChatResponse(BaseModel):
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(data: ChatRequest, account: Annotated[dict, Depends(auth.current_account)]):
+    from . import local_ner
+    scan = None
     if data.mode == "merchant":
         auth.store_access(data.store_id, account)
-        from .privacy import check_merchant_input
-        check_merchant_input(data.message)
-    if data.screen_context is not None or data.answer_mode != 'auto':
-        return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id, data.screen_context, data.answer_mode)
-    return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id)
+        with auth.connection() as conn:
+            scan = local_ner.prepare(conn, account["id"], data.store_id, [data.message])
+    with local_ner.scope(scan):
+        if data.mode == "merchant":
+            from .privacy import check_merchant_input
+            check_merchant_input(data.message)
+        if data.screen_context is not None or data.answer_mode != 'auto':
+            return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id, data.screen_context, data.answer_mode)
+        return audit.run(respond, data.message, data.history, data.mode, account["id"], data.store_id)

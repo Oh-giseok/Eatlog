@@ -29,6 +29,8 @@ class Run:
     public_links: set[str] = field(default_factory=set, repr=False)
     credits: int = 0
     returned: int = 0
+    total_returned: int = 0
+    filter_stage: str = ""
     region_missing: bool = False
     needs_cost_review: bool = False
     strategy: bool = False
@@ -276,7 +278,12 @@ def gather(plan, today, query_for, fetch, error, run):
             part_index = int(target.split("/", 1)[0])
         elif independent:
             part_index = list(goals).index(target) + 1
+    # Only classify counters, never log document text, queries or rejected identifiers.
+    run.filter_stage = ("coverage_passed" if valid else "before_http" if not run.calls else
+                        "coverage" if pool else "filtered" if run.total_returned else
+                        "empty_response" if cause == "empty" else "provider_or_budget")
     run.record("stop", reason=stop, missing_count=len(pending), retained=len(valid),
+               returned=run.total_returned, candidates=len(pool), stage=run.filter_stage,
                elapsed_ms=int((monotonic()-started)*1000))
     if not valid:
         raise error(cause if seen or cause=="missing_public_subject" else "budget")

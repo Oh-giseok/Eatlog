@@ -11,7 +11,80 @@ from eatlog_api.domains.ai.router import HistoryItem
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_generated_roles_do_not_authorize_names_or_other_fields(self):
+        lines = ["둘 중에서 직원을 추가 고용하기보다", "평일 특정 시간대에 직원 추가 고용",
+                 "공간 확보와 직원 업무 재배치 비용", "도입으로 직원 업무를 확인하세요.",
+                 "차라리 직원 업무를 조정하세요.", "원가를 낮춰서 고객 이탈을 막습니다.",
+                 "시범 운영으로 직원 부담을 확인하세요."]
+        boundary = ModelBoundary()
+        boundary.pin_advice_people()
+        self.assertEqual(boundary.display(lines, authored=lines, sources=["인력 확보 비용을 분석해줘"]),lines)
+        # Processing the same text for an external model is still conservative.
+        self.assertNotIn("도입으로",boundary.minimize_text(lines[3]))
+        self.assertNotIn("도입으로",boundary.display("도입으로 직원 방문"))
+        for source in ("김가상", "김 가상", {"staff_name":"김가상"}, {"title":"김가상"}):
+            line = "김가상 직원 업무를 검토하세요."
+            b = ModelBoundary()
+            b.pin_advice_people()
+            self.assertNotIn("김가상",b.display(line, authored=[line], sources=[source]))
+            self.assertEqual(b.display_changes,{"role_proximity":1})
+        boundary.minimize_text("직원 이름: 차라리")
+        self.assertNotIn("차라리",boundary.display(lines[4]))
+
+    def test_generated_advice_replay_role_pairs_are_display_only(self):
+        lines = ["지금은 할인도 직원 추가 고용도 바로 시작하지 않는 편이 낫습니다.",
+                 "먼저 메뉴 노출이나 직원 추천을 시험하세요.",
+                 "먼저 혼잡 시간대의 서빙 지연과 직원이 서빙에 쓰는 시간을 살펴보세요."]
+        b = ModelBoundary()
+        b.pin_advice_people()
+        sources=["할인과 직원 추가 고용 중 뭐가 나을까?", "서빙 로봇을 도입하면 경제적일까?"]
+        self.assertEqual(b.display(lines, authored=lines, sources=sources),lines)
+        self.assertNotIn("김가상",b.display("김가상 직원 추가 고용을 확인하세요."))
+        self.assertNotIn("김가상",b.minimize_text("김가상 직원 추가 고용을 확인하세요."))
+
+    def test_authored_prose_does_not_unmask_identities_or_external_requests(self):
+        b = ModelBoundary()
+        b.pin_advice_people()
+        lines=["재고를 옮기면서 직원 동선을 줄이세요.", "회전율보다 고객 체류 시간을 확인하세요.",
+               "원가와 별개로 회원 혜택을 점검하세요.", "포장 주문까지 고객 수에 합산하지 마세요."]
+        sources=["공간 운영을 분석해주세요"]
+        self.assertEqual(b.display(lines, authored=lines, sources=sources), lines)
+        for line in ["이가상 직원", "이가상 직원 추가 배치를 검토하세요.", "이가상 직원님에게", "이가상 고객 연락처", "직원 이름은 이가상", "이가상 고객의 전화번호 010-0000-1111"]:
+            self.assertNotIn("이가상",b.display(line,authored=[line],sources=sources))
+        for text in ("이가상 직원입니다.", "이가상 직원인데", "이가상 직원."):
+            self.assertNotIn("이가상",b.display(text,authored=[text],sources=["이가상"]))
+            self.assertNotIn("이가상",ModelBoundary().minimize_text(text, query=True))
+        line="이가상 직원 업무를 확인하세요."
+        for src in [[], ["이 가상"], [{"staff_name":"이\u200b가상"}]]:
+            self.assertNotIn("이가상",b.display(line,authored=[line],sources=src))
+        self.assertNotIn("이가상",b.display("이가상 업무",authored=["이가상 업무"],
+                                        sources=[{"staff":{"name":"이가상"}}]))
+        mixed=[line,{"staff":{"name":"이가상"}}]
+        self.assertNotIn("이가상",str(b.display(mixed,authored=[line],sources=sources)))
+        self.assertNotIn("이가상",str(b.responses({"input":line})))
+
+    def test_plan_role_genitive_does_not_bind_across_card(self):
+        from eatlog_api.domains.ai.business_decision import TOOL
+        plan={"alternatives":[{"action":"직원 추천을 소규모로 먼저 시험",
+                               "opportunity_cost":"직원 추천의 낮은 비용과 빠른 학습 기회"}]}
+        lines=list(plan["alternatives"][0].values())
+        b=ModelBoundary()
+        b.pin_advice_people()
+        call={"type":"function_call","call_id":"a","name":TOOL,"arguments":json.dumps(plan)}
+        wire=b.responses({"input":[call]})
+        self.assertEqual(json.loads(wire["input"][0]["arguments"]),plan)
+        self.assertEqual(b.display(lines,authored=lines,sources=["직원 추천과 포장을 비교하세요"]),lines)
+        for marker in ("직원 이름: 추천","직원: 추천의 방문","직원 추천님"):
+            out=b.display([marker,*lines],authored=lines,sources=["운영 개선"])
+            self.assertNotIn("추천",str(out))
+        self.assertNotIn("추천",ModelBoundary().minimize_text("직원 추천의 방문",query=True))
+
     def test_ambiguous_contacts_require_edit_before_model_delivery(self):
+        from eatlog_api.domains.ai import local_ner
+        with local_ner.scope(None):
+            self._check_ambiguous_contacts()
+
+    def _check_ambiguous_contacts(self):
         from fastapi import HTTPException
         from eatlog_api.domains.ai.privacy import check_merchant_input, public_request
         for original, text in (

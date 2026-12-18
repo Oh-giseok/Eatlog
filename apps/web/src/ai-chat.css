@@ -130,9 +130,24 @@
     scrollbar-color: #c4d0dc transparent;
 }
 
+/* Chromium prioritizes non-auto standard properties over scrollbar pseudo-elements. */
+@supports selector(::-webkit-scrollbar) {
+    .eatlog-ai-chat :is(.eatlog-ai-messages, .eatlog-ai-panel) {
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+    }
+}
+
 .eatlog-ai-messages::-webkit-scrollbar,
 .eatlog-ai-panel::-webkit-scrollbar {
-    width: 5px;
+    width: 4px;
+}
+
+.eatlog-ai-messages::-webkit-scrollbar-button,
+.eatlog-ai-panel::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
 }
 
 .eatlog-ai-messages::-webkit-scrollbar-thumb,
@@ -276,6 +291,39 @@
 .eatlog-ai-error-action:disabled {
     opacity: .5;
 }
+
+.eatlog-ai-messages.is-selecting + .eatlog-ai-jump-anchor {
+    visibility: hidden;
+}
+
+.eatlog-ai-jump-anchor {
+    user-select: none;
+    position: relative;
+    flex: none;
+    height: 0;
+}
+
+.eatlog-ai-jump {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid #c4d0dc;
+    border-radius: 50%;
+    background: var(--ai-background);
+    color: var(--ai-navy);
+    box-shadow: 0 2px 10px #10284126;
+    cursor: pointer;
+}
+
+.eatlog-ai-jump:hover { background: var(--ai-bubble); }
+.eatlog-ai-jump:focus-visible { outline: 2px solid var(--ai-navy); outline-offset: 2px; }
 
 .eatlog-ai-composer-area {
     flex: none;
@@ -1107,6 +1155,12 @@
 .eatlog-ai-history-list button { display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; background: #fff; color: var(--ai-navy); text-align: left; font: inherit; cursor: pointer; }
 .eatlog-ai-history-list button:hover, .eatlog-ai-history-list button[aria-current="true"] { background: var(--ai-bubble); }
 
+.eatlog-ai-queue-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(252px,100%),1fr)); gap: 10px; margin-top: 8px; }
+.eatlog-ai-queue-summary-grid > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; padding: 10px 12px; background: var(--ai-bubble); border-radius: 10px; }
+.eatlog-ai-queue-summary-grid span { color: var(--ai-muted); font-size: 13px; }
+.eatlog-ai-queue-summary-grid strong { font-size: 15px; }
+.eatlog-ai-queue-summary-grid button { margin-inline-start: auto; width: auto; min-height: 32px; padding: 4px 10px; border-radius: 8px; border: 1px solid #bed0e3; background: white; color: #14395b; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.eatlog-ai-queue-summary-grid button:hover { background: #e1edfb; }
 .eatlog-ai-queue-entry {
     display: grid;
     gap: 5px;
@@ -1118,8 +1172,12 @@
 
 .eatlog-ai-queue-line { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-width: 0; }
 .eatlog-ai-queue-line strong { min-width: 0; font-size: 13px; font-weight: 750; overflow-wrap: anywhere; }
-.eatlog-ai-queue-secondary { color: var(--ai-muted); font-size: 11px; }
-.eatlog-ai-queue-secondary span { min-width: 0; }
+.eatlog-ai-queue-body { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
+.eatlog-ai-queue-body dl { flex: 1 1 480px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(90px, 100%), 1fr)); gap: 8px; margin: 0; }
+.eatlog-ai-queue-body dt { color: var(--ai-muted); font-size: 12px; }
+.eatlog-ai-queue-body dd { margin: 2px 0 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+@container (max-width: 630px) {
+}
 .eatlog-ai-call-disabled { flex: none; width: auto; min-height: 34px; padding: 4px 9px; border: 1px solid #c9d2da; border-radius: 7px; color: #7a8996; background: #f4f6f8; font: inherit; font-weight: 700; cursor: not-allowed; }
 .eatlog-ai-list-footer { display: grid; justify-items: center; gap: 4px; margin-top: 6px; }
 .eatlog-ai-list-footer small { color: var(--ai-muted); font-size: 12px; }
@@ -1260,7 +1318,6 @@
   .eatlog-chat-resize[data-edge$="w"] { left:0; }
   .eatlog-chat-resize[data-edge="nw"], .eatlog-chat-resize[data-edge="se"] { width:14px;height:14px;cursor:nwse-resize; }
   .eatlog-chat-resize[data-edge="sw"], .eatlog-chat-resize[data-edge="ne"] { width:14px;height:14px;cursor:nesw-resize; }
-  .eatlog-chat-resize[data-edge="se"]::after { content:'';position:absolute;right:4px;bottom:4px;width:6px;height:6px;border-right:2px solid #8191a0;border-bottom:2px solid #8191a0; }
 }
 @media (min-width:600px) and (pointer:coarse) {
   .eatlog-chat-resize[data-edge="se"] { width:28px;height:28px; }
@@ -1442,4 +1499,66 @@
   min-height: 44px;
   border-radius: 12px;
   font-weight: 600;
+}
+
+/* Merchant seat snapshot uses the POS state colors without payment or guest details. */
+.eatlog-ai-seats { container-type: inline-size; }
+.eatlog-ai-seats [data-seat="paid"] { --dot: #146642; --fill: #dcf2e3; }
+.eatlog-ai-seats [data-seat="empty"],
+.eatlog-ai-seats [data-seat="free"] { --dot: #16805c; --fill: #effaf4; }
+.eatlog-ai-seats [data-seat="occupied"] { --dot: #245b99; --fill: #d7e7ff; }
+.eatlog-ai-seats [data-seat="reserved"],
+.eatlog-ai-seats [data-seat="reservation_hold"] { --dot: #af510d; --fill: #fce2cd; }
+.eatlog-ai-seats [data-seat="held"],
+.eatlog-ai-seats [data-seat="waitlist_hold"] { --dot: #906300; --fill: #fff0cb; }
+.eatlog-ai-seats [data-seat="restricted"] { --dot: #b53948; --fill: #fce8ec; }
+.eatlog-ai-seats [data-seat="unknown"] { --dot: #54687d; --fill: #edf1f5; }
+.eatlog-ai-seats header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.eatlog-ai-seats header strong { font-size: 15px; }
+.eatlog-ai-seats header small, .eatlog-ai-seats > strong span, .eatlog-ai-floor-switch strong span { font-size: 12px; font-weight: 500; color: var(--ai-muted); }
+.eatlog-ai-queue-summary { margin-top: 8px; font-size: 14px; }
+.eatlog-ai-seats dl {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    background: #f5f8fc;
+    border-radius: 10px;
+    margin: 12px 0 16px;
+    padding: 12px 0;
+    row-gap: 14px;
+}
+.eatlog-ai-seats dl div { text-align: center; border-inline-start: 1px solid var(--ai-line); }
+.eatlog-ai-seats dl div:first-child { border: 0; }
+.eatlog-ai-seats dt { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.eatlog-ai-seats dt::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+.eatlog-ai-seats dd { margin: 3px 0 0; font-weight: 750; font-size: 20px; line-height: 1.2; }
+.eatlog-ai-seats .eatlog-ai-paged-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.eatlog-ai-seats .eatlog-ai-paged-list > :is(.eatlog-ai-list-footer, small) { grid-column: 1 / -1; }
+.eatlog-ai-seat-tile {
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 3px;
+    padding: 12px 4px;
+    background: var(--fill);
+    border: 1px solid color-mix(in srgb, var(--dot) 25%, white);
+    border-radius: 10px;
+    text-align: center;
+}
+.eatlog-ai-floor { --map: block; --list: none; }
+.eatlog-ai-floor[data-layout="list"] { --map: none; --list: block; }
+.eatlog-ai-floor-switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+.eatlog-ai-floor-switch button { cursor: pointer; font: inherit; font-size: 13px; font-weight: 650; background: white; color: #14395b; border: 1px solid #bed0e3; border-radius: 8px; padding: 6px 12px; }
+.eatlog-ai-floor-map, .eatlog-ai-floor .show-list { display: var(--map); }
+.eatlog-ai-floor-list, .eatlog-ai-floor .show-map { display: var(--list); }
+.eatlog-ai-floor-map { padding: 12px; overflow: clip; border-radius: 12px; background: #f7f9fc; border: 1px solid var(--ai-line); }
+.eatlog-ai-floor-table { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; background: var(--fill); border: 1px solid #8ca6c1; }
+.eatlog-ai-floor-table > div { min-width: 0; max-width: 100%; }
+.eatlog-ai-floor-table strong, .eatlog-ai-floor-table span { display: block; font-size: clamp(8px, 21cqw, 14px); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eatlog-ai-floor-table span { font-size: clamp(7px, 18cqw, 12px); color: var(--dot); }
+.eatlog-ai-seat-tile strong { font-size: 14px; }
+.eatlog-ai-seat-tile span { color: var(--dot); font-weight: 600; }
+@container (max-width: 560px) {
+    .eatlog-ai-seats dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .eatlog-ai-seats dl div:nth-child(4) { border: 0; }
+    .eatlog-ai-seats .eatlog-ai-paged-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

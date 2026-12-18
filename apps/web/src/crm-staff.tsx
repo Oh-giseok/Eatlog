@@ -35,6 +35,31 @@ const label = (code: string) => roles.find(role => role.code === code)?.label ??
 const activePermissions = (item: Staff) => Object.keys(item.permissions).filter(key => item.permissions[key]);
 const dateTime = (value: string) => new Date(value).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+// This local filter never posts a staff name back to chat or to an AI provider.
+export function StaffRosterCard({ rows }: { rows: Record<string, unknown>[] }) {
+  const [query, setQuery] = React.useState('');
+  const [limit, setLimit] = React.useState(5);
+  const matches = rows.filter(row => String(row.display_name).toLowerCase().includes(query.trim().toLowerCase()));
+  return <section className="eatlog-ai-read-card">
+    <strong>현재 직원 명단 · {rows.length}명</strong>
+    <TextField size="small" fullWidth label="직원 이름 검색" autoComplete="off" value={query}
+      onChange={event => { setQuery(event.target.value); setLimit(5); }} />
+    {matches.slice(0, limit).map((row, i) => {
+      const permissions = Array.isArray(row.permissions) ? row.permissions : [];
+      const allowed = permissionGroups.flatMap(group => group.items.filter(([code]) => permissions.includes(code)).map(([, title]) => title));
+      return <Box component="details" key={i} sx={{ bgcolor: 'action.hover', borderRadius: 2, p: 1.5 }}>
+        <Box component="summary" sx={{ cursor: 'pointer', overflowWrap: 'anywhere' }}>
+          <b>{String(row.display_name)}</b> · {label(String(row.role_code))}
+        </Box>
+        <Typography variant="body2" sx={{ mt: 1 }}>재직 중 · {row.role_code === 'owner' ? '점주 권한' :
+          allowed.length ? allowed.join(' · ') : '부여된 업무 권한 없음'}</Typography>
+      </Box>;
+    })}
+    {!matches.length && <small>일치하는 직원이 없습니다.</small>}
+    {matches.length > limit && <Button onClick={() => setLimit(n => n + 5)}>더 보기 ({limit}/{matches.length})</Button>}
+  </section>;
+}
+
 function AccessFields({ value, onChange }: { value: Access; onChange: (value: Access) => void }) {
   return <Stack gap={2}>
     <TextField select size="small" label="직원 역할" value={value.role_code} onChange={event => onChange({ ...value, role_code: event.target.value as Role })} sx={{ maxWidth: 240 }}>

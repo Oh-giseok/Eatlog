@@ -74,12 +74,12 @@ export const sendAiMessage = (sessionId: string, message: string, requestKey: st
   });
 
 export async function streamAiMessage(sessionId: string, message: string, requestKey: string, answerMode: AnswerMode,
-  onProgress: (event: AiProgress) => void, signal?: AbortSignal, screenContext?: AiScreenContext, form?: AiForm, reportChoiceMessageId?: string): Promise<AiAnswer> {
+  onProgress: (event: AiProgress) => void, signal?: AbortSignal, screenContext?: AiScreenContext, form?: AiForm, reportChoiceMessageId?: string, queueList?: 'waiting' | 'called'): Promise<AiAnswer> {
   let response: Response;
   try {
     response = await fetch(`/api/ai/sessions/${encodeURIComponent(sessionId)}/messages/stream`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, signal,
-      body: JSON.stringify({ request_key: requestKey, message, answer_mode: answerMode, screen_context: screenContext, form, report_choice_message_id:reportChoiceMessageId }),
+      body: JSON.stringify({ request_key: requestKey, message, answer_mode: answerMode, screen_context: screenContext, form, report_choice_message_id:reportChoiceMessageId, queue_list:queueList }),
     });
   } catch { throw new AiApiError(0, 'NETWORK_ERROR'); }
   if (!response.ok || !response.body) throw new AiApiError(response.status, `HTTP_${response.status}`);

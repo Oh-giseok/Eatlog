@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, Typography } from '@mui/material';
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
 import { AiApiError, aiSessionKey, type AiScreenContext, type AiMessage, type AiMode, type AiProgress, type AiSession, type AnswerMode, type StoreCard, createAiSession, listAiMessages, listAiSessions, readAiMerchantPage, streamAiMessage } from './ai-chat-client';
@@ -36,52 +36,12 @@ const modeIcons = { auto: 'sparkle', analysis: 'chart', strategy: 'target', crea
 type MerchantMode = keyof typeof merchantModes;
 
 type BookingSelection = { kind: 'reservation' | 'waitlist'; id: string };
-type Attempt = { reportChoiceMessageId?: string; form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
+type Attempt = { queueList?: 'waiting' | 'called'; reportChoiceMessageId?: string; form?: import('./ai-chat-client').AiForm; sentAt?:string; selection?: AiScreenContext; customerRef?: string; booking?: BookingSelection; message: string; key: string; answerMode: AnswerMode };
 function customerSelection(view: {kind: string}) {
   const record = view as {selected?: boolean; data?: {customer_ref?: unknown}; customer_ref?: unknown};
   const ref = view.kind === 'store_customer' && record.selected ? record.data?.customer_ref : record.customer_ref;
   return typeof ref === 'string' ? ref : null;
 }
-const changesCustomer = (message: string) => {
-  if (/다른\s*고객/.test(message)) return true;
-  if (/^[가-힣]{2,5}$/.test(message.trim()) && !/^(언제야|몇번이야|얼마야|다시해줘|그고객)$/.test(message.trim())) return true;
-  const match = message.match(/([가-힣]{2,5})\s*고객/);
-  return Boolean(match && !['선택한', '해당', '고른', '현재', '저희', '우리'].includes(match[1]));
-};
-
-// Search stays in the authorized CRM read endpoint. Never put the lookup text
-// in a model message, retry payload, chat transcript or browser storage.
-function CustomerLookup({ sessionId, onSelect, onEdit }: {
-  sessionId: string; onSelect: (ref: string) => void; onEdit: () => void;
-}) {
-  const [name, setName] = React.useState('');
-  const [view, setView] = React.useState<Awaited<ReturnType<typeof readAiMerchantPage>>>();
-  const [pending, setPending] = React.useState(false);
-  const [warning, setWarning] = React.useState('');
-  const search = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (pending || name.trim().length < 2) return;
-    setWarning(''); setPending(true); setView(undefined);
-    try {
-      setView(await readAiMerchantPage(sessionId, 'store_customer_name_candidates', 0, { name: name.trim() }));
-    } catch (err) {
-      setWarning(err instanceof AiApiError && err.status === 403
-        ? '이 매장의 고객 조회 권한이 없어요.' : '고객을 조회하지 못했어요. 이름을 확인해 주세요.');
-    } finally { setPending(false); }
-  };
-  return <Stack spacing={1}>
-    <Stack component="form" direction="row" spacing={1} onSubmit={search}>
-      <TextField label="CRM 고객 이름" slotProps={{ htmlInput: { maxLength: 80 } }} size="small" fullWidth autoComplete="off" value={name}
-        disabled={pending} onChange={event => { setName(event.target.value); setView(undefined); setWarning(''); }} />
-      <Button type="submit" variant="outlined" disabled={pending || name.trim().length < 2 || name.length > 80}>조회</Button>
-    </Stack>
-    {warning && <span role="alert">{warning}</span>}
-    {view && <MerchantReadView view={view} onSelectCustomer={onSelect}
-      loadPage={(kind, offset, options) => readAiMerchantPage(sessionId, kind, offset, options)} />}
-    <Button variant="outlined" onClick={onEdit}>질문 수정하기</Button>
-  </Stack>;
-}
-
 function RetryIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.5 6" /><path d="M20 4v7h-7" /></svg>;
 }
@@ -92,7 +52,7 @@ const merchantPages = ['dashboard', 'crm_customers', 'crm_reservations', 'crm_wa
 type MerchantPage = typeof merchantPages[number];
 const merchantCardPage: Record<string, MerchantPage> = {
   get_own_store_operations: 'crm_settings', store_current_policy: 'crm_settings', store_menu_settings: 'crm_settings',
-  store_pos_menu: 'crm_settings', store_layout_overview: 'crm_settings', store_current_seats: 'crm_settings',
+  store_pos_menu: 'crm_settings', store_layout_overview: 'crm_settings', store_current_seats: 'crm_pos',
   store_today_operations: 'dashboard', store_visit_summary: 'crm_sales', store_customer_overview: 'crm_customers',
   store_customer_attributed_payments: 'crm_customers',
   store_reservations: 'crm_reservations', store_reservation: 'crm_reservations', store_operations_report: 'crm_sales',
@@ -115,6 +75,56 @@ const merchantCardPage: Record<string, MerchantPage> = {
 };
 const merchantPageLabels: Record<MerchantPage, string> = { dashboard: '대시보드', crm_customers: '고객 CRM', crm_reservations: '예약 관리', crm_waitlist: '웨이팅 관리', crm_visits: '방문 관리', crm_sales: '분석 리포트', crm_settings: '매장 설정', crm_complaints: '불편 접수', crm_reviews: '리뷰', crm_staff: '직원 관리', crm_campaigns: '이벤트·쿠폰', crm_pos: 'POS' };
 
+// Keep native mouse selection active while the pointer rests at the edge of the log.
+function trackTextDrag(log: HTMLDivElement) {
+  let frame = 0;
+  let x = 0, y = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    log.classList.remove('is-selecting');
+    window.removeEventListener('mousemove', move);
+    window.removeEventListener('mouseup', stop);
+    window.removeEventListener('blur', stop);
+  };
+  const scroll = () => {
+    frame = 0;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !log.contains(selection.anchorNode)) return;
+    const box = log.getBoundingClientRect();
+    const edge = Math.min(36, box.height / 4);
+    const distance = y - Math.max(box.top + edge, Math.min(y, box.bottom - edge));
+    if (!distance) return;
+    const before = log.scrollTop;
+    log.scrollTop += Math.sign(distance) * Math.min(10, Math.ceil(Math.abs(distance) / 4));
+    if (before === log.scrollTop) return;
+    const caret = document.caretPositionFromPoint?.(
+      Math.max(box.left + 6, Math.min(x, box.right - 12)),
+      Math.max(box.top + 4, Math.min(y, box.bottom - 4)),
+    );
+    if (caret && log.contains(caret.offsetNode)) selection.extend(caret.offsetNode, caret.offset);
+    frame = requestAnimationFrame(scroll);
+  };
+  const move = (event: MouseEvent) => {
+    if (!(event.buttons & 1)) return stop();
+    x = event.clientX;
+    y = event.clientY;
+    if (!frame) frame = requestAnimationFrame(scroll);
+  };
+  const start = (event: MouseEvent) => {
+    if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button, input, textarea, select, a, [draggable=true]'))) return;
+    log.classList.add('is-selecting');
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', stop);
+    window.addEventListener('blur', stop);
+  };
+  log.addEventListener('mousedown', start);
+  return () => {
+    stop();
+    log.removeEventListener('mousedown', start);
+  };
+}
+
 export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, onLogin, onStoreNavigate, onCustomerNavigate, onMerchantNavigate, screenPage = 'dashboard', workspace = false, sessionRequest, onTurnComplete, onSessionStateChange, externalBusy = false }: { mode: AiMode; storeId?: string | null; accountId: string; newChatRequest?: number; onLogin?: () => void; onStoreNavigate?: (id: string, page: 'detail' | 'reservation') => void; onCustomerNavigate?: (page: 'history' | 'notifications' | 'support' | 'booking-list') => void; onMerchantNavigate?: (page: MerchantPage) => void; screenPage?: MerchantPage; workspace?: boolean; sessionRequest?: { id: string }; onSessionStateChange?: (state: { accountId: string; storeId: string | null; id: string | null; title: string | null; messageCount: number; busy: boolean; loading: boolean }) => void; onTurnComplete?: () => void; externalBusy?: boolean }) {
   const [session, setSession] = React.useState<AiSession | null>(null);
   const [messages, setMessages] = React.useState<AiMessage[]>([]);
@@ -127,10 +137,15 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   const [panelOpen, setPanelOpen] = React.useState(false);
   const suggestionsRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
-    if (!panelOpen || mode !== 'customer') return;
+    if (!panelOpen) return;
     const outside = (event: Event) => {
       if (event.target instanceof Element && event.target.closest('.eatlog-ai-plus')) return;
-      if (suggestionsRef.current && !event.composedPath().includes(suggestionsRef.current)) setPanelOpen(false);
+      const panel = suggestionsRef.current;
+      if (!panel) return;
+      if (!event.composedPath().includes(panel) ||
+          (mode === 'merchant' && event.type === 'click' && event.target instanceof Element && !event.target.closest('button'))) {
+        setPanelOpen(false);
+      }
     };
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setPanelOpen(false); };
     document.addEventListener('pointerdown', outside, true);
@@ -148,7 +163,23 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   const [selectedCustomerRef, setSelectedCustomerRef] = React.useState<string | null>(null);
   const [refresh, setRefresh] = React.useState(0);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (scrollRef.current) return trackTextDrag(scrollRef.current);
+  }, [workspace, session?.id]);
   const nearBottom = React.useRef(true);
+  const [showJump, setShowJump] = React.useState(false);
+  const updateScrollPosition = React.useCallback(() => {
+    const log = scrollRef.current;
+    if (!log) return;
+    nearBottom.current = log.scrollHeight - log.scrollTop - log.clientHeight < 75;
+    setShowJump(!nearBottom.current);
+  }, []);
+  const jumpToLatest = () => {
+    const log = scrollRef.current;
+    if (!log) return;
+    log.scrollTo({ top: log.scrollHeight, behavior: 'instant' });
+    updateScrollPosition();
+  };
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   const generation = React.useRef(0);
   const abortRef = React.useRef<AbortController | null>(null);
@@ -172,6 +203,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     setSession(null); setMessages([]); setAttempt(null); setInput(''); setError(null); setSelectedStore(null); setSelectedCustomerRef(null); setBooking(undefined);
     setLoading(true); setPanelOpen(false);
     nearBottom.current = true;
+    setShowJump(false);
     (async () => {
       try {
         if (sessionRequest) {
@@ -214,7 +246,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
 
   React.useLayoutEffect(() => {
     const log = scrollRef.current;
-    if (log && nearBottom.current) log.scrollTo({ top: log.scrollHeight, behavior: busy ? 'instant' : 'smooth' });
+    if (log && nearBottom.current && !log.classList.contains('is-selecting')) log.scrollTo({ top: log.scrollHeight, behavior: busy ? 'instant' : 'smooth' });
   }, [messages, attempt, busy, progress, error]);
   React.useLayoutEffect(() => { if (inputRef.current) { inputRef.current.style.height = '48px'; const height = Math.min(Math.max(inputRef.current.scrollHeight, 48), 120); inputRef.current.style.height = `${height}px`; inputRef.current.style.overflowY = height >= 120 ? 'auto' : 'hidden'; } }, [input]);
 
@@ -242,8 +274,8 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
           return [...current, event];
         });
       }, controller.signal, mode === 'merchant' ? { page: merchantPages.includes(screenPage) && !['crm_settings', 'crm_complaints'].includes(screenPage) ? screenPage : 'dashboard', selected_store_id: storeId ?? undefined,
-        selected_customer_ref: pending.customerRef ?? (pending.booking || changesCustomer(pending.message) ? undefined : selectedCustomerRef ?? undefined),
-        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : pending.selection ?? (selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined), pending.form, pending.reportChoiceMessageId);
+        selected_customer_ref: pending.customerRef ?? (pending.booking || pending.queueList ? undefined : selectedCustomerRef ?? undefined),
+        selected_booking_ref: pending.booking?.id, selected_booking_kind: pending.booking?.kind } : pending.selection ?? (selectedStore ? { page: 'store_detail', selected_store_id: selectedStore.id } : undefined), pending.form, pending.reportChoiceMessageId, pending.queueList);
       posted = true;
       if (generation.current !== currentGeneration) return;
       const history = await listAiMessages(current.id);
@@ -280,9 +312,8 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     event.preventDefault();
     const message = input.trim();
     if (!message || message.length > 2000 || busyRef.current || loading || externalBusy || attempt) return;
-    if (changesCustomer(message)) { setSelectedCustomerRef(null); setBooking(undefined); }
     setInput('');
-    void send({ message, key: crypto.randomUUID(), answerMode: selectedMode, booking: changesCustomer(message) ? undefined : booking });
+    void send({ message, key: crypto.randomUUID(), answerMode: selectedMode, booking });
   };
 
   const chooseExample = (example: string) => {
@@ -298,6 +329,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
   };
   const selectCustomer = (ref: string) => {
     if (busyRef.current || loading || externalBusy) return;
+    if (clarify) setInput('');
     setBooking(undefined); setSelectedCustomerRef(ref);
     void send({ message: '선택한 고객 상세 보여줘', key: crypto.randomUUID(), answerMode: selectedMode, customerRef: ref });
   };
@@ -308,7 +340,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
     : ['안녕하세요! 오늘의 매장 운영을 도와드릴게요.', '예약, 웨이팅, 고객관리에 필요한 정보를 편하게 물어보세요.'];
 
   const conversation = <section className="eatlog-ai-chat" data-ai-mode={mode} aria-label={mode === 'customer' ? '고객 AI 대화' : '매장 AI 대화'}>
-    <div ref={scrollRef} className="eatlog-ai-messages" role="log" aria-label="AI 대화" aria-live="polite" onScroll={() => { const element = scrollRef.current; if (element) nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 75; }}>
+    <div ref={scrollRef} className="eatlog-ai-messages" role="log" aria-label="AI 대화" aria-live="polite" onScroll={updateScrollPosition}>
       {!loading && !messages.length && !attempt && !blocked && <div className="eatlog-ai-row eatlog-ai-row-assistant">
         <Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble">{intro[0]}<br /><span className="eatlog-ai-subtext">{intro[1]}</span></div></div>
       </div>}
@@ -355,10 +387,16 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             <MissingConditions key={i} inputs={(v as Record<string,unknown>).inputs} fill={chooseExample}/> : null)}
           {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['missing_conditions','place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView formMessage={view.kind==='my_reviewable_visits' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy || (view.kind.startsWith("reservation_") && item !== messages[messages.length - 1]) ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
           {mode === 'merchant' && item.role === 'assistant' && item.read_views && <MerchantResults views={item.read_views.filter(v=>v.kind!=='missing_conditions')} render={(view,i,views)=><React.Fragment key={i}>
-            <MerchantReadView answer={item.content} formMessage={view.kind==='store_phone_booking_form' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} sessionId={session?.id} onPrepareForm={index===messages.length-1 ? prepareForm : undefined} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={selectCustomer} onSelectBooking={(kind, id) => {
+            <MerchantReadView onQueueList={status => {
+              if (busyRef.current || loading || externalBusy || attempt) return;
+              setSelectedCustomerRef(null); setBooking(undefined);
+              void send({message: status === 'waiting' ? '대기 목록 보기' : '호출 목록 보기',
+                queueList: status, key: crypto.randomUUID(), answerMode: selectedMode});
+            }} answer={item.content} formMessage={view.kind==='store_phone_booking_form' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} sessionId={session?.id} onPrepareForm={index===messages.length-1 ? prepareForm : undefined} view={view} loadPage={session ? (kind, offset, options) => readAiMerchantPage(session.id, kind, offset, options) : undefined} onSelectCustomer={selectCustomer} onSelectBooking={(kind, id) => {
             if (busyRef.current || loading || externalBusy) return;
+            if (clarify) setInput('');
             setSelectedCustomerRef(null); setBooking({ kind, id });
-            void send({ message: view.kind==='store_recall_candidates' ? '선택한 웨이팅 팀의 재호출을 준비해 주세요.' : `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
+            void send({ message: `선택한 ${kind === 'reservation' ? '예약' : '웨이팅'} 상세 보여줘`, key: crypto.randomUUID(), answerMode: selectedMode, booking: { kind, id } });
           }} />{onMerchantNavigate && merchantCardPage[view.kind] && !views.slice(0, i).some(other => merchantCardPage[other.kind] === merchantCardPage[view.kind]) && <button type="button" className="eatlog-ai-read-link eatlog-ai-open-screen" onClick={() => onMerchantNavigate(merchantCardPage[view.kind])}>{merchantPageLabels[merchantCardPage[view.kind]]} 화면 열기</button>}</React.Fragment>} />}
           {mode === 'merchant' && item.role === 'assistant' && item.ui_actions?.filter((action, i, actions) =>
             action.action === 'open_page' && !action.store_id && merchantPages.includes(action.page as MerchantPage) &&
@@ -370,12 +408,13 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       {busy && progress.length > 0 && <ChatProgress progress={progress}/>}
       {clarify && session && <div className="eatlog-ai-row eatlog-ai-row-assistant">
         <Avatar /><div className="eatlog-ai-response">
-          <div className="eatlog-ai-bubble" role="status">이름일 수 있는 표현이 있어 AI에 보내지 않았어요.
-            특정 고객이라면 아래에서 이름을 조회한 뒤 선택하세요. 일반 상담은 이름 없이 질문을 수정해 주세요.
-            예를 들어 “고객 반응과 재고를 함께 분석해 줘”처럼 작성할 수 있어요.</div>
-          <CustomerLookup key={session.id} sessionId={session.id}
-            onSelect={ref => { setInput(''); selectCustomer(ref); }}
-            onEdit={() => { setError(null); inputRef.current?.focus(); }} />
+          <div className="eatlog-ai-bubble" role="status">
+            {messages.at(-1)?.read_views?.some(v => v.kind === 'store_active_waitlist' || v.kind === 'store_waitlist')
+              ? '웨이팅은 자동으로 호출됩니다. 고객 이름 대신 대기번호로 상태를 확인해 주세요.'
+              : messages.at(-1)?.read_views?.some(v => v.kind === 'store_today_reservation_people' || v.kind === 'store_reservations')
+              ? '이름만으로 예약을 특정할 수 없어요. 위 목록에서 예약 시간과 인원을 확인하고 해당 예약을 선택해 주세요.'
+              : '개인정보 보호를 위해 전송을 보류했어요. 이름 대신 예약 목록이나 고객 목록에서 선택해 주세요.'}
+          </div>
         </div>
       </div>}
       {error && !clarify && <div className="eatlog-ai-row eatlog-ai-row-assistant" role="alert"><Avatar /><div className="eatlog-ai-response"><span className="eatlog-ai-name">EatLog AI</span><div className="eatlog-ai-bubble eatlog-ai-error">
@@ -386,6 +425,15 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       </div></div></div>}
     </div>
 
+    {showJump && <div className="eatlog-ai-jump-anchor">
+      <button type="button" className="eatlog-ai-jump" aria-label="최신 메시지로 이동" title="최신 메시지로 이동"
+        onClick={jumpToLatest}>
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v16m-7-7 7 7 7-7" />
+        </svg>
+      </button>
+    </div>}
     <div className="eatlog-ai-composer-area">
       {!workspace && !panelOpen && <div className={mode === 'merchant' ? 'eatlog-ai-mode-row' : undefined}><button type="button" className="eatlog-ai-panel-hint" aria-expanded="false" aria-controls="eatlog-ai-suggestions" onClick={() => setPanelOpen(true)} disabled={Boolean(blocked)}>
         {mode === 'customer' ? '이런 것도 물어볼 수 있어요' : '이런 업무도 도와드릴 수 있어요'} <ChevronIcon size={13} />

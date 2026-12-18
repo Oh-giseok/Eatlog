@@ -153,6 +153,89 @@ PRIOR_EVIDENCE = "read_prior_analysis_evidence"
 PLAN_REPORT = "plan_analysis_report"
 
 
+def _empty_payments(views):
+    """An empty currency collection is not an observed zero, nor a failed read."""
+    for view in views:
+        field = {"store_visit_summary":"paid_totals_by_currency",
+                 "store_recorded_payments":"current"}.get(view.get("kind"))
+        if field and view.get(field) == []:
+            bounds = view.get("period") or view
+            period = {k:bounds[k] for k in ("start","end","start_date","end_date","timezone") if k in bounds}
+            yield {"source":view["kind"], "period":period, "payments":"no_records"}
+
+
+def recent_evidence(history):
+    """One authorized snapshot, attached to its own turn. No raw tool rows or inferred facts."""
+    from . import conversation_reports as reports, report_fields
+    from .tools import MERCHANT_SPECS
+
+    for offset, turn in enumerate(reversed(history or []), 1):
+        if turn.get("role") != "assistant":
+            continue
+        views = turn.get("read_views") or []
+        if turn.get("confirmations") or turn.get("has_approval"):
+            break
+        if not views:
+            if turn.get("tools_used") or turn.get("report_context"):
+                break
+            continue
+        kinds = {v.get("kind") for v in views}
+        used = turn.get("tools_used") or []
+        if not turn.get("created_at") or (kinds | set(used)) & report_fields.PRIVATE_TOOLS:
+            break
+        try:
+            material = reports.evidence([turn])
+        except (KeyError, TypeError, ValueError, IndexError):
+            # Legacy/incomplete cards must not make the following turn unusable.
+            break
+        entry = material["conversation"][0]
+        data = {}
+        missing = list(_empty_payments(views))
+        if missing:
+            data["empty"] = missing
+        groups = {}
+        metrics = [m for m in material["metrics"] if not m["conflict"]]
+        for m in metrics[:12]:
+            context = {k:m[k] for k in ("source","period","period_role","classification","timezone") if m.get(k)}
+            if m["classification"] != "actual" or m["field"].startswith("catalog:"):
+                context["basis"] = m["basis"][:140]
+            group = groups.setdefault(json.dumps(context,sort_keys=True), {**context,"values":[]})
+            group["values"].append([m["name"][:80],m["value"],m["unit"]])
+        if groups:
+            data["metrics"] = list(groups.values())
+            if len(metrics) > 12:
+                data["more_metrics"] = True
+        for key in ("selected_action","decision_goal","catalog_notes"):
+            if entry.get(key):
+                data[key] = entry[key]
+        if "decision_options" in kinds:
+            from . import business_decision, presentation
+            from typing import get_args
+            trace = (turn.get("_slots") or {}).get("analysis_trace") or {}
+            if advice := presentation.price_decision_codes(trace.get("final_assessment")):
+                data["prior_price_advice"] = advice
+            if trace.get("model_reported_review_use") in presentation.REVIEW_USE:
+                data["model_reported_review_use"] = trace["model_reported_review_use"]
+            focus = [lens for lens in trace.get("economic_focus", []) if lens in get_args(business_decision.Lens)]
+            if focus:
+                data["economic_focus"] = focus
+            for view in views:
+                if view.get("kind") == "decision_options" and entry.get("selected_action"):
+                    for selected, option in business_decision.owner_options(view):
+                        if selected and option.get("action") == entry["selected_action"]:
+                            data["trial_conditions"] = {k:reports.clean(option[k])[:120] for k in
+                                ("cost_or_risk","measure","stop_condition") if option.get(k)}
+                            break
+        if material["sources"]:
+            data["source_count"] = len(material["sources"])
+        if not data:
+            break
+        data.update(recorded_at=str(turn["created_at"]), historical=True)
+        data["reads"] = list(dict.fromkeys(t for t in used if t in MERCHANT_SPECS))[:6]
+        return offset, data
+    return None
+
+
 def prior_evidence(history, kind):
     """Select recent, authorized projections; never return a raw tool response."""
     from . import conversation_reports as reports
@@ -172,8 +255,9 @@ def prior_evidence(history, kind):
                 rows.extend({k:s[k] for k in ("title","url","published_date","retrieved_at","recorded_at","excerpt") if k in s}
                             for s in material["sources"])
             else:
+                rows.extend({"recorded_at":stamp, **item} for item in _empty_payments(turn.get("read_views") or []))
                 rows.extend({k:m[k] for k in ("name","exact_value","value","unit","period","basis","source","recorded_at") if k in m}
-                            for m in material["metrics"])
+                            for m in material["metrics"] if not m["conflict"])
         if rows:
             break
     return {"status":"ok" if rows else "no_results", "historical":True, "entries":rows[:16], "more_results":len(rows)>16}

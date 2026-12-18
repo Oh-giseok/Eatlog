@@ -25,7 +25,7 @@ class Market(unittest.TestCase):
         self.exercise(False,False,valuation=("raise","라떼 가격을 인상할까?"),history=[],save=True)
 
     def exercise(self, public, specialist, ranking=False, structured=False, adaptive=False, valuation=None, history=None, save=False):
-        inputs, queries, reviews = [], [], []
+        inputs, queries, reviews, appraisals = [], [], [], []
         request = dict(goal="수익",proposal="가격 인상" if structured=="challenge" else "가격 변경",menu_name="라떼",market_basis="local_offer",
                        alternatives=[dict(action="구성 변경",benefit_hypothesis="만족도",
                        cost_or_risk="고정비",measure="재구매 고객 유지",stop_condition="공헌이익 감소")])
@@ -68,6 +68,16 @@ class Market(unittest.TestCase):
                 call=dict(type="function_call",name=harness.PLAN_REPORT,call_id="file",
                           arguments=json.dumps(dict(target="current_analysis",selection="explicit",formats=["pdf"])))
                 return httpx.Response(200,json=dict(status="completed",output=[call]))
+            if body.get("text",{}).get("format",{}).get("name")=="initial_appraisal":
+                self.assertNotIn("Treat unit as a hypothesis",body["instructions"])
+                self.assertNotIn("unit_hypothesis",str(body["text"]))
+                self.assertIn("offer_type",body["text"]["format"]["schema"]["properties"])
+                appraisals.append(body)
+                self.assertEqual(len(inputs),2)
+                self.assertEqual(body["tools"],[])
+                self.assertIn("economic_analysis",str(body["input"]))
+                return httpx.Response(200,json=dict(status="completed",output=[dict(type="message",
+                    content=[dict(type="output_text",text=json.dumps(spec.APPRAISAL))])]))
             inputs.append(body)
             if len(inputs)==1:
                 if save:
@@ -127,10 +137,20 @@ class Market(unittest.TestCase):
             self.assertEqual(result["analysis_text"],result["answer"])
         self.assertEqual(len(reviews), 3 if adaptive and public else 1)
         self.assertEqual(len(inputs),3)
+        for body in inputs[1:]:
+            self.assertNotIn("If the unit is uncertain",body["instructions"])
+            self.assertNotIn("If the unit is unknown",body["instructions"])
+        self.assertLessEqual(len(appraisals),1)
+        self.assertEqual(len(appraisals),int(result["_slots"]["analysis_trace"]["appraisal_status"]=="accepted"))
+        if appraisals:
+            self.assertIn("initial_appraisal",str(inputs[-1]["input"]))
+            self.assertIn("initial_appraisal",str(reviews[-1]))
         brief=json.loads(inputs[1]["input"][-1]["output"])
         self.assertEqual(len(brief["economic_analysis"]),8)
-        self.assertNotIn("result",str(brief["economic_analysis"]))
-        self.assertNotIn("registered_price",brief["verified_facts"])
+        # The planning model retains evidence. Public queries and specialist inputs
+        # below must still exclude the store price, identity and private address.
+        self.assertTrue(all("result" in stage for stage in brief["economic_analysis"]))
+        self.assertEqual(brief["verified_facts"]["registered_price"], "9000")
         self.assertEqual(len(queries),2 if public else 1,queries)
         self.assertTrue(all("수원" in q and "라떼" in q for q in queries))
         for private in ("9000","비공개주소","자사식당"):

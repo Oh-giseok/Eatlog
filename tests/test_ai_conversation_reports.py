@@ -27,6 +27,43 @@ def sample():
 
 
 class ReportFiles(TestCase):
+    def test_title_keeps_requested_metric_after_summary(self):
+        import httpx
+        period = {"start_date":"2026-12-12","end_date":"2026-12-18"}
+        view = dict(kind="store_recorded_payments", period=period,
+                    current=[dict(currency="KRW",paid_amount="880000",refund_amount="0",net_amount="880000")],
+                    previous=[dict(currency="KRW",paid_amount="1230000",refund_amount="160000",net_amount="1070000")],
+                    previous_start="2026-12-05",previous_end="2026-12-11")
+        material = reports.evidence([
+            dict(role="user",content="매출분석",created_at="2026-12-18"),
+            dict(role="assistant",content="순액은 감소했습니다. 방문 건수와 결제 기준은 다릅니다.",
+                 read_views=[view],created_at="2026-12-18"),
+            dict(role="user",content="짧게 설명해봐",created_at="2026-12-18"),
+            dict(role="assistant",content="매출이 줄었습니다.",created_at="2026-12-18")])
+        report = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material,use_saved_evidence=True)
+        with patch.dict(reports.os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
+                reports.httpx,"post") as post:
+            for title in ("가상 POS 결제 기록과 방문 건수의 구분","매출 감소와 직전 기간 실적 비교"):
+                post.return_value = httpx.Response(200,request=httpx.Request("POST","https://example.org"),
+                    json={"status":"completed","output":[{"content":[{"type":"output_text",
+                        "text":json.dumps({"report_title":title})}]}]})
+                result = reports.edition_title(material, report)
+                data = post.call_args.kwargs["json"]["input"]
+                self.assertEqual(json.loads(data)["requested_subjects"],["매출"])
+                self.assertNotIn("짧게 설명해봐",data)
+                self.assertIn("매출",result)
+                self.assertNotIn("방문 건수",result)
+            self.assertEqual(result,title)
+            self.assertEqual(post.call_count,2)
+
+    def test_title_is_validated_as_a_whole(self):
+        material, _ = sample()
+        for bad in ("방문 비교", "방문 비교 분석 보고서?", "인물_aaaaaaa 방문",
+                    "문의 010-0000-0000", "매출 50% 성장 목표", "고객명: 김가상"):
+            self.assertIsNone(reports.checked_title(bad, material, {"percent":30}))
+        title = "방문 추이와 매출 30% 성장 목표"
+        self.assertEqual(reports.checked_title(title, material, {"percent":30}), title)
+
     def test_files_share_grounded_values_and_korean(self):
         material, outline = sample()
         with patch.object(reports, "compose", return_value=outline) as model:
@@ -35,6 +72,7 @@ class ReportFiles(TestCase):
                 results = list(pool.map(lambda _: reports.get_report(*key, material), range(4)))
             self.assertEqual(model.call_count,1)
             report = results[0]
+            self.assertEqual(report["report_title"], outline.report_title)
             changed = {**material, "conversation":material["conversation"]+[{"role":"user","text":"다시 검토"}]}
             reports.get_report(*key,changed)
             self.assertEqual(model.call_count,2)

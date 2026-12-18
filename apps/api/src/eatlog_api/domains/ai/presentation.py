@@ -28,6 +28,17 @@ def response_format(names):
 REVIEW_USE = ("changes_choice", "changes_conditions", "supports", "rejected", "unresolved")
 
 
+PRICE_DECISION = {
+    "buyer_comparison": ("same_product", "substitute", "different", "unclear", "no_sample"),
+    "current_value": ("overpriced", "justified", "underpriced", "uncertain"),
+    "direction": ("lower", "retain", "raise", "redesign", "combine", "replace", "pilot", "withdraw", "other", "defer"),
+}
+
+
+def price_decision_codes(value):
+    return {k:value[k] for k,codes in PRICE_DECISION.items() if value.get(k) in codes} if isinstance(value,dict) else {}
+
+
 def decision_format(names, indices, *, review_price=False, reviewed=False):
     result=response_format(names)
     fmt=result["format"]
@@ -44,9 +55,13 @@ def decision_format(names, indices, *, review_price=False, reviewed=False):
             "description":"How did the strongest specialist objection affect your independent recommendation?"}
         schema["required"].append("review_use")
     if review_price:
-        schema["properties"]["price_assessment"] = {
-            "type":"boolean", "description":"Did answer assess current value per selling unit?"}
-        schema["required"].append("price_assessment")
+        assessment = {"type":"object","additionalProperties":False,"required":list(PRICE_DECISION),
+                      "properties":{k:{"type":"string","enum":list(codes)} for k,codes in PRICE_DECISION.items()},
+                      "description":"Evaluate economic substitutes, current value and immediate advice before choosing "
+                                    "a card. Distinguish what to do now from later conditional tests. Align answer "
+                                    "and recommended action with this immediate direction. Use redesign if no listed action fits."}
+        schema["properties"] = {"price_assessment":assessment, **schema["properties"]}
+        schema["required"].insert(0,"price_assessment")
     return result
 
 
@@ -156,13 +171,13 @@ def clean_decision(value):
     return decision_prose(value) if isinstance(value,str) else value
 
 
-def decision_display(value, boundary, outcome):
-    """Only server-known display labels may disambiguate a bare noun before a role."""
+def decision_display(value, boundary, outcome, *, authored=(), sources=()):
+    """Validate the answer and card together before persistence."""
     from . import report_fields
     labels = {word for label in report_fields.STATUS.values() for word in label.split()}
     if outcome["verified_facts"].get("registered_price") is not None:
         labels.add(outcome["menu_name"])
-    return clean_decision(boundary.display(value, labels=labels))
+    return clean_decision(boundary.display(value, labels=labels, authored=authored, sources=sources))
 
 
 def decision_prose(text):
@@ -201,6 +216,16 @@ def visible(response):
     if names is None:
         return result
     selected = set(names)
+    # Retain the seat snapshot used for a waiting team's call, including
+    # restored turns whose answer omitted the card. Never infer seat states.
+    views = result.get("read_views") or []
+    kinds = {v["kind"] for v in views}
+    if "store_waitlist_entry" in kinds and not result.get("confirmations"):
+        if any(v["kind"] == "store_current_seats" and v.get("status") == "ok" for v in views):
+            selected.add("store_current_seats")
+            selected.discard("store_pos_tables")
+        elif "store_pos_tables" in kinds:
+            selected.add("store_pos_tables")
     show_search = bool(selected & SEARCH_TOOLS)
     result["read_views"] = [v for v in result.get("read_views") or []
                             if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form","campaign_input","missing_conditions","decision_options"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)

@@ -181,7 +181,12 @@ class Advice(unittest.TestCase):
                 self.assertEqual(len(analyses[0]["economic_analysis"]),8)
                 self.assertEqual(analyses[0]["verified_facts"]["catalog_reference"]["own_to_median"],2)
                 self.assertIn("status_quo",analyses[0]["economic_analysis"][-1]["result"])
-                answer=dict(answer=original,option=2,next_step="review",redesign=None,price_assessment=True,display_tools=[])
+                schema = data["text"]["format"]["schema"]
+                self.assertEqual(next(iter(props)), "price_assessment")
+                assessment = dict(buyer_comparison="substitute",current_value="overpriced",direction="redesign")
+                self.assertEqual(set(assessment),set(props["price_assessment"]["required"]))
+                self.assertIn("price_assessment",schema["required"])
+                answer=dict(answer=original,option=2,next_step="review",redesign=None,price_assessment=assessment,display_tools=[])
                 call=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
             return httpx.Response(200,json=dict(status="completed",output=[call]))
 
@@ -214,6 +219,7 @@ class Advice(unittest.TestCase):
             self.assertEqual(trace["model_metrics"],["median","multiple","reference_units"])
             self.assertEqual(trace["display_metrics"],[])  # ambiguous ratio and unscoped hurdle
             self.assertEqual(replay["answer"].split(), (saved.split("\n")[0]+" 기본 상품을 재설계하세요.").split())
+            self.assertEqual(replay["_slots"]["analysis_trace"]["final_assessment"]["direction"],"redesign")
             self.assertEqual(replay["read_views"][0]["catalog_reference"]["median"],4000)
             self.assertEqual(replay["read_views"][0]["catalog_reference"]["own_to_median"],2)
             self.assertEqual(replay["read_views"][0]["reference_stress"]["minimum_units"],"12")
@@ -315,6 +321,7 @@ class Advice(unittest.TestCase):
                         self.assertIn("{{item.registered_price}}="+f"{registered:,}원",schema["properties"]["answer"]["description"])
                         answer=dict(answer=message,option=2,price_assessment=True,redesign=None,display_tools=[],
                                     public_claims=[])
+                        self.assertNotIn("generic_roles",schema["properties"])
                         self.assertEqual(set(answer),set(schema["required"]))
                         if proposal == "alternative":
                             self.assertNotIn("next_step", schema["properties"])

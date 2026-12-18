@@ -6,8 +6,11 @@ from eatlog_api.domains.ai import slots, harness, write_preview, presentation, s
 
 class SlotTests(unittest.TestCase):
     def test_registry_coverage(self):
-        for mode, n, actions in [('customer',23,9),('merchant',44,50)]:
+        for mode, n, actions in [('customer',23,9),('merchant',45,50)]:
             tools=harness.definitions(mode,include_navigation=False)
+            if mode == 'merchant':
+                roster = next(t for t in tools if t['name'] == 'store_staff_summary')
+                self.assertIs(roster['parameters']['properties']['show_roster']['default'], False)
             self.assertEqual(sum(bool(slots.contract(t['parameters'],{})) for t in tools),n)
             for t in tools:
                 turn=slots.Turn([])
@@ -16,11 +19,17 @@ class SlotTests(unittest.TestCase):
             schema=write_preview.definition(mode,include_records=True)['parameters']
             mapping=schema['properties']['request']['discriminator']['mapping']
             self.assertEqual(len(mapping),actions)
+            self.assertEqual("call_reservation" in mapping, mode == "merchant")
+            if mode == "merchant":
+                self.assertNotIn("call_waitlist", mapping)
+                self.assertNotIn("recall_waitlist", mapping)
             for action in mapping:
                 turn=slots.Turn([])
                 turn.bind(slots.PREVIEW,{'request':{'action':action}},schema)
                 self.assertEqual(turn.current['action'],action)
-                if action in ("publish_policy","update_settings"):
+                if action == "call_reservation":
+                    self.assertEqual(turn.current["missing"],["request.reservation_id"])
+                elif action in ("publish_policy","update_settings"):
                     self.assertEqual(turn.current["missing"],["request.changes"])
                 else:
                     self.assertTrue(turn.current['missing'],action)

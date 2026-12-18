@@ -206,7 +206,7 @@ def decide(session_id: UUID, turn_id: UUID, decision: Decision,
                     if card["action"] in {"create_review","create_phone_reservation"}:
                         card["receipt"] = staff_customer_forms.execute(conn,saved["request"],account_id,session["store_id"],turn_id)
                     elif session["mode"] == "merchant" and card["action"] in merchant_records.ACTIONS:
-                        card["receipt"] = merchant_records.execute(session["store_id"],account_id,saved["request"],turn_id)
+                        card["receipt"] = merchant_records.execute(session["store_id"],account_id,saved["request"],turn_id,preview=preview)
                     elif session["mode"] == "merchant" and card["action"] in merchant_settings.MESSAGES:
                         card["receipt"] = merchant_settings.execute(conn, session["store_id"], account_id, saved["request"], turn_id)
                     elif saved["request"]["action"] in records.ACTIONS:

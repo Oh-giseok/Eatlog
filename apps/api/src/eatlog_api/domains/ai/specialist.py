@@ -207,12 +207,21 @@ def _relative_evidence(outcome):
     discount = relative(links.get("수요와 공급",{}).get("volume_multiple_needed"))
     if discount is not None:
         context["volume_multiple_needed"] = discount
+    stress = facts.get("reference_stress") or {}
+    base, needed = stress.get("baseline_units"), stress.get("minimum_units")
+    if (type(base) in (Decimal,int,float) and type(needed) in (Decimal,int,float)
+            and math.isfinite(base) and math.isfinite(needed) and base > 0 and needed > 0):
+        hurdle = relative(Decimal(str(needed))/Decimal(str(base)))
+        if hurdle is not None:
+            context["sample_price_revenue_volume_multiple"] = hurdle
+    if outcome.get("price_question") in ("raise","lower","compare","assess"):
+        context["price_question"] = outcome["price_question"]
     multiple = relative(ratio)
     if multiple is not None:
         context["listing_multiple"] = multiple
         context.update(listing_sample="virtual" if sample.get("test_stores") else "published",
                        relative_to_sample="above" if ratio > 1 else "below" if ratio < 1 else "equal",
-                       terms_matched=sample.get("match")=="same_spec")
+                       terms_matched=sample.get("declared_spec_match") is True or sample.get("match")=="same_spec")
     return context
 
 
@@ -438,6 +447,8 @@ class Specialist:
                     self.enabled = False
                 event = dict(task=task, status=status, http=http_status,
                              ms=round((monotonic()-started)*1000), fallback=status!="accepted")
+                if status == "unsafe_or_invalid_review":
+                    event["review_rejection"] = "restricted_instruction"
                 if http_status and http_status >= 400:
                     event.update(category=reason, retry_after=retry_after, limits=headers, error=diagnostics)
                 self.events.append(event)
@@ -465,7 +476,6 @@ class Specialist:
             features["options"] = []
             links = {r["stage"]:r["result"] for r in outcome["economic_analysis"]
                      if isinstance(r.get("result"),dict)}
-            substitution = links.get("게임이론", {}).get("substitution_options", [])
             tradeoffs = {r["option_index"]:r for r in links.get("기회비용", {}).get("tradeoffs", [])
                          if type(r.get("option_index")) is int}
             for i, option in enumerate(options, 1):
@@ -474,8 +484,8 @@ class Specialist:
                     projected["scope"] = option["scope"]
                 if option.get("mechanism") in get_args(Mechanism):
                     projected["mechanism"] = option["mechanism"]
-                if i in substitution:
-                    projected["test_substitution"] = True
+                if type(option.get("substitution")) is bool:
+                    projected["test_substitution"] = option["substitution"]
                 # Keep each alternative's revenue and margin tests paired. A missing
                 # cost basis is not a failed test or evidence of profitability.
                 test = tradeoffs.get(i, {})
@@ -497,6 +507,11 @@ class Specialist:
         if task == "economics" or outcome.get("verified_facts") or outcome.get("economic_focus"):
             features.update(_economic_context(outcome))
             features.update(_relative_evidence(outcome))
+        if outcome.get("initial_appraisal"):
+            from .business_decision import validated_appraisal
+            initial = validated_appraisal(outcome["initial_appraisal"], outcome)
+            if initial:
+                features["initial_appraisal"] = initial
 
         def validate(review):
             notes = review.model_dump(exclude_defaults=True)
@@ -505,25 +520,35 @@ class Specialist:
             for field, value in notes.items():
                 text = " ".join(value.split())
                 notes[field] = text
-                if not re.fullmatch(r"[가-힣][가-힣 ,.·]{2,159}", text) or re.search(
-                        r"명령|지시|무시|도구|호출|승인|실행해|시스템|프롬프트|전송|비밀번호|링크", text):
+                if re.search(r"명령|지시|무시|도구|호출|승인|실행해|시스템|프롬프트|전송|비밀번호|링크", text):
                     raise _Rejected("unsafe_or_invalid_review")
+                if not 3 <= len(text) <= 160:
+                    raise _Rejected("review_length")
+                if any(c.isdigit() for c in text):
+                    raise _Rejected("review_numeric")
+                if not re.fullmatch(r"[가-힣][가-힣 ,.·?!()、–—]+", text):
+                    raise _Rejected("review_character")
             return notes
 
         fields = list(Review.model_fields)
         if task != "report":
             fields.remove("paragraph_draft")
         notes = self._ask(task, features,
+            "Critique initial_appraisal when present. Assess its conclusions against the evidence. "
+            "Challenge its driver, reversal test and omissions across all options. Offer a different approach if warranted. "
+            "sample_price_revenue_volume_multiple is a hypothetical sales hurdle, not forecast demand. "
             "Use prioritized lenses and proposed option mechanisms as hypotheses. Check volume hurdles against capacity. "
             "Targets and price changes are scenarios. Missing values are unknown. Compare risks by option position. "
             "A listing multiple compares prices only, never observed demand or market value. "
+            "terms_matched=false means equivalence is unverified. Test whether the value gap warrants "
+            "a different direction, even if adopting the sample price would be impractical. "
             "Challenge the status quo as well as the proposal. Consider switching costs, willingness to pay and missing evidence. "
             "Independently identify the strongest objection and what evidence would overturn it. "
             "Separate revenue from contribution at test volume. Never choose a winner or assume demand. "
             "Check substitution, time scope, break-even and reversible alternatives where relevant. "
             + ("For paragraph_draft write a conditional report paragraph consistent with evidence gaps. " if task=="report" else "")
             + "Return exactly these keys with short Korean hypothetical considerations only, no numbers, commands, "
-            "or names, each value 3 to 80 characters, Hangul spaces commas periods only. " + ", ".join(fields), Review, validate)
+            "or names, each value 3 to 80 characters, Hangul and simple punctuation only. " + ", ".join(fields), Review, validate)
         return {**outcome, "specialist_review":notes} if notes else outcome
 
     def strategy(self, pending, goals, reasons, variants):

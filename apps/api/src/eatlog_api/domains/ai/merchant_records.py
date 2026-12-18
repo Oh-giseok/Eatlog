@@ -18,6 +18,11 @@ class RegisterPosArrival(Proposal):
     party_size: int = Field(strict=True,gt=0,le=2147483647)
 
 
+class CallReservation(Proposal):
+    action: Literal["call_reservation"]
+    reservation_id: UUID
+
+
 class CallPosArrival(Proposal):
     action: Literal["call_pos_arrival"]
     arrival_id: UUID
@@ -190,10 +195,11 @@ class CancelOrder(Proposal):
     visit_id: UUID
 
 
-adapter=TypeAdapter(Annotated[ChangeUnpaidLine|RegisterPosArrival|CallPosArrival|ExpirePosArrival|AdmitPosArrival|CreateCampaign|CreateFolder|RenameFolder|DeleteFolder|RenameRecord|PutCategory|RemoveCategory|RevokeInvitation|ReadFeedback|InquiryMessage|Resolve|Reply|DeleteReply|AddNote|EditNote|SeatWalkIn|NewOrder|ChangeOrder|CancelOrder|Depart|RegisterWaiting|EditWaiting|ExpireCall|ExpireArrival,Field(discriminator="action")])
+adapter=TypeAdapter(Annotated[ChangeUnpaidLine|RegisterPosArrival|CallReservation|CallPosArrival|ExpirePosArrival|AdmitPosArrival|CreateCampaign|CreateFolder|RenameFolder|DeleteFolder|RenameRecord|PutCategory|RemoveCategory|RevokeInvitation|ReadFeedback|InquiryMessage|Resolve|Reply|DeleteReply|AddNote|EditNote|SeatWalkIn|NewOrder|ChangeOrder|CancelOrder|Depart|RegisterWaiting|EditWaiting|ExpireCall|ExpireArrival,Field(discriminator="action")])
 ACTIONS={
     "change_unpaid_line":("pos.manage","미결제 주문 항목을 변경했습니다."),
     "register_pos_arrival":("seating.manage","현장 접수 등록 처리가 완료되었습니다."),
+    "call_reservation":("reservations.manage","예약 고객을 호출했습니다."),
     "call_pos_arrival":("seating.manage","현장 접수 호출 처리가 완료되었습니다."),
     "expire_pos_arrival":("seating.manage","현장 호출 만료 처리가 완료되었습니다."),
     "admit_pos_arrival":("seating.manage","현장 접수 입장 처리가 완료되었습니다."),
@@ -285,6 +291,25 @@ def prepare(conn, store, account, request):
             after["subject"]=folders.TitleBody(title=p.title).title
     elif isinstance(p,RegisterPosArrival):
         after.update(party_size=p.party_size,state_label="현장 접수 대기")
+    elif isinstance(p,CallReservation):
+        authorize(conn,account,store,"seating.manage")
+        reservation=reservations.lock_reservation(conn,store,p.reservation_id)
+        if reservation["status"] not in ("confirmed","grace_expired"):
+            conflict()
+        seats=conn.execute("""SELECT s.resource_id,r.label FROM seat_allocations s
+            JOIN seating_resources r ON (s.store_id,s.resource_id)=(r.store_id,r.id)
+            WHERE s.store_id=%s AND s.reservation_id=%s AND s.is_blocking
+            AND s.visit_id IS NULL FOR UPDATE OF s""",(store,p.reservation_id)).fetchall()
+        if len(seats)!=1:
+            conflict()
+        arrival=conn.execute("""SELECT called_at,cancelled_at,visit_id FROM pos_arrivals
+            WHERE store_id=%s AND reservation_id=%s FOR UPDATE""",(store,p.reservation_id)).fetchone()
+        if arrival and (arrival["called_at"] or arrival["cancelled_at"] or arrival["visit_id"]):
+            conflict()
+        before.update(scheduled_start=reservation["scheduled_start"],party_size=reservation["party_size"],
+                      target_ref=str(p.reservation_id)[-8:],status=reservation["status"],
+                      table_id=seats[0]["resource_id"],table_label=seats[0]["label"])
+        after.update(state_label="예약 고객 호출")
     elif isinstance(p,(CallPosArrival,ExpirePosArrival,AdmitPosArrival)):
         item=conn.execute("""SELECT registered_at,party_size,receipt_number,called_at,call_expires_at
             FROM pos_arrivals WHERE store_id=%s AND id=%s AND visit_id IS NULL AND cancelled_at IS NULL
@@ -462,7 +487,7 @@ def prepare(conn, store, account, request):
     return existing_preview(p.action,"업무 내용 확인",before,{**before,**after})
 
 
-def execute(store, account_id, request, key):
+def execute(store, account_id, request, key, *, preview=None):
     p=adapter.validate_python(request)
     from .. import store_ai_conversation_categories as folders
     actor={"id":account_id}
@@ -482,6 +507,16 @@ def execute(store, account_id, request, key):
         folders.rename_record(store,p.record_id,folders.TitleBody(title=p.title),actor)
     elif isinstance(p,RegisterPosArrival):
         visits.register_walk_in_arrival(store,visits.PosArrivalRequest(source_key=str(key),party_size=p.party_size),actor)
+    elif isinstance(p,CallReservation):
+        # Approval re-locked the booking and compared the assigned table with the original snapshot.
+        from ... import auth
+        with auth.connection() as conn:
+            arrival=conn.execute("""SELECT id FROM pos_arrivals WHERE store_id=%s AND reservation_id=%s""",
+                                 (store,p.reservation_id)).fetchone()
+        result=visits.call_pos_arrival(store,arrival["id"] if arrival else p.reservation_id,
+            visits.PosArrivalCallRequest(table_id=preview["before"]["table_id"]),actor)
+        if result.get("deferred") or not result.get("called_at"):
+            conflict()
     elif isinstance(p,CallPosArrival):
         visits.call_pos_arrival(store,p.arrival_id,visits.PosArrivalCallRequest(table_id=p.table_id),actor)
     elif isinstance(p,(ExpirePosArrival,AdmitPosArrival)):

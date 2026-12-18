@@ -5,6 +5,7 @@ from .... import auth
 from ... import store_crm, store_staff, store_visit_writes
 from ...store_visit_writes import authorize
 from .report_reads import _period
+from .seat_reads import floor_snapshot
 
 
 def conversation_index(account_id, store_id, offset=0):
@@ -23,7 +24,9 @@ def conversation_index(account_id, store_id, offset=0):
 def pos_tables(account_id, store_id):
     rows=store_visit_writes.list_pos_tables(store_id,{"id":account_id})
     keys=("table_id","label","min_capacity","max_capacity","pos_state","next_reservation_at","reservation_setup_starts_at")
-    return {"status":"ok" if rows else "no_results","tables":[{k:r[k] for k in keys if k in r} for r in rows]}
+    layout = floor_snapshot(rows[0], rows) if rows and len({r.get("floor_plan_id") for r in rows}) == 1 else {}
+    return {"status":"ok" if rows else "no_results", **layout,
+            "tables":[{k:r[k] for k in keys if k in r} for r in rows]}
 
 
 def staff_summary(account_id, store_id):

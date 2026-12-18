@@ -228,7 +228,12 @@ def _edition(account,session,store,name,messages,material,prefix,fallback):
     if len(active) != len(messages):
         material = reports.evidence([messages[i] for i in active], privacy_context=messages)
     verify_legacy_attribution(material,account,store)
-    report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or bool(material["metrics"] or material["sources"] or reports.report_content.has_editorial_answer(material)))
+    evidence_only = bool(material["metrics"] or material["sources"] or reports.report_content.has_editorial_answer(material))
+    report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or evidence_only)
+    if evidence_only and not fallback:
+        title = reports.edition_title(material, report)
+        if title:
+            report = {**report, "report_title": title}
     if len(groups)>1:
         chapters = []
         for indices, prior in groups:
@@ -242,6 +247,24 @@ def _edition(account,session,store,name,messages,material,prefix,fallback):
         report = {**report, "chapters":chapters}
     report = {**report,"active_messages":active}
     return report
+
+
+def _filename(report, fmt):
+    title = re.sub(r"[^가-힣a-zA-Z0-9 %·_.()-]", "", report["report_title"]).strip(" .")[:70]
+    store_name = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["store_name"]).strip(" .")[:50]
+    day = report["created_at"][:10].replace("-", "")
+    return f"EatLog_{store_name}_{title}_{day}.{fmt}"
+
+
+def _refresh_title(saved, material, report, fallback):
+    # Only the old request-copy template is eligible. Preserve authored titles
+    # and edition numbers. A renderer upgrade alone must not rename a report.
+    legacy = re.fullmatch(r"(.+) — 분석 보고서( \(\d+차\))?", saved)
+    if not legacy or not any(m["role"] == "user" and m["text"].strip().rstrip(".?!") == legacy[1]
+                             for m in material["conversation"]):
+        return saved
+    title = None if fallback else reports.edition_title(material, report)
+    return (title or report["report_title"])[:60] + (legacy[2] or "")
 
 
 def save(conn, session, account, store, name, messages, permissions, actions, fmt, fallback, *, metadata=False, prefix=None):
@@ -279,13 +302,16 @@ def save(conn, session, account, store, name, messages, permissions, actions, fm
                           "created_at":report["created_at"], "store_name":report["store_name"]}
             else:
                 reports.refresh_saved(report, material)
-            report["report_title"] = saved_title
+            report["report_title"] = _refresh_title(saved_title, material, report, fallback)
             conn.execute("UPDATE crm_ai_saved_reports SET generation_revision=%s,report_payload=%s,report_title=%s WHERE id=%s",
                          (reports.REPORT_REVISION,Jsonb(report),report["report_title"],report_id))
             for existing in conn.execute("SELECT format FROM crm_ai_saved_report_files WHERE report_id=%s ORDER BY format",(report_id,)).fetchall():
                 content = report_files.render(report,existing["format"])
-                conn.execute("UPDATE crm_ai_saved_report_files SET content=%s WHERE report_id=%s AND format=%s",
-                             (content,report_id,existing["format"]))
+                rename = report["report_title"] != saved_title
+                conn.execute("""UPDATE crm_ai_saved_report_files SET content=%s,filename=COALESCE(%s,filename)
+                                WHERE report_id=%s AND format=%s""",
+                             (content, _filename(report,existing["format"]) if rename else None,
+                              report_id,existing["format"]))
         if row.get("snapshot_digest") is not None or permissions != row["required_permissions"] or actions != row["required_actions"]:
             conn.execute("UPDATE crm_ai_saved_reports SET snapshot_digest=%s,required_permissions=%s,required_actions=%s WHERE id=%s",
                          (digest,permissions,actions,report_id))
@@ -307,10 +333,7 @@ def save(conn, session, account, store, name, messages, permissions, actions, fm
                         (report_id,fmt)).fetchone()
     reused = bool(file and not refreshed)
     if not file:
-        title = re.sub(r"[^가-힣a-zA-Z0-9 %_.()-]", "", report["report_title"]).strip(" .")[:70]
-        store_name = re.sub(r"[^가-힣a-zA-Z0-9 _.-]", "", report["store_name"]).strip(" .")[:50]
-        day = report["created_at"][:10].replace("-", "")
-        filename = f"EatLog_{store_name}_{title}_{day}.{fmt}"
+        filename = _filename(report,fmt)
         content = report_files.render(report,fmt)
         file = conn.execute(f"""INSERT INTO crm_ai_saved_report_files(report_id,format,filename,content)
             VALUES (%s,%s,%s,%s) RETURNING {columns}""",(report_id,fmt,filename,content)).fetchone()

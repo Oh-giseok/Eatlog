@@ -58,16 +58,21 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def staff_rows(conn, store_id, account_id):
+    """Read current staff under the same owner lock as the management screen."""
+    owner(conn, store_id, account_id)
+    return conn.execute(
+        """SELECT ss.id,ss.account_id,a.display_name,ss.role_code,ss.permissions,
+                  ss.joined_at,ss.status,ss.ended_at
+           FROM store_staff ss JOIN accounts a ON a.id=ss.account_id
+           WHERE ss.store_id=%s ORDER BY ss.joined_at,ss.id""", (store_id,),
+    ).fetchall()
+
+
 @router.get("/stores/{store_id}/staff")
 def list_staff(store_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
     with auth.connection() as conn:
-        owner(conn, store_id, account["id"])
-        staff = conn.execute(
-            """SELECT ss.id,ss.account_id,a.display_name,ss.role_code,ss.permissions,
-                      ss.joined_at,ss.status,ss.ended_at
-               FROM store_staff ss JOIN accounts a ON a.id=ss.account_id
-               WHERE ss.store_id=%s ORDER BY ss.joined_at,ss.id""", (store_id,),
-        ).fetchall()
+        staff = staff_rows(conn, store_id, account["id"])
         invites = conn.execute(
             """SELECT id,role_code,permissions,status,expires_at,created_at,
                       accepted_at,revoked_at FROM store_staff_invitations
