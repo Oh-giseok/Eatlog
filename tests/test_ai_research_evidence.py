@@ -65,6 +65,98 @@ class PublicEvidenceTests(unittest.TestCase):
         self.assertIsNone(r.product_price(p,"순댓국품절.샌드위치단품9000원"))
         self.assertIsNone(query(plan("가상비공개역 주변 식당",["식당"])))
 
+    def test_local_offer_accepts_particles_districts_and_directory_titles(self):
+        # V109(2026-12-18, #4): 실제 Tavily 결과에서 탈락하던 형식을 가상 가게 이름으로 재현한다.
+        from dataclasses import replace
+        from eatlog_api.domains.ai import market_comparison as m
+        base=plan("용인 순대국 가격 비용 조사",["순대국","용인"],purpose="offer")
+        self.assertNotIn("cost",base.requirements)   # 메뉴 가격 비교에는 '비용' 조건을 붙이지 않는다.
+        p=replace(base,area="용인",local=True,must=tuple(dict.fromkeys((*base.must,"용인"))))
+        posted=dict(published_date="2026-11-20")
+        # 지명 뒤 조사('용인에')와 구 이름만 적힌 글('처인구')도 같은 시로 본다.
+        self.assertTrue(r.area_found("용인","용인에 가면 가볼 곳"))
+        self.assertTrue(r.area_found("용인","처인구 가상순대 순대국 9,000원"))
+        self.assertTrue(r.area_found("용인","용인시 기흥구"))
+        self.assertFalse(r.area_found("용인","수원 영통구 순대국"))
+        self.assertFalse(r.area_found("광주","경기광주 순대국"))
+        # 월 뒤에 한글이 바로 붙은 기준월도 읽고, 뒤에 숫자가 이어지면 월로 보지 않는다.
+        self.assertEqual(r.reference_periods("순대국밥11,000원(2026.11메뉴판기준)"),[(2026,11)])
+        self.assertEqual(r.reference_periods("2026-1000원"),[])
+        # 맛집 정보 사이트 프로필 제목 맨 앞의 가게 이름을 판매처로 인정한다.
+        listed=dict(title="가상순대 - 용인시 처인구 순대국밥 - 블루리본 서베이",url="https://www.bluer.co.kr/restaurants/1",
+                    excerpt="가상순대 순대국 11,000원 2026년 11월 메뉴",**posted)
+        self.assertEqual(r.directory_seller(listed),"가상순대")
+        self.assertEqual(r.assess(p,listed,TODAY)[0],"직접 근거")
+        # 블로그 제목의 맨 앞 단어는 가게 이름으로 보지 않는다.
+        blog=dict(listed,url="https://blog.example.com/1")
+        self.assertIsNone(r.directory_seller(blog))
+        self.assertNotEqual(r.assess(p,blog,TODAY)[0],"직접 근거")
+        rows=m.quotes([listed],"용인","순대국",TODAY)
+        self.assertEqual([(row["seller"],row["price"]) for row in rows],[("가상순대",11000)])
+        # 다이닝코드 매장 ID(rid)는 공개 식별자라 링크를 유지하고, 다른 사이트의 같은 이름 파라미터는 버린다.
+        kept=e.public_source(dict(url="https://www.diningcode.com/profile.php?rid=AbC123xyZ9",title="가상순대 - 용인",content="순대국 11,000원"))
+        self.assertNotIn("link_available",kept)
+        self.assertIn("rid=AbC123xyZ9",kept["url"])
+        dropped=e.public_source(dict(url="https://example.com/p?rid=AbC123xyZ9",title="가상",content="순대국 11,000원"))
+        self.assertIs(dropped["link_available"],False)
+
+    def test_price_fallback_allows_server_area_only(self):
+        # 2026-12-18 앱 확인: 모델이 매장 지역(용인)을 필수 대상에 넣으면 메뉴 일반어 검색까지 막혔다.
+        from eatlog_api.domains.ai import market_comparison as m
+        msg="우리 한방순대국 가격 주변 시세랑 비교해줘"
+        self.assertTrue(m._attested(["한방순대국","용인"],msg,"용인"))
+        self.assertTrue(m._attested(["용인시 한방순대국"],msg,"용인"))
+        self.assertFalse(m._attested(["수원 한방순대국"],msg,"용인"))   # 서버 지역이 아닌 지명은 막는다.
+        self.assertFalse(m._attested(["순대국밥"],msg,"용인"))          # 질문에 없는 메뉴는 막는다.
+        self.assertFalse(m._attested(["용인"],msg))                     # 서버 지역이 없으면 그대로 막는다.
+        # 모델이 지역을 붙여 보내도(용인 한방순대국) 메뉴 일반어 경로로 같은 계획이 나온다.
+        from eatlog_api.domains.ai import harness
+        def scoped(fields):
+            req=harness.PublicResearchRequest(purpose="offer",required_entities=fields,concepts=["순대국","가격"])
+            return m.scoped_offer(msg,req,e.public_terms(msg),e.CONCEPTS,{"area":"용인"},"한방순대국")
+        for fields in (["한방순대국"],["용인 한방순대국"],["한방순대국","용인"],["용인시 한방순대국 가격"]):
+            plan_=scoped(fields)
+            self.assertFalse(plan_.blocked,fields)
+            self.assertEqual((set(plan_.must),plan_.area,plan_.category_basis),({"순대국","용인"},"용인","순대국"))
+        self.assertTrue(scoped(["수원 한방순대국"]).blocked)   # 서버 지역이 아닌 지명은 계속 막는다.
+        # 후속 질문처럼 판단 대상 메뉴가 없어도, 가격 단어가 둘인 문장에서 메뉴를 찾는다.
+        self.assertEqual(m._price_subject(msg,None,e.CONCEPTS),"한방순대국")
+        self.assertEqual(m._price_subject("홍수 파스타 가격이 적당한지 주변이랑 비교해줘",None,e.CONCEPTS),"홍수 파스타")
+        self.assertIsNone(m._price_subject("순대국 가격이랑 파스타 시세 비교해줘",None,e.CONCEPTS))   # 메뉴가 둘이면 고르지 않는다.
+        self.assertIsNone(m._price_subject("가격 시세 알려줘",None,e.CONCEPTS))
+        # 판단 대상 메뉴가 없어도 메뉴가 하나면 매장 지역을 붙인다(다른 지역 자료 혼입 방지).
+        req=harness.PublicResearchRequest(purpose="offer",required_entities=["순대국"],concepts=["가격"])
+        follow=m.scoped_offer(msg,req,e.public_terms(msg),e.CONCEPTS,{"area":"용인"},None)
+        self.assertEqual((set(follow.must),follow.area),({"순대국","용인"},"용인"))
+
+    def test_undated_menu_price_is_reference_only(self):
+        # 2026-12-18 결정: 날짜 없는 글은 '날짜 미확인 참고 가격'으로만 표시하고 인용·시세 계산에는 쓰지 않는다.
+        from dataclasses import replace
+        from eatlog_api.domains.ai import market_comparison as m
+        base=plan("용인 순대국 가격 조사",["순대국","용인"],purpose="offer")
+        p=replace(base,area="용인",local=True,must=tuple(dict.fromkeys((*base.must,"용인"))))
+        undated=dict(title="가상순대 - 용인시 처인구 순대국밥 - 블루리본 서베이",url="https://www.bluer.co.kr/restaurants/2",
+                     excerpt="가상순대 순대국 11,000원 대표 메뉴")
+        self.assertNotEqual(r.assess(p,undated,TODAY)[0],"직접 근거")
+        self.assertTrue(r.undated_reference(p,undated,TODAY))
+        self.assertEqual(m.quotes([undated],"용인","순대국",TODAY),[])
+        # 제목과 발췌에 같은 가격이 반복돼도 판매 단위를 읽는다(서로 다른 가격이 여럿이면 거절).
+        repeated=dict(title="처인구 가상식당/순대국밥/7000원",url="https://www.facebook.com/example/posts/1",
+                      excerpt="처인구 가상식당/순대국밥/7000원 밑반찬이 맛있다")
+        self.assertTrue(r.undated_reference(p,repeated,TODAY))
+        self.assertFalse(r.undated_reference(p,dict(repeated,excerpt="순대국밥 7000원이었는데 8000원으로 올랐다"),TODAY))
+        # 날짜가 있지만 오래된 글, 다른 지역, 판매처 없는 블로그 글은 참고 가격에도 넣지 않는다.
+        self.assertFalse(r.undated_reference(p,dict(undated,excerpt="가상순대 순대국 11,000원 2025년 3월"),TODAY))
+        self.assertFalse(r.undated_reference(p,dict(undated,published_date="2025-01-02"),TODAY))
+        self.assertFalse(r.undated_reference(p,dict(undated,title="가상순대 - 수원시 순대국밥 - 블루리본 서베이"),TODAY))
+        self.assertFalse(r.undated_reference(p,dict(undated,url="https://blog.example.com/2",title="용인 순대국 후기"),TODAY))
+        # 서버가 붙이는 참고 가격 단락. 검색 결과(모델 입력)에는 넣지 않는다.
+        text=e.undated_reference_lines([undated])
+        self.assertIn("날짜 미확인 참고 가격",text)
+        self.assertIn("11,000원",text)
+        self.assertEqual(e.undated_reference_lines([]),"")
+        self.assertEqual(e.undated_reference_lines([dict(undated,excerpt="가격 정보 없음")]),"")
+
     def test_identity_context_is_not_public_provenance(self):
         self.assertIsNone(query(plan("직원 이름이 서울인데 인터넷에서 조사",["서울"])))
         self.assertFalse(e.allows_optional_research("외부 검색 없이 매출만"))

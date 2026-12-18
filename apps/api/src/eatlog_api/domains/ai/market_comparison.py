@@ -79,10 +79,16 @@ def _offer_fields(request, product):
 _PRICE_WORD = re.compile("(?:가격|시세|판매가|단가)")
 
 
-def _attested(fields, message):
-    """모델이 넘긴 대상의 단어가 모두 사용자 메시지에 있어야 한다(조사만 허용)."""
+def _attested(fields, message, area=None):
+    """모델이 넘긴 대상의 단어가 모두 사용자 메시지에 있어야 한다(조사만 허용).
+
+    서버가 공개 매장 프로필에서 붙이는 시 단위 지역(예: 용인·용인시)은 사용자가 말하지 않아도 된다.
+    이 경로는 검색어를 사용자 메시지의 메뉴로만 만들고 지역은 서버 범위로 따로 붙인다(2026-12-18, #4)."""
     public = evidence.public_request(message)
-    return all(re.sub("[은는이가을를의]$", "", word) in public
+    def regional(word):
+        city = _CITY.fullmatch(word)
+        return bool(area) and (word == area or (city is not None and city[1] == area))
+    return all(re.sub("[은는이가을를의]$", "", word) in public or regional(word)
                for field in fields for word in str(field).split())
 
 
@@ -93,19 +99,24 @@ def _price_subject(message, product, vocabulary):
     if product and re.search(r"(?<!\w)"+re.escape(product)+r"(?=[은는이가을를의]?(?:\W|$))", public):
         return product
     tokens = public.split()
-    at = [i for i, token in enumerate(tokens) if _PRICE_WORD.match(token)]
-    if len(at) != 1 or at[0] == 0:
-        return None
-    i = at[0]
+    # '한방순대국 가격 주변 시세랑'처럼 가격 단어가 여럿이어도, 바로 앞이 메뉴인 위치의 대상이
+    # 하나로 모이면 그 대상을 쓴다. 서로 다른 메뉴가 둘 이상이면 None(2026-12-18, #4).
+    found = {name for i, token in enumerate(tokens)
+             if i > 0 and _PRICE_WORD.match(token) and (name := _menu_before(tokens, i, vocabulary, MENU_TERMS))}
+    return found.pop() if len(found) == 1 else None
+
+
+def _menu_before(tokens, i, vocabulary, menu_terms):
     last = re.sub("[은는이가을를의]$", "", tokens[i-1])
-    menu = next((t for t in sorted(MENU_TERMS, key=len, reverse=True) if last.endswith(t)), None)
+    menu = next((t for t in sorted(menu_terms, key=len, reverse=True) if last.endswith(t)), None)
     if not menu or not re.fullmatch("[가-힣]+", last):
         return None
     if last != menu:
         return last  # 붙여 쓴 매장 메뉴명(예: 홍수파스타)
     head = tokens[i-2] if i >= 2 else ""
     # 띄어 쓴 매장 메뉴명(예: 홍수 파스타)의 앞 단어. 공개 단어(우리·매장 등)면 일반 메뉴만 쓴다.
-    if re.fullmatch("[가-힣]+", head) and not evidence.public_word(head, vocabulary) and head not in ("우리","저희","제","내"):
+    if (re.fullmatch("[가-힣]+", head) and not evidence.public_word(head, vocabulary)
+            and head not in ("우리","저희","제","내") and not _PRICE_WORD.search(head)):
         return head + " " + last
     return last
 
@@ -113,6 +124,7 @@ def _price_subject(message, product, vocabulary):
 def scoped_offer(message, request, defaults, vocabulary, scope, product):
     """Bind the published administrative scope separately from the public subject."""
     area = scope.get("area")
+    mismatch = None
     if (request.purpose == "offer" and product
             and not (request.tasks or request.comparisons or request.product_label)):
         request = _offer_fields(request,product)
@@ -147,15 +159,17 @@ def scoped_offer(message, request, defaults, vocabulary, scope, product):
             scoped = localize(plan, scope, product)
             if not scoped.blocked and scoped.local and scoped.area == area and {product,area} <= set(scoped.must):
                 return replace(scoped, diagnostics=(*scoped.diagnostics, "area:published"))
-            return replace(plan, blocked=True, diagnostics=(*plan.diagnostics, "area:scope_mismatch"))
-    plan = evidence.plan_request(message, request, defaults, vocabulary)
+            # 매장 고유 메뉴명(예: 한방순대국)은 공개 단어가 아니라 여기서 막힌다. 바로 반환하지 않고
+            # 아래 메뉴 일반어 경로(category_basis)를 시도한다. 그 경로도 실패하면 이전처럼 막힌다(2026-12-18, #4).
+            mismatch = replace(plan, blocked=True, diagnostics=(*plan.diagnostics, "area:scope_mismatch"))
+    plan = mismatch or evidence.plan_request(message, request, defaults, vocabulary)
     # 모델이 가격 비교를 purpose=general로 보내거나 대상을 여러 개로 쪼개도 모델 인자는 믿지 않는다.
     # 서버가 사용자 메시지에서 '가격/시세' 바로 앞의 메뉴 이름을 직접 찾고, 일반 메뉴 단어로만 검색한다.
     subject = _price_subject(message, product, vocabulary)
     price_ask = request.purpose=="offer" or (request.purpose=="general" and _PRICE_WORD.search(message))
     if (plan.blocked and subject and price_ask and not request.tasks and not request.comparisons
             and re.fullmatch("[가-힣]+(?: [가-힣]+){0,3}", subject) and len(subject.replace(" ","")) <= 24
-            and not evidence.LOCATION.search(message) and _attested(request.required_entities, message)):
+            and not evidence.LOCATION.search(message) and _attested(request.required_entities, message, area)):
         # 매장 고유 메뉴명은 서버 밖으로 나가지 않고, 끝의 일반 메뉴 단어(예: 홍수 파스타 → 파스타)로만 검색한다.
         # 매장 고유 메뉴명은 공개 자료에 나오지 않으므로 같은 이름을 요구하지 않고 주변 일반 시세를 근거로 쓴다.
         # 대신 답변·보고서에 같은 메뉴가 아닌 일반 시세와 비교했다는 한계를 붙인다(category_basis).
@@ -176,8 +190,11 @@ def scoped_offer(message, request, defaults, vocabulary, scope, product):
         why = ("subject:none" if not subject else "purpose:"+str(request.purpose) if not price_ask
                else "tasks_or_comparisons" if request.tasks or request.comparisons
                else "location_in_message" if evidence.LOCATION.search(message)
-               else "fields:unattested" if not _attested(request.required_entities, message) else "category:none")
+               else "fields:unattested" if not _attested(request.required_entities, message, area) else "category:none")
         plan = replace(plan, diagnostics=(*plan.diagnostics, "price_fallback:"+why))
+    if not product and len(plan.must) == 1:
+        # 후속 질문처럼 판단 대상 메뉴가 없어도 메뉴가 하나면 매장 지역을 붙인다(12-17 결정: 매장 지역 자료만).
+        return localize(plan, scope, plan.must[0])
     return localize(plan, scope, product) if product else plan
 
 
@@ -197,14 +214,14 @@ def quotes(sources, area, product, today, own_name=""):
     if not area or not product or SPECIAL.search(product):
         return []
     pattern = re.compile(rf"(?<!\w){re.escape(product)}\s*[:(·-]?\s*(?:기본|보통|일반|단품)?\s*"
-                         rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대|부터|이상|미만|~)")
+                         rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대(?!표)|부터|이상|미만|~)")
     # V107(2026-12-17): 공개 글은 단위·기준월을 거의 적지 않는다. 엄격한 방식이 실패한 글에만
     # 단위 없는 국밥류 가격(1그릇), 게시일 기준월, 따옴표 가게 이름, 6개월 기간을 허용한다.
     grouped = {}
     for source in sources:
         text = source["title"] + " " + source["excerpt"]
         if (source.get("link_available") is False or SPECIAL.search(text) or evidence.AD.search(text)
-                or evidence.COMMAND.search(text) or not re.search(r"(?<!\w)"+re.escape(area)+r"(?:시|광역시|특별시)?(?!\w)",text)):
+                or evidence.COMMAND.search(text) or not evidence.area_found(area, text)):
             continue
         found = _strict_quote(source, text, pattern, product, today) or _loose_quote(source, text, product, today)
         if not found:
@@ -244,6 +261,9 @@ def _strict_quote(source, text, pattern, product, today):
 
 def _loose_quote(source, text, product, today):
     sellers = {a or b for a,b in SELLER.findall(text)} | set(QUOTED_SELLER.findall(source["title"]))
+    if not sellers and (listed := evidence.directory_seller(source)):
+        # 맛집 정보 사이트의 매장 프로필은 제목 맨 앞이 가게 이름이다.
+        sellers = {listed}
     months = set(evidence.reference_periods(text))
     if not months and source.get("published_date"):
         try:

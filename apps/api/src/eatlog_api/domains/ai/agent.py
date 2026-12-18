@@ -1854,6 +1854,11 @@ def respond(message: str, history: list, mode: str, account_id: UUID, store_id: 
                         # 버그 #6 경로 C(2026-12-17 결정): 외부 근거가 부족해도 확인된 매장 자료로 저장하고 한계를 적는다.
                         # 가격 판단 정리(_finalize_decision) 뒤에 붙여야 문장이 사라지지 않는다.
                         answer += "\n\n" + SEARCH_LIMIT_NOTE
+                    if (mode == "merchant" and research_run is not None
+                            and (undated := external_search.undated_reference_lines(research_run.undated_references))):
+                        # 날짜 미확인 참고 가격(2026-12-18 결정, V109): 모델 입력에는 넣지 않고 서버가 마지막에 붙인다.
+                        # 가격 판단 정리(_finalize_decision) 뒤에 붙여야 사라지지 않는다. 시세 계산·인용에는 쓰지 않는다.
+                        answer += "\n" + undated
                     if decision:
                         trace["text_changed"] = model_answer != answer
                         trace["sentence_changes"] = external_search.sentence_changes(model_answer, answer)

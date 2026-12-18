@@ -39,6 +39,8 @@ class Run:
     reasons: dict | None = None
     rejected: dict = field(default_factory=dict)
     undated_or_stale: set = field(default_factory=set, repr=False)
+    # 날짜 미확인 참고 가격 발췌(최대 3건). 인용·시세 계산에는 쓰지 않는다.
+    undated_references: list = field(default_factory=list, repr=False)
     validated_plan: evidence.Plan | None = None
     refinement_advisor: Callable | None = None
     refined_by_advisor: bool = False

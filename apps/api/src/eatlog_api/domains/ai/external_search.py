@@ -52,7 +52,10 @@ def public_source(row):
         public_ids = [(key, value) for key, value in parse_qsl(address.query)
                       if (key.lower() in {"id", "idx", "idxno", "artid", "articleid", "aid", "oid", "no"}
                           or (key in {"nttId", "menuNo", "bid", "list_no", "seq"} and research_evidence.extractable(url)))
-                      and value.isascii() and value.isdigit() and len(value) <= 24]
+                      and value.isascii() and value.isdigit() and len(value) <= 24
+                      # 다이닝코드 매장 프로필 ID(rid)는 영문·숫자 공개 식별자다.
+                      or (key == "rid" and (address.hostname or "").removeprefix("www.") == "diningcode.com"
+                          and re.fullmatch(r"[A-Za-z0-9]{6,16}", value))]
         for key, value in parse_qsl(address.query, keep_blank_values=True):
             if (key, value) not in public_ids and not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid"}:
                 link_available = False
@@ -116,6 +119,7 @@ MENU_TERMS = frozenset("""
 양식 일식 아시안 디저트 술집 주점 호프 이자카야 브런치 뷔페 고깃집 횟집 패밀리레스토랑
 파스타 스파게티 리조또 스테이크 햄버거 버거 샌드위치 샐러드 오므라이스 돈까스 돈가스 카레 그라탕
 김치찌개 된장찌개 부대찌개 순두부찌개 갈비탕 설렁탕 곰탕 해장국 감자탕 육개장 삼계탕 칼국수 수제비
+순대국 순댓국 국밥 순대국밥 돼지국밥 뼈해장국
 냉면 비빔밥 김밥 떡볶이 순대 라면 만두 국수 우동 소바 라멘 초밥 회 사시미 덮밥 규동 텐동
 짜장면 짬뽕 탕수육 마라탕 마라샹궈 양꼬치 훠궈 쌀국수 팟타이
 삼겹살 목살 갈비 불고기 족발 보쌈 닭갈비 찜닭 곱창 막창 대창 삼계 치킨너겟
@@ -303,6 +307,11 @@ def _evidence_windows(rows, plan, today, run, transport):
                     # Diagnostic only. Never let the relaxed check supply a citation.
                     run.undated_or_stale.add(research_loop.fingerprint(src["url"]))
                     break
+            # 날짜 미확인 참고 가격: 날짜만 빼고 모든 조건을 통과한 메뉴 가격 발췌(인용에는 쓰지 않음).
+            if (len(run.undated_references) < 3
+                    and all(old["url"] != src["url"] for old in run.undated_references)
+                    and any(research_evidence.undated_reference(goal, src, today) for goal in goals.values())):
+                run.undated_references.append(boundary.minimize(src))
         pending -= hits
         if not hits:
             output.append(row)
@@ -839,6 +848,30 @@ def _decision_evidence(answer, facts, views):
 
 
 def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=False):
+    return _unavailable_body(result, answer, mixed, views, facts=facts, optional=optional)
+
+
+def _tidy_snippet(snippet):
+    """검색 발췌의 마크다운 기호(*, #, |)를 지우고 가격 앞 문맥을 짧게 남긴다(표시용)."""
+    text = " ".join(re.sub(r"[*#|]+", " ", snippet).split())
+    return text if len(text) <= 40 else "…" + text[-40:].split(" ", 1)[-1]
+
+
+def undated_reference_lines(refs):
+    """날짜 미확인 참고 가격 단락(2026-12-18 결정). 모델 주장이나 시세 계산에는 연결하지 않는다.
+
+    research_loop.Run.undated_references를 받는다. 검색 결과(모델 입력)에는 넣지 않는다. 넣으면 모델이
+    출처 없는 숫자를 본문에 쓴다(12-18 앱 확인). 답변에 붙이는 연결은 agent.py 최종 반환부에서 할 예정이다
+    (지수님 agent.py 작업 후, 결정 목록 참고). 그 전까지 이 단락은 표시되지 않는다."""
+    priced = price_excerpts(refs or [])
+    if not priced:
+        return ""
+    lines = ["", "날짜 미확인 참고 가격(게시일·기준월이 없는 검색 발췌 · 현재 가격인지, 같은 구성·양인지 별도 확인 필요)"]
+    lines.extend(f"· “{_tidy_snippet(snippet)}” — {src['title'][:60]}" for src, snippet in priced)
+    return "\n".join(lines)
+
+
+def _unavailable_body(result, answer, mixed, views=(), *, facts=None, optional=False):
     cause = (result or {}).get("cause")
     notice = {
         "missing_public_subject":"공개 조사 대상을 안전하게 확인할 수 없어 검색하지 않았습니다. 공개 명칭을 확인해 주세요.",

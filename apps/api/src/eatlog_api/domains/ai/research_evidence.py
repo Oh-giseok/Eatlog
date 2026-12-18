@@ -47,7 +47,8 @@ COMPONENTS = frozenset("""
 ALIASES = (("순대국","순댓국"),("펄스전기장","PEF"))
 METRIC = re.compile(r"(?:지수|상승률|하락률|증가율|실업률|인플레이션율)$")
 LOCATION = re.compile(r"[가-힣]{2,12}역(?=에서|의|을|에|\s|$)")
-PERIOD = re.compile(r"(20\d\d)[년./-]\s*(1[0-2]|0?[1-9])(?:월|[./-]|\b)")
+# 월 뒤에 한글이 바로 붙어도(예: 2026.11메뉴판) 읽는다. \b는 한글을 글자로 보아 놓쳤다(2026-12-18, #4).
+PERIOD = re.compile(r"(20\d\d)[년./-]\s*(1[0-2]|0?[1-9])(?:월|[./-]|(?!\d))")
 # 영어로 쓴 날짜(예: November 26, 2026). 공백을 지운 본문에서 찾는다.
 _EN_MONTHS = ("january","february","march","april","may","june","july","august","september","october","november","december")
 EN_PERIOD = re.compile(r"(" + "|".join(m[:3] + "(?:" + m[3:] + ")?" for m in _EN_MONTHS) + r")\.?(\d{1,2}),?(20\d\d)", re.I)
@@ -55,6 +56,54 @@ EN_PERIOD = re.compile(r"(" + "|".join(m[:3] + "(?:" + m[3:] + ")?" for m in _EN
 # 본문에 기준월이 없으면 게시일을 기준월로 대신 쓴다(2026-12-17 결정, V106·결정 목록).
 OFFER_MONTHS = 6
 PUBLIC_DOMAINS = ("go.kr","gov","bok.or.kr","kosis.kr")
+
+# 시 단위 지역 판정 보완(2026-12-18, #4). 일반구가 있는 시는 구 이름만 적은 글도 같은 시로 본다.
+# 다른 광역시에도 있는 이름(남구·북구 등)은 넣지 않는다.
+CITY_DISTRICTS = {
+    "수원": ("장안구","권선구","팔달구","영통구"),
+    "성남": ("수정구","중원구","분당구"),
+    "안양": ("만안구","동안구"),
+    "부천": ("원미구","소사구","오정구"),
+    "안산": ("상록구","단원구"),
+    "고양": ("덕양구","일산동구","일산서구"),
+    "용인": ("처인구","기흥구","수지구"),
+    "청주": ("상당구","서원구","흥덕구","청원구"),
+    "천안": ("동남구","서북구"),
+    "전주": ("완산구","덕진구"),
+    "창원": ("의창구","성산구","마산합포구","마산회원구","진해구"),
+}
+# 지명 뒤에 붙는 조사·접미어. 정규식의 단어 경계가 한글 조사를 글자로 보아 '용인에'를 놓치던 문제를 막는다.
+_AREA_TAIL = r"(?:(?![가-힣A-Za-z0-9])|(?=에서|에|의|은|는|이|가|도|로|와|과|맛집|근처|인근|주변|지역|일대|권|시내|중앙|역|점))"
+
+
+def area_found(area, text):
+    """Whether public text names the store's city, its city suffix, or one of its general districts."""
+    names = "|".join(map(re.escape, CITY_DISTRICTS.get(area, ())))
+    city = re.escape(area) + r"(?:특별자치시|특별시|광역시|특례시|시)?"
+    return re.search(r"(?<![가-힣A-Za-z0-9])(?:" + city + (r"|" + names if names else "") + r")" + _AREA_TAIL,
+                     text) is not None
+
+
+# 매장별 프로필 페이지라서 제목 맨 앞이 가게 이름인 맛집 정보 사이트(예: '연탄순대 - 용인시 처인구 순대국밥 - 블루리본 서베이').
+DIRECTORY_HOSTS = ("diningcode.com","bluer.co.kr","tabling.co.kr","daangn.com","catchtable.co.kr","siksinhot.com","mangoplate.com")
+_DIRECTORY_TITLE = re.compile(r"\s*([가-힣A-Za-z0-9][가-힣A-Za-z0-9 ]{1,19}?)\s+[-|·]\s+\S")
+
+
+def directory_seller(source):
+    """Store name from a restaurant directory profile title. Never from a blog or social post."""
+    host = urlsplit(source.get("url") or "").hostname or ""
+    if not any(host == d or host.endswith("." + d) for d in DIRECTORY_HOSTS):
+        return None
+    match = _DIRECTORY_TITLE.match(source.get("title") or "")
+    if not match:
+        return None
+    name = match[1].strip()
+    return None if name in CITY_TERMS_FOR_SELLER or len(name.replace(" ", "")) < 2 else name.replace(" ", "")
+
+
+# 가게 이름으로 오인하면 안 되는 지역·일반 제목 단어.
+CITY_TERMS_FOR_SELLER = frozenset(("맛집","메뉴","가격","후기","추천", *CITY_DISTRICTS,
+                                   *(d for ds in CITY_DISTRICTS.values() for d in ds)))
 
 
 # Translate only reviewed public components. Keep every unknown concept intact.
@@ -697,6 +746,11 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
         requirements.append("cost")
     if purpose != "statistics" and re.search(r"(?:구매|구입)(?:비용|가격|단가|가|비)", text):
         requirements.extend(("cost","purchase"))
+    # 메뉴 가격 비교(offer)는 product_price로 판매가를 따로 검증한다. 모델 aspects나 검색어의
+    # '비용'으로 cost 조건이 붙으면 메뉴판 글('순대국 11,000원')이 탈락한다(2026-12-18, #4).
+    # 렌탈·임대 비용 비교는 기존대로 cost 조건을 유지한다.
+    if purpose=="offer" and not re.search("렌탈|렌털|임대|대여",text):
+        requirements = [k for k in requirements if k not in ("cost","purchase")]
     if purpose=="study" and "연구" in text:
         requirements.append("institution")
     if "전문점" in text and purpose=="offer":
@@ -772,7 +826,7 @@ def _build_public(original, message, concepts, required, purpose, recent, defaul
 
 
 def contains(text, word):
-    aliases = next((group for group in ALIASES if word in group),(word,))
+    aliases = next((group for group in ALIASES if word in group),(word,)) + CITY_DISTRICTS.get(word, ())
     return any(alias.casefold() in text.casefold() for alias in aliases)
 
 
@@ -897,9 +951,11 @@ def product_price(plan, text):
 
 def menu_quote(names, text):
     """Single menu-line fallback shared by evidence and benchmark extraction."""
+    # '1만원대' 같은 가격대는 막고, 공백을 지운 '11,000원대표메뉴'는 허용한다(2026-12-18, #4).
     from .external_search import MENU_TERMS, PUBLIC_TERMS
     compact = re.sub(r"\s+", "", text)
-    if len(re.findall(MONEY, compact)) != 1:
+    # 제목과 발췌에 같은 금액이 반복된 것은 모호하지 않다. 서로 다른 금액이 여럿이면 거절한다.
+    if len(set(re.findall(MONEY, compact))) != 1:
         return None
     # Only allow a compound whose ending overlaps a known menu category.
     forms = set(names)
@@ -907,7 +963,7 @@ def menu_quote(names, text):
                  if len(term) == 2 and name.endswith(term[0]))
     product = "(?:" + "|".join(map(re.escape, sorted(forms, key=len, reverse=True))) + ")"
     return re.search(rf"{product}[·:：/-]*(?:\((?:기본|보통|일반|단품)(?:/[^()\d]{{1,20}})?\)|"
-                     rf"(?P<unit>{UNIT}))?[·:：/-]*(?P<price>{MONEY})(?!대|부터|이상|미만|~)", compact)
+                     rf"(?P<unit>{UNIT}))?[·:：/-]*(?P<price>{MONEY})(?!대(?!표)|부터|이상|미만|~)", compact)
 
 
 def metric_match(metric, body):
@@ -935,7 +991,7 @@ def conflicting_metrics(goals, sources, today):
     return sorted({key[0] for key, values in records.items() if len(values)>1})
 
 
-def assess(plan, source, today):
+def assess(plan, source, today, *, undated_ok=False):
     if not source or source.get("link_available") is False:
         return "링크 확인 불가", ()
     body = re.sub(r"\s+","",source["title"]+"|"+source["excerpt"])
@@ -950,8 +1006,7 @@ def assess(plan, source, today):
         return "광고 또는 외부 지시", ()
     if source.get("published_date") and source["published_date"] > today.isoformat():
         return "미래 발행일", ()
-    if plan.area and not re.search(r"(?<!\w)"+re.escape(plan.area)+r"(?:시|광역시|특별시)?(?!\w)",
-                                   source["title"]+" "+source["excerpt"]):
+    if plan.area and not area_found(plan.area, source["title"]+" "+source["excerpt"]):
         return "지역 미확인", ()
     if not all(contains(body,w) for w in plan.must + plan.comparisons):
         return "필수 대상 불일치", ()
@@ -978,7 +1033,8 @@ def assess(plan, source, today):
             return "요청 기준기간 미확인", ()
     if plan.fresh and not plan.period and not any(0 <= (today.year-y)*12+today.month-m <= window for y,m in periods):
         return "최근 기준월 미확인", ()
-    missing = [k for k in plan.requirements if not re.search(CHECKS[k],body)]
+    missing = [k for k in plan.requirements if not re.search(CHECKS[k],body)
+               and not (k == "seller" and directory_seller(source))]
     if "monthly" in missing:
         return "월 요금 귀속 미확인", ()
     if "adoption" in plan.requirements and re.search(
@@ -1027,12 +1083,25 @@ def assess(plan, source, today):
             return "비교 상품 미확인", ()
         if re.search(r"특선|특대|특사이즈|세트",body) and not re.search("보통|기본|일반",body):
             return "특수 구성만 확인", ()
-        if not periods or not re.search(r"\d[\d,.]*만?원",body):
+        if (not periods and not undated_ok) or not re.search(r"\d[\d,.]*만?원",body):
             return "가격·기준월 미확인", ()
         price_plan = replace(plan, must=(matched_product,)) if matched_product else plan
         if not product_price(price_plan, body):
             return "판매 단위 미확인", ()
     return "직접 근거", ()
+
+
+def undated_reference(plan, source, today):
+    """날짜 미확인 참고 가격(2026-12-18 결정, #4·V109).
+
+    본문 기준월과 게시일이 모두 없는 메뉴 가격 발췌만 고른다. 날짜를 뺀 나머지 조건(지역·메뉴·판매처·
+    판매 단위·광고 차단)은 그대로 검사한다. 시세 계산과 직접 근거 인용에는 쓰지 않고 답변 끝에 따로 표시한다.
+    날짜가 있지만 6개월보다 오래된 글은 포함하지 않는다."""
+    if plan.purpose != "offer" or plan.period or not source or source.get("published_date"):
+        return False
+    if reference_periods(re.sub(r"\s+","",source.get("title","")+"|"+source.get("excerpt",""))):
+        return False
+    return assess(replace(plan, fresh=False), source, today, undated_ok=True)[0] == "직접 근거"
 
 
 def claim_supported(claim, excerpt):
