@@ -10,6 +10,13 @@ from scripts import dev_langfuse as dev
 
 
 class DevelopmentTracing(unittest.TestCase):
+    def test_local_launcher_requires_explicit_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True), patch("sys.argv", ["dev_langfuse.py","--check"]), \
+                patch("pathlib.Path.is_file",return_value=False), patch.object(dev,"_connection") as connect:
+            with self.assertRaisesRegex(SystemExit, "disabled"):
+                dev.main()
+            connect.assert_not_called()
+
     def test_network_failure_is_not_a_validation_failure(self):
         batches = []
         def offline(_):

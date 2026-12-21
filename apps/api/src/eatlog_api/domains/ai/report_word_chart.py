@@ -68,7 +68,7 @@ def reference(rows, col, header=False):
 def add_chart(doc, title, data):
     kind = data[0]["chart_type"]
     stacked = kind in ("stacked", "donut")
-    paired = kind == "column"
+    paired = kind == "column" and not data[0].get("single_series")
     horizontal = stacked or kind == "bar"
     def name(m):
         return m["name"] + " (" + ("원" if m["unit"]=="KRW" else m["unit"]) + ")"

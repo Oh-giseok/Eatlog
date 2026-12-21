@@ -115,7 +115,7 @@ def _project_card(name, result):
             "store_booking_comparison": ("current_period", "previous_period", "current", "previous", "basis"),
             "store_pos_report": ("period", "orders_by_status", "popular_menu", "basis"),
             "store_recorded_payments": ("period", "current", "previous", "previous_start", "previous_end", "basis"),
-            "store_repeat_visits": ("period", "identified_customers", "returning_customers", "basis"),
+            "store_repeat_visits": ("period", "identified_customers", "returning_customers", "return_rate_pct", "cancelled_count", "basis"),
             "store_daily_report": ("days", "timezone", "period_start", "period_end", "visit_count", "visitor_count", "paid_totals_by_currency", "refund_totals_by_currency", "net_totals_by_currency", "daily", "basis"),
             "store_current_waiting": ("date", "timezone", "waiting_teams", "called_teams", "waiting_people", "called_people", "estimated_minutes", "basis"),
             "store_current_visits": ("visit_count", "guest_count", "offset", "visits", "more_results", "basis"),

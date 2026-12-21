@@ -12,7 +12,7 @@ from . import report_fields
 from . import decision_metrics as metrics
 from . import market_comparison as market_data
 from .research_evidence import catalog_basis
-from pydantic import model_validator
+from pydantic import model_validator, ValidationError, ValidationInfo
 
 TOOL = "evaluate_business_decision"
 POS = "store_pos_report"
@@ -631,7 +631,7 @@ class Decision:
         sources = public.get("public_evidence", [])
         if self.needs_market() and not sources and "external_public_search" not in missing:
             missing.append("external_public_search")
-        if plan.market_basis=="local_offer" and not self.benchmark:
+        if plan.market_basis=="local_offer" and not comparable_market:
             missing.append("comparable_local_offers")
         missing.extend("external:" + target for target in public.get("missing_tasks", []))
         if plan.pos_dimension and not plan.buckets:
@@ -909,8 +909,24 @@ def selectable(outcome):
                  if not row.get("blocked") and row.get("scope") in ("baseline", "review", "pilot", "rollout"))]
 
 
+class AdvisoryChoice(BaseModel):
+    """Validate the model's selection, never rank or substitute alternatives."""
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    option: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def eligible(self, info: ValidationInfo):
+        if self.option not in selectable(info.context["outcome"]):
+            raise ValueError("Ineligible decision option")
+        return self
+
+
 def valid_choice(outcome, index):
-    return type(index) is int and index in selectable(outcome)
+    try:
+        AdvisoryChoice.model_validate({"option": index}, context={"outcome":outcome})
+    except ValidationError:
+        return False
+    return True
 
 
 def answer_focus(outcome):

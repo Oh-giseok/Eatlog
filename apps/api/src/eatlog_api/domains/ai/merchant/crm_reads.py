@@ -47,7 +47,7 @@ def _customer(row):
 
 
 def store_customers(account_id: UUID, store_id: UUID):
-    rows = shared.list_customers(store_id, {"id": account_id}, limit=SOURCE_LIMIT)
+    rows = shared.list_customers(store_id, {"id": account_id}, limit=SOURCE_LIMIT, identified_only=True)
     return {"status": "ok" if rows else "no_results", "source": "store_crm_customers",
             "source_limit": SOURCE_LIMIT, "source_may_be_truncated": len(rows) == SOURCE_LIMIT,
             "customers": [_customer(row) for row in rows[:MAX_RESULTS]],
@@ -56,7 +56,10 @@ def store_customers(account_id: UUID, store_id: UUID):
 
 def store_customer(account_id: UUID, store_id: UUID, record_id: UUID):
     try:
-        result = shared.get_customer(store_id, record_id, {"id": account_id})
+        with auth.connection() as conn, conn.transaction():
+            authorize(conn,account_id,store_id,"crm.customers.read")
+            shared.require_identified_customer(conn,store_id,record_id)
+            result = shared.get_customer(store_id, record_id, {"id": account_id})
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
@@ -80,6 +83,7 @@ def store_customer_attributed_payments(account_id: UUID, store_id: UUID, record_
         authorize(conn, account_id, store_id, "crm.customers.read")
         authorize(conn, account_id, store_id, "pos.manage")
         try:
+            shared.require_identified_customer(conn,store_id,record_id)
             result = shared.get_customer(store_id, record_id, {"id": account_id})
         except HTTPException as exc:
             if exc.status_code != 404:

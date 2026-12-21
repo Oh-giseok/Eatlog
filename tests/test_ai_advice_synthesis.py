@@ -193,7 +193,7 @@ class Advice(unittest.TestCase):
                 assessment = dict(buyer_comparison="substitute",current_value="overpriced",direction="redesign")
                 self.assertEqual(set(assessment),set(props["price_assessment"]["required"]))
                 self.assertIn("price_assessment",schema["required"])
-                answer=dict(answer=original,option=2,next_step="review",redesign=None,price_assessment=assessment,display_tools=[])
+                answer=dict(answer=original,option=2,public_claims=[],redesign=None,price_assessment=assessment,display_tools=[])
                 call=dict(type="message",content=[dict(type="output_text",text=json.dumps(answer))])
             return httpx.Response(200,json=dict(status="completed",output=[call]))
 
@@ -218,14 +218,16 @@ class Advice(unittest.TestCase):
             saved = original
             original = ("**추가 인상에 반대합니다.**\n\n가상 표본 중앙값 4,000원보다 2배 높습니다.\n"
                         "같은 구성으로 매출을 유지하려면 최소 12개가 필요합니다.\n\n기본 상품을 재설계하세요.")
+            expected_narrative = original
             replay = agent.respond("라떼 가격 올릴까?",[],"merchant",uuid4(),uuid4())
             original = saved
             self.assertTrue(replay["answer"].startswith("**추가 인상에 반대합니다.**"))
             self.assertIn("기본 상품을 재설계하세요.",replay["answer"])
             trace = replay["_slots"]["analysis_trace"]
             self.assertEqual(trace["model_metrics"],["median","multiple","reference_units"])
-            self.assertEqual(trace["display_metrics"],[])  # ambiguous ratio and unscoped hurdle
-            self.assertEqual(replay["answer"].split(), (saved.split("\n")[0]+" 기본 상품을 재설계하세요.").split())
+            # Failed search must not splice the model's independent, internally calculated answer.
+            self.assertEqual(trace["display_metrics"], trace["model_metrics"])
+            self.assertEqual(replay["answer"],expected_narrative)
             self.assertEqual(replay["_slots"]["analysis_trace"]["final_assessment"]["direction"],"redesign")
             self.assertEqual(replay["read_views"][0]["catalog_reference"]["median"],4000)
             self.assertEqual(replay["read_views"][0]["catalog_reference"]["own_to_median"],2)

@@ -56,6 +56,54 @@ class MerchantStage04Reads(unittest.TestCase):
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
 
+    def test_registered_period_and_cancelled_visits(self):
+        ids = [uuid4() for _ in range(3)]
+        key = uuid4().hex
+        for i, uid in enumerate(ids):
+            self.conn.execute("""INSERT INTO store_customers
+                (id,store_id,display_name,status,phone_verified_at,phone_cipher)
+                VALUES (%s,%s,'Synthetic','active',now(),pgp_sym_encrypt(%s,%s)::text)""",
+                (uid,self.store,f"0100000123{i}",key))
+            if i < 2:
+                self.conn.execute("""INSERT INTO store_memberships
+                    (id,store_id,store_customer_id,phone_lookup_hash,registered_by_account_id)
+                    VALUES (%s,%s,%s,%s,%s)""",(uuid4(),self.store,uid,uuid4().hex*2,self.owner))
+        with patch.dict(os.environ,EATLOG_PERSON_KEY_SECRET=key):
+            names = extra_reads.distinguish_names(self.conn,self.owner,self.store,{str(k):"Synthetic" for k in ids})
+            self.assertEqual(list(names.values()),["Synthetic · 끝 1230","Synthetic · 끝 1231","Synthetic"])
+        for i, uid in enumerate([*ids,None,ids[0],ids[1]]):
+            vid = uuid4()
+            at = self.at + timedelta(minutes=i,days=int(i==5))
+            self.conn.execute("""INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status)
+                VALUES (%s,%s,1,'walk_in',%s,%s)""",(vid,self.store,at,"cancelled" if i==4 else "completed"))
+            if uid:
+                self.conn.execute("""INSERT INTO visit_customers
+                    (id,store_id,visit_id,store_customer_id,party_role,confirmed_at)
+                    VALUES (%s,%s,%s,%s,'primary',%s)""",(uuid4(),self.store,vid,uid,at))
+        period = dict(start_date=self.day.isoformat(),end_date=self.day.isoformat())
+        aggregate = harness.dispatch("store_repeat_visits",period,self.owner,"merchant",self.store)
+        self.assertEqual((aggregate["identified_customers"],aggregate["returning_customers"],
+                          aggregate["return_rate_pct"],aggregate["cancelled_count"]),(2,1,50,1))
+        def read(uid):
+            return harness.dispatch("store_customer_visit_analysis",dict(period,record_id=str(uid)),
+                                    self.owner,"merchant",self.store)
+        result = read(ids[0])
+        self.assertEqual((result["visit_count"],result["attended_count"],result["cancelled_count"]),(2,1,1))
+        self.assertEqual(result["weekday_names"],["화요일"])
+        self.assertEqual(read(ids[1])["visit_count"],1)
+        with self.assertRaises(HTTPException) as error:
+            read(ids[2])
+        self.assertEqual(error.exception.status_code,404)
+
+    def test_unavailable_search_preserves_advice(self):
+        from eatlog_api.domains.ai import external_search
+        for duration in ("7일", "일주일"):
+            advice = f"{duration} 동안 고객 반응을 관찰하세요."
+            answer = external_search.unavailable_answer({"cause":"timeout"},
+                f"원가와 고객 반응을 먼저 점검하는 것이 좋습니다. {advice} 외식 물가가 5% 상승했습니다.",False)
+            self.assertIn(advice,answer)
+            self.assertNotIn("5%",answer)
+
     def reservation(self, status, offset=0, name=None):
         record = uuid4()
         self.conn.execute("""INSERT INTO reservations
@@ -304,7 +352,7 @@ class MerchantStage04Reads(unittest.TestCase):
         import httpx
         from eatlog_api.domains.ai import sessions, presentation
         ref = uuid4()
-        self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'가상고객','active')", (ref,self.store))
+        self._linked_customer("가상고객",ref)
         session = dict(mode="merchant",store_id=self.store)
         alias = "인물_abcdef123456"
         for question, tool in [("고객 분석","store_customers"), ("선택한 고객 상세 보여줘","store_customer")]:
@@ -348,9 +396,27 @@ class MerchantStage04Reads(unittest.TestCase):
         self.assertIn("store_customer_overview",merchant_routing.route("고객 몇 명이야?", [], "auto").names)
         self.assertIn("store_customer_visit_analysis",merchant_routing.route("이 고객 방문 분석", [], "auto",selected=ref).names)
 
+    def _linked_customer(self, name, ref=None):
+        account = uuid4()
+        self.conn.execute("INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active','customer','Synthetic')",(account,))
+        self.conn.execute("INSERT INTO store_customers(id,store_id,current_account_id,display_name,status) VALUES (%s,%s,%s,%s,'active')",
+                          (ref or uuid4(),self.store,account,name))
+
+    def test_unlinked_walkin_is_not_a_personal_analysis_candidate(self):
+        from eatlog_api.domains.ai.merchant import customer_analysis, crm_reads
+        ref=uuid4()
+        self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'미등록가상','active')",(ref,self.store))
+        self.assertFalse(extra_reads.customer_name_candidates(self.owner,self.store,"미등록가상")["candidates"])
+        self.assertNotIn(str(ref),str(crm_reads.store_customers(self.owner,self.store)))
+        for read in (customer_analysis.visit_analysis,customer_analysis.payment_menu_analysis,
+                     customer_analysis.booking_analysis,crm_reads.store_customer,crm_reads.store_customer_attributed_payments):
+            with self.assertRaises(HTTPException) as error:
+                read(self.owner,self.store,ref)
+            self.assertEqual(error.exception.status_code,403)
+
     def test_crm_name_search_never_returns_name_or_contact(self):
         for _ in range(2):
-            self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'홍 지수','active')", (uuid4(), self.store))
+            self._linked_customer("홍 지수")
         result = extra_reads.customer_name_candidates(self.owner, self.store, "홍지수")
         self.assertTrue(result["ambiguous"])
         self.assertEqual(len(result["candidates"]), 2)
@@ -493,7 +559,7 @@ class MerchantStage04Reads(unittest.TestCase):
 
     def test_stage041_customer_explicit_attribution_and_partial_name(self):
         customer, member, visit, order, item, payment = (uuid4() for _ in range(6))
-        self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,'김 민지','active')", (customer, self.store))
+        self._linked_customer("김 민지",customer)
         self.conn.execute("INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status) VALUES (%s,%s,2,'walk_in',%s,'arrived')", (visit, self.store, self.at))
         self.conn.execute("""INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,confirmed_at)
                            VALUES (%s,%s,%s,%s,'primary',%s)""", (member, self.store, visit, customer, self.at))
@@ -565,8 +631,7 @@ class MerchantStage04Reads(unittest.TestCase):
 
     def test_stage041_customer_homonyms_require_explicit_selection(self):
         for name in ("김민지", "김 민지"):
-            self.conn.execute("INSERT INTO store_customers(id,store_id,display_name,status) VALUES (%s,%s,%s,'active')",
-                              (uuid4(), self.store, name))
+            self._linked_customer(name)
         found = extra_reads.customer_name_candidates(self.owner, self.store, "민지")
         self.assertTrue(found["ambiguous"])
         self.assertEqual(len(found["candidates"]), 2)

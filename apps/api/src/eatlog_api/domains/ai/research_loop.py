@@ -44,6 +44,16 @@ class Run:
     # 날짜 미확인 참고 가격 발췌(최대 3건). 인용·시세 계산에는 쓰지 않는다.
     undated_references: list = field(default_factory=list, repr=False)
     validated_plan: evidence.Plan | None = None
+    offer_status: dict = field(default_factory=dict, repr=False)
+    listing_review: dict = field(default_factory=dict, repr=False)
+    listing_reviewer: Callable | None = field(default=None, repr=False)
+    listing_candidates: dict = field(default_factory=dict, repr=False)
+    price_grades: dict = field(default_factory=dict, repr=False)
+    offer_shops: set = field(default_factory=set, repr=False)
+    offer_own: str = field(default="",repr=False)
+    price_urls: set = field(default_factory=set, repr=False)
+    price_passages: set = field(default_factory=set, repr=False)
+    price_reviewer: Callable | None = field(default=None, repr=False)
     refinement_advisor: Callable | None = None
     refined_by_advisor: bool = False
 
@@ -238,7 +248,8 @@ def gather(plan, today, query_for, fetch, error, run):
         valid, pending = coverage(plan, pool.values(), today, run)
         if not pending and run.product and plan.purpose=="offer" and not plan.parts:
             from .market_comparison import quotes
-            sample = quotes(valid,run.market_scope.get("area"),run.product,today)
+            sample = quotes(valid,run.market_scope.get("area"),run.product,today,run.offer_own)
+            sample = [row for row in sample if row.get("comparable",True)]
             if len(sample)<2:
                 pending = list(goals)
                 run.record("sample_shortfall", count=len(sample))
@@ -278,6 +289,9 @@ def gather(plan, today, query_for, fetch, error, run):
             part_index = int(target.split("/", 1)[0])
         elif independent:
             part_index = list(goals).index(target) + 1
+    if run.product and plan.local and plan.purpose=="offer" and not plan.parts and not plan.period:
+        from . import menu_sources
+        menu_sources.coverage(run, valid, today)
     # Only classify counters, never log document text, queries or rejected identifiers.
     run.filter_stage = ("coverage_passed" if valid else "before_http" if not run.calls else
                         "coverage" if pool else "filtered" if run.total_returned else
@@ -290,9 +304,24 @@ def gather(plan, today, query_for, fetch, error, run):
     # One document per fulfilled task before supplementary results.
     chosen = {}
     if run.product and plan.purpose=="offer" and not plan.parts:
-        from .market_comparison import quotes
-        urls = {q["url"] for q in quotes(valid,run.market_scope.get("area"),run.product,today)}
-        chosen.update((s["url"],s) for s in valid if s["url"] in urls)
+        from .market_comparison import benchmark_rows
+        sample, stats = benchmark_rows(valid,run.market_scope.get("area"),run.product,today,run.offer_own)
+        # Resolve duplicates and conflicts before the five-link limit. Truncating
+        # first could accidentally make a disputed seller look uncontested.
+        if sample or stats["price_conflicts"]:
+            sample.sort(key=lambda q: not q.get("comparable",True))
+            urls = [q["url"] for q in sample]
+            if not urls:
+                raise error("insufficient")
+            indexed = {s["url"]:s for s in valid}
+            return [indexed[url] for url in urls[:5]]
+    if plan.purpose=="offer" and not plan.parts:
+        from .external_search import same_offer
+        unique = []
+        for row in valid:
+            if not any(same_offer(old,row) for old in unique):
+                unique.append(row)
+        valid = unique
     for task in goals.values():
         for row in valid:
             if evidence.assess(task, row, today)[0] == "직접 근거":

@@ -18,7 +18,7 @@ def draft(instructions, schema, material):
     prompt = (instructions + " 도구, 검색, 파일 작성, 외부 작업 없이 JSON 객체 하나만 출력한다. "
               "제공된 분석의 최종 판단을 유지한다. JSON Schema\n"
               + json.dumps(schema, ensure_ascii=False) + "\n자료\n"
-              + json.dumps(material, ensure_ascii=False))
+              + json.dumps(material, ensure_ascii=False, separators=(",", ":")))
     end = time.monotonic() + 42
     with httpx.Client(base_url=API, headers={"x-manus-api-key": os.environ["MANUS_API_KEY"].strip()},
                       follow_redirects=False) as client:

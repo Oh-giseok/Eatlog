@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from . import manus_report
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 from typing import Literal
 
 from . import report_analysis, report_content, report_fields
@@ -397,7 +397,10 @@ def evidence(messages, *, legacy_v2=False, legacy_v3=False, privacy_context=None
                         else:
                             metric(*item)
                 for key, (label, unit) in FIELDS.items():
-                    metric(label, row.get(key), unit, key)
+                    if kind == "store_repeat_visits" and view.get("cancelled_count") is not None:
+                        metric(label, row.get(key), unit, key, basis="활성 회원의 방문 기록 기준 · 취소 포함 · 실제 입장률과 다름")
+                    else:
+                        metric(label, row.get(key), unit, key)
                 for status, count in ({} if legacy_v2 else row.get("reservation_by_status") or {}).items():
                     status_name = {"confirmed":"확정","admitted":"입장","cancelled":"취소","no_show":"미방문"}.get(status, status)
                     if not (legacy_v2 or legacy_v3):
@@ -460,7 +463,33 @@ class Strategy(BaseModel):
     action: str
     expected_effect: str
     indicator: str
+    risk: str = Field(default="", max_length=360)
     messages: list[int] = Field(min_length=1)
+
+
+class ChartPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    title: str = Field(min_length=1, max_length=60)
+    type: Literal["bar","line","column"]
+    indices: list[int] = Field(min_length=2,max_length=20)
+    insight: str = Field(min_length=1,max_length=300)
+
+    @model_validator(mode="after")
+    def verified_series(self, info: ValidationInfo):
+        if not info.context:
+            return self
+        metrics = info.context["metrics"]
+        if len(set(self.indices)) != len(self.indices) or any(not 0<=i<len(metrics) for i in self.indices):
+            raise ValueError("invalid chart reference")
+        rows = [metrics[i] for i in self.indices]
+        if (any(r["conflict"] for r in rows) or len({(r["field"],r["unit"],str(r.get("basis"))) for r in rows})!=1
+                or len({str(r["period"]) for r in rows})!=len(rows)
+                or any(NUMBERS.search(s) or clean(s)!=s or "://" in s for s in (self.title,self.insight))):
+            raise ValueError("incompatible chart series")
+        starts = [r["period_bounds"]["start"] for r in rows]
+        if not all(starts) or starts!=sorted(starts) or len(set(starts))!=len(starts):
+            raise ValueError("unordered time series")
+        return self
 
 
 class Outline(BaseModel):
@@ -470,6 +499,18 @@ class Outline(BaseModel):
     analysis_sections: list[Section] = Field(min_length=1, max_length=30)
 
     strategies: list[Strategy] = Field(default_factory=list)
+    chart_plan: list[ChartPlan] | None = Field(default=None,max_length=6,exclude=True)
+
+    @model_validator(mode="after")
+    def bound_messages(self, info: ValidationInfo):
+        if info.context:
+            _check_references(self,info.context)
+            if self.chart_plan:
+                prompts = {m.get("text","").strip() for m in info.context["conversation"]}
+                if any(text.strip() in prompts or re.match(r"^(?:사용자|챗봇|assistant|user|EatLog AI)\s*[:：]",text,re.I)
+                       for c in self.chart_plan for text in (c.title,c.insight)):
+                    raise ValueError("dialogue in chart")
+        return self
 
 
 TITLE_GUIDE = (
@@ -559,9 +600,23 @@ def compose(material):
                     "사실과 가정, AI 제안을 구별한다. 숫자나 날짜는 지표 표에만 표시하므로 산문에는 "
                     "숫자를 쓰지 않는다. 기간을 합산하거나 새로운 사실·자료·개인정보를 추가하지 않는다.")
     schema = Outline.model_json_schema()
+    schema["properties"]["chart_plan"] = dict(type="array",maxItems=6,items={"$ref":"#/$defs/ChartPlan"})
+    instructions += (" 각 전략 하나는 priority, rationale, action, expected_effect, indicator, risk, messages를 "
+                     "모두 가진 하나의 객체다. messages는 전략마다 반드시 포함하고 별도 객체로 만들지 않는다. "
+                     "전략은 최대 두 개로 하며 근거가 없으면 빈 배열로 한다. chart_plan과 strategies는 별개 배열이다.")
+    schema["$defs"]["Strategy"]["required"].append("risk")
     schema["required"] = list(schema["properties"])
+    instructions += (" 요약은 결론, 차트 해석은 관측 변화, 본문은 운영상의 의미와 검증 방법을 맡아 "
+                     "같은 결론을 반복하지 않는다. 운영 제안을 요청받으면 최소 한 가지 실행 방법과 측정 지표, "
+                     "risk에는 실행 위험과 중단 기준을 쓴다. 복합 보고서는 요청한 각 주제를 빠짐없이 다루고 근거가 없는 항목은 분석 한계로 표시한다.")
+    instructions += " 입장과 취소 등 상태별 수량은 표에 맡기고 크기·순위는 서술하지 않는다."
     instructions += TITLE_GUIDE
-    instructions += (" 목차는 작성하지 않는다. 저장 지표의 대표값과 비교 기간을 기준으로 경영 판단에 필요한 변화와 한계를 설명한다."
+    instructions += (" 보고서 섹션의 구성과 순서, 차트의 선택과 순서, 제목, 해석까지 직접 결정한다. "
+                     "chart_plan은 반드시 배열이다. metrics의 최초 항목 번호는 0이다. 동일 field와 단위의 "
+                     "서로 다른 기간 지표만 indices에 과거부터 나열한다. 두 기간의 비교에는 column을 쓴다. "
+                     "결제액과 순결제액처럼 field가 다르면 별도 차트로 나눈다. 비교 가능한 자료가 없으면 빈 배열을 쓴다. 차트 문구에도 숫자나 대화 문장을 넣지 않는다.")
+    instructions += (" 질문·답변 원문, 인사, 호칭, 채팅 진행 안내를 옮기지 말고 독립적인 보고서 문체로 다시 쓴다."
+                     " 목차는 작성하지 않는다. 저장 지표의 대표값과 비교 기간을 기준으로 경영 판단에 필요한 변화와 한계를 설명한다."
                      " 전략이 필요한 경우에만 strategies에 근거, 실행 방법, 우선순위, 기대 효과(가설), 확인 지표를 구분한다."
                      " 같은 제안을 analysis_sections에서 반복하지 않는다. 외부 사례의 적용 범위를 구체적으로 밝힌다.")
     instructions += (" 문장에는 기간 길이, 금액, 수량, 목록 번호 등 아라비아 숫자를 넣지 않는다. "
@@ -572,6 +627,12 @@ def compose(material):
     ]}
     model_input["requested_subjects"] = report_analysis.title_subjects(material)
     safe = ModelBoundary().report_input(model_input)
+    # Preserve zero-based chart indices, evidence boundaries and units. Local audit
+    # history stays in the snapshot, outside the editorial request.
+    safe["metrics"] = [{k: v for k, v in metric.items() if k in (
+        "name", "field", "value", "unit", "period", "period_role", "classification",
+        "message", "basis", "conflict", "period_status")}
+        for metric in safe["metrics"]]
     for source in safe.get("sources", []):
         if isinstance(source, dict):
             source.pop("url", None)
@@ -595,8 +656,37 @@ def _check_references(outline, material):
 
 def parse_outline(raw, material):
     try:
-        return Outline.model_validate_json(raw, strict=True)
+        return Outline.model_validate_json(raw, strict=True, context=material)
     except ValueError:
+        # Optional strategies and charts are independent. Never guess a missing citation.
+        try:
+            import json
+            data = json.loads(raw)
+            if isinstance(data,dict) and isinstance(data.get("chart_plan"),list):
+                charts = []
+                for item in data["chart_plan"]:
+                    try:
+                        charts.append(ChartPlan.model_validate(item, strict=True, context=material))
+                    except ValueError:
+                        continue
+                if len(charts) != len(data["chart_plan"]):
+                    manus_report.log.warning("report invalid_charts=%d", len(data["chart_plan"])-len(charts))
+                    data["chart_plan"] = charts or None
+            if isinstance(data,dict) and isinstance(data.get("strategies"),list):
+                valid = []
+                for item in data["strategies"]:
+                    try:
+                        strategy = Strategy.model_validate(item,strict=True)
+                    except ValueError:
+                        continue
+                    if all(1<=i<=len(material["conversation"]) for i in strategy.messages):
+                        valid.append(strategy)
+                if len(valid)!=len(data["strategies"]):
+                    manus_report.log.warning("report invalid_strategies=%d",len(data["strategies"])-len(valid))
+                    data["strategies"] = valid
+            return Outline.model_validate(data,strict=True,context=material)
+        except ValueError:
+            pass
         # Keep validated store evidence exportable if the returned editorial
         # JSON is unusable. Do not retry the model or reuse unvalidated prose.
         if not material["metrics"]:
@@ -656,6 +746,10 @@ def refresh_saved(report, material):
         return (m["message"],m["field"],m["name"] if m["field"].startswith("menu_quantity:") else "",m["unit"],m["source"],m["recorded_at"],tuple(sorted(m["period"].items())))
     existing = {identity(m) for m in report["metrics"]}
     report["metrics"].extend(m for m in material["metrics"] if identity(m) not in existing)
+    if report.get("chart_editor")=="manus":
+        report["editor_charts"] = [ChartPlan.model_validate(
+            {k:row[k] for k in ChartPlan.model_fields},context=report).model_dump()
+            for row in report.get("charts",[])]
     report_analysis.enrich(report, material)
     report["limitations"] = list(dict.fromkeys(report["limitations"]))
     report["generation_revision"] = REPORT_REVISION
@@ -682,9 +776,12 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
         _check_references(outline, material)
         # A single unsupported number in model prose must not discard the saved
         # evidence. Drop the entire sentence; never edit a number into a new claim.
+        prompts = {m["text"].strip() for m in material["conversation"] if m["role"]=="user"}
         def verified_prose(value):
             sentences = re.split(r"(?<=[.!?。])\s+|[\r\n]+", value.strip())
-            return " ".join(part for part in sentences if part and not NUMBERS.search(part) and clean(part) == part)
+            return " ".join(part for part in sentences if part and part not in prompts
+                            and not re.match(r"^(?:사용자|챗봇|assistant|user|EatLog AI)\s*[:：]", part, re.I)
+                            and not NUMBERS.search(part) and clean(part) == part)
 
         authored_title = None
         if not use_saved_evidence and outline.report_title != "매장 운영 분석 보고서":
@@ -700,6 +797,8 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
         outline.strategies = [s for s in outline.strategies
                               if all(value.strip() and verified_prose(value) == value.strip()
                                      for value in (s.rationale, s.action, s.expected_effect, s.indicator))]
+        for plan in outline.strategies:
+            plan.risk = verified_prose(plan.risk)
         periods = []
         seen_periods = set()
         for metric in material["metrics"]:
@@ -727,8 +826,9 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
         for section in report["analysis_sections"]:
             section["body"] = "\n".join(section.pop("paragraphs"))
         report["limitations"] = []
-        if not report["sources"]:
-            report["limitations"].append("이 대화에 저장된 외부 자료 원문 링크가 없습니다. 외부 시장 동향은 확인할 수 없습니다.")
+        if not report["sources"] and (outline.chart_plan is None or any(
+                s.category=="외부 자료 검토" for s in outline.analysis_sections)):
+            report["limitations"].append("외부 자료의 원문 링크가 없어 시장 동향을 확인할 수 없습니다.")
         if not report["metrics"]:
             report["limitations"].append("대화에 저장된 매장 집계 지표가 없어 수치로 성과를 판단하기 어렵습니다.")
         if any(m.get("conflict") for m in report["metrics"]):
@@ -737,6 +837,9 @@ def get_report(account, session, store, name, material, *, use_saved_evidence=Fa
             report["limitations"].append("조회 시점에 따라 값이 달라진 지표는 최신 저장값을 사용했습니다. 변경 사유는 기록되지 않았습니다.")
         if authored_title and manus_report.enabled():
             report["editor"] = "manus"
+        if report.get("editor")=="manus" and outline.chart_plan is not None:
+            report["chart_editor"] = "manus"
+            report["editor_charts"] = [c.model_dump() for c in outline.chart_plan]
         report_analysis.enrich(report, material)
         if authored_title:
             title = checked_title(authored_title, material, report.get("growth_goal"))

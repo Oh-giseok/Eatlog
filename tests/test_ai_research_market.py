@@ -22,11 +22,32 @@ def menu(shop, price, key):
 @patch.dict(os.environ, {**spec.CONFIG,"TAVILY_API_KEY":"fixture"})
 class Market(unittest.TestCase):
     @openai_areas("decision")
+    def test_price_reviewer_is_reachable_from_research_stage(self):
+        from eatlog_api.domains.ai import price_context
+        from test_ai_price_context import review
+        original = menu
+        def mixed(shop, price, key):
+            row = original(shop, price, key)
+            if shop == "가람":
+                row["content"] = "과거 2000원 | " + row["content"].replace("라떼","현재 라떼")
+            return row
+        with patch(__name__+".menu",side_effect=mixed), patch.object(
+                price_context,"classify",side_effect=lambda *a:review(*a[-2:])) as classify:
+            self.exercise(True,True,True)
+            classify.assert_called_once()
+
+    @openai_areas("decision")
     def test_price_decision_and_file_survive_optional_search_failure(self):
         self.exercise(False,False,history=[],save=True)
         self.exercise(False,False,valuation=("raise","라떼 가격을 인상할까?"),history=[],save=True)
 
-    def exercise(self, public, specialist, ranking=False, structured=False, adaptive=False, valuation=None, history=None, save=False):
+    @openai_areas("decision")
+    def test_listing_only_survives_insufficient_benchmark(self):
+        self.exercise(False,False,listing=1)
+        self.exercise(False,False,listing=2)
+        self.exercise(False,False,listing=3)
+
+    def exercise(self, public, specialist, ranking=False, structured=False, adaptive=False, valuation=None, history=None, save=False, listing=False):
         inputs, queries, reviews, appraisals = [], [], [], []
         request = dict(goal="수익",proposal="가격 인상" if structured=="challenge" else "가격 변경",menu_name="라떼",market_basis="local_offer",
                        alternatives=[dict(action="구성 변경",benefit_hypothesis="만족도",
@@ -48,7 +69,14 @@ class Market(unittest.TestCase):
         def transport(req):
             body = json.loads(req.content)
             if req.url.host=="api.tavily.com":
+                if listing and "urls" in body:
+                    return httpx.Response(200,json=dict(results=[]))
                 queries.append(body["query"])
+                if listing:
+                    unit = "1잔 " if listing==3 else ""
+                    return httpx.Response(200,json=dict(results=[dict(title=name+" - 수원시 라떼",
+                        content=f"라떼 {unit}5300원",url=f"https://www.diningcode.com/profile.php?rid=AbC123xyZ{i}")
+                        for i,name in enumerate(["다온","마루","나래"][:listing])]))
                 if not public:
                     return httpx.Response(429)
                 rows = [menu("가람",4000,"a")] if len(queries)==1 else [menu("누리",6000,"b")]
@@ -153,6 +181,23 @@ class Market(unittest.TestCase):
         # below must still exclude the store price, identity and private address.
         self.assertTrue(all("result" in stage for stage in brief["economic_analysis"]))
         self.assertEqual(brief["verified_facts"]["registered_price"], "9000")
+        if listing:
+            card=result["read_views"][0]
+            self.assertEqual(card["kind"],"decision_options")
+            self.assertFalse(card.get("market_sample"))
+            self.assertIn("중앙값 5,300원",result["answer"])
+            self.assertEqual(card["price_grades"]["b"],listing)
+            self.assertNotIn("AbC123xyZ",str(inputs)+str(reviews))
+            self.assertNotIn("grade_b_signals",str(inputs[:-1])+str(reviews))
+            final=json.loads(inputs[-1]["input"][-1]["output"])["economic_decision"]
+            if listing==1:
+                self.assertNotIn("grade_b_signals",final)
+            else:
+                self.assertIn("B등급 참고",inputs[-1]["instructions"])
+                self.assertEqual(final["grade_b_signals"],[dict(stores=listing,
+                    unit="1잔" if listing==3 else "단위 미확인",median_krw=5300,low_krw=5300,high_krw=5300,
+                    use="conditional_check" if listing==3 else "hypothesis_only")])
+            return
         self.assertEqual(len(queries),2 if public else 1,queries)
         self.assertTrue(all("수원" in q and "라떼" in q for q in queries))
         for private in ("9000","비공개주소","자사식당"):

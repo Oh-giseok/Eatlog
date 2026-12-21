@@ -136,9 +136,11 @@ class AISessionDBTests(unittest.TestCase):
                          "request_key":str(uuid4())}).json()["id"]
         base = f"/ai/sessions/{sid}"
         with psycopg.connect(self.dsn) as conn:
-            for _ in range(2):
-                conn.execute("INSERT INTO store_customers(id,store_id,status,display_name) "
-                             "VALUES (%s,%s,'active','한가상')", (uuid4(),self.store))
+            # Two registered namesakes and one unlinked visitor. Only the two
+            # registered customers may appear in the merchant selector.
+            for account in (self.owner, self.other, None):
+                conn.execute("INSERT INTO store_customers(id,store_id,status,display_name,current_account_id) "
+                             "VALUES (%s,%s,'active','한가상',%s)", (uuid4(),self.store,account))
         with patch("eatlog_api.domains.ai.sessions.respond") as model:
             for path in ("/messages", "/messages/stream"):
                 for message in messages:

@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from . import business_decision, external_search, harness, report_commands, write_preview
 from .workflow import FORM, periods
+from . import merchant_choices
 
 EXPAND = "request_merchant_tools"
 CLARIFY_FORMAT = {"format": {"type": "json_schema", "name": "clarify_task", "strict": True,
@@ -174,10 +175,7 @@ class Plan:
     def request(self, payload, can_expand, search, preview, decision, specialist, *, scheduled_report=False):
         if self.clarify:
             return {**payload, "tools": [], "tool_choice": "none",
-                    "text": CLARIFY_FORMAT,
-                    "instructions": "업무 분류가 불확실합니다. 사용자 요청과 대화를 보고 원하는 업무나 대상 중 "
-                                    "이미 밝힌 조건은 다시 묻지 말고, 빠진 한 가지만 구체적인 한국어 질문으로 확인하세요. 가능한 해석이 둘이면 선택지를 짧게 제시하세요.  개인정보를 요구하거나 "
-                                    "업무를 수행하거나 결과를 단정하지 마세요."}
+                    "text": merchant_choices.FORMAT, "instructions": merchant_choices.GUIDE}
         if self.unscoped and can_expand and not scheduled_report and payload.get("tool_choice") in (None, "auto"):
             return {**payload, "tools": [], "tool_choice": "none", "text": PLAN_FORMAT,
                     "instructions": "잇로그(EatLog) 매장 도우미입니다. 내부 가명은 쓰지 마세요. " + CURRENT_TURN +
@@ -328,6 +326,46 @@ def sales_window(message):
     if match and (not match[2] or 1 <= int(match[2]) <= 91):
         return match[2] or match[1]
     return ""
+
+
+# Only names here. select() intersects with the server's authorized registry.
+CORE = frozenset("store_today_operations store_recorded_payments store_current_waiting store_current_seats store_pos_report store_review_report store_repeat_visits store_customer_overview store_current_visits store_operations_report store_booking_comparison".split())
+DIRECT_GUIDE = """
+사용자의 최종 결과에서 필요한 근거를 거꾸로 찾고, 원문과 현재 제공한 조건을 기준으로 직접 도구를 선택한다.
+분류 힌트는 참고일 뿐이다. 여러 자료를 하나의 결과로 요구하면 택일시키지 않는다. 수치와 기간은 조회로 확인한다.
+보고서 작성을 명시한 새 분석은 plan_analysis_report만 먼저 호출하고 다음 단계에서 근거를 모은다.
+예약·웨이팅 건수는 store_today_operations, 빈 좌석은 store_current_seats. 다른 업무·도구가 더 필요하면 request_merchant_tools를 단독 호출한다.
+단순 추천은 변경 준비나 발급이 아니다. 실행은 별도 승인이 필요하다.
+목적과 조건이 충분하면 확인 질문 없이 진행한다. 실제로 필수 조건이 빠졌거나 해석이 갈릴 때만 clarify_merchant_request를 단독 사용한다.
+업무조차 짐작할 수 없으면 후보를 만들지 말고 원하는 결과를 한 문장으로 묻는다. 같은 내용을 반복해서 묻지 않는다."""
+
+
+def guided_plan(topics, task):
+    """D uses the original domain registry. No category is an execution grant."""
+    if task == "chat":
+        return Plan.openai()
+    if task == "unclear":
+        # No business classification: only a small aggregate shortlist and expansion.
+        names = {"store_today_operations", "store_recorded_payments", harness.PRIOR_EVIDENCE,
+                 report_commands.TOOL, harness.PLAN_REPORT}
+    else:
+        analysis = task in ("analysis", "analysis_report")
+        names = capabilities(topics, analysis)
+        if task == "write":
+            names.add(write_preview.TOOL_NAME)
+        # The benefit form collects a draft only. Issuance still needs a separate approval.
+        if "queue" in topics:
+            names.update({"store_today_operations", "store_current_seats"})
+    return Plan(frozenset(topics), frozenset(names), task in ("read","unclear"))
+
+
+def direct_plan(topics, task):
+    names = set(CORE) | {harness.PRIOR_EVIDENCE, harness.PLAN_REPORT, report_commands.TOOL,
+                         business_decision.TOOL, "ui_action"}
+    # A focus can add reads. Write preparation still requires explicit expansion.
+    for domain in topics:
+        names.update("store_"+part for part in GROUPS[domain][1].split())
+    return Plan(frozenset(topics), frozenset(names), task in ("read","unclear"))
 
 
 def capabilities(topics, decision):

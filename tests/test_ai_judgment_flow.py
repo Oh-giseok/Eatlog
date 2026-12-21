@@ -393,13 +393,16 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(menus("한방순대국","얼큰순대국"),[])        # 여럿이면 고르지 않는다
 
     def test_loose_menu_quote_for_benchmark(self):
-        # V107: 단위 없는 국밥류 가격·게시일·따옴표 가게 이름으로 시세 표본을 만든다. 다른 지역·판매처 불명은 뺀다.
+        # V107: 단위가 빠진 가격은 게시일 기준 참고로만 보존한다. 다른 지역·판매처 불명은 뺀다.
         from datetime import date
         from eatlog_api.domains.ai import market_comparison as mc
         today=date(2026,12,17)
         good={"url":"https://example.com/a","title":"용인 순대국 맛집 '연탄순대국밥'","excerpt":"연탄순대국밥 (기본 / 순대만): 11,000원","published_date":"2026-10-09"}
         rows=mc.quotes([good],"용인","순대국",today)
-        self.assertEqual([(r["seller"],r["price"],r["unit"]) for r in rows],[("연탄순대국밥",11000,"1그릇")])
+        self.assertEqual([(r["seller"],r["price"],r["unit"]) for r in rows],[("연탄순대국밥",11000,"단위 미확인")])
+        self.assertEqual(rows[0]["date_basis"],"post_month")
+        self.assertFalse(rows[0]["comparable"])
+        self.assertIsNone(mc.compare(rows,"용인",12000,"기본 1그릇"))
         self.assertEqual(mc.quotes([dict(good,published_date="2026-04-01")],"용인","순대국",today),[])
         self.assertEqual(mc.quotes([dict(good,title="수원 순대국 맛집 '연탄순대국밥'")],"용인","순대국",today),[])
         self.assertEqual(mc.quotes([dict(good,title="용인 순대국 맛집")],"용인","순대국",today),[])

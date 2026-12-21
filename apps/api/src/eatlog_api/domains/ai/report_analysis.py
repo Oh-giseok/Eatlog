@@ -76,11 +76,11 @@ def enrich(report, material):
     topics = [name for name, (terms, _) in TOPICS.items() if any(term in subject for term in terms)]
     overview = not topics or any(term in subject for term in ("종합", "전체 운영", "전반"))
     report["analysis_purpose"] = (" · ".join(topics) if topics else "매장 운영") + " 현황과 개선 판단에 필요한 근거를 확인합니다."
-    if request:
-        report["analysis_purpose"] += " 요청 주제: " + request
     selected = []
     ranks = {}
     for topic, (_, fields) in TOPICS.items():
+        if topic == "고객" and report.get("editor") == "manus" and "재방문율" in subject:
+            fields = ("return_rate_pct", *fields)
         candidates = []
         for i, m in enumerate(metrics):
             if m["period_role"] == "comparison" or m["conflict"]:
@@ -103,7 +103,12 @@ def enrich(report, material):
         for topic in relevant:
             if position < len(ranks[topic]):
                 selected.append(ranks[topic][position])
-    report["key_metric_indices"] = selected[:3]
+    # Give each requested subject its own headline before filling a second row.
+    if report.get("editor") == "manus" and overview:
+        heads = [ranks[t][0] for t in relevant if ranks[t]]
+        report["key_metric_indices"] = heads[:6] if len(heads) > 3 else selected[:3]
+    else:
+        report["key_metric_indices"] = selected[:3]
     report["value_contract"] = {
         "value":"기존 number 또는 십진 문자열", "exact_value":"십진 문자열",
         "money":"unit 통화의 기록 금액", "quantity":"unit에 표시된 건·팀·명·개",
@@ -118,6 +123,21 @@ def enrich(report, material):
             section["category"] = "사용자 요청·가정"
     if any(m["field"] in ("paid_amount","net_amount","refund_amount") for m in metrics):
         report["limitations"].append("기록된 결제와 환불 기준입니다. 정산 매출과 이익을 계산할 자료는 포함하지 않습니다.")
+    if "editor_charts" in report:
+        # Manus owns narrative and visualization design. Bind values from verified records only.
+        report["charts"] = report.pop("editor_charts")
+        for chart in report["charts"]:
+            rows = [metrics[i] for i in chart["indices"]]
+            chart.update(labels="period",series="manus",unit=rows[0]["unit"],periods=[r["period"] for r in rows],
+                         data=[dict(label=(r["period_bounds"]["start"] or r["recorded_at"])[:10],
+                                    period=r["period"],value=r["value"],exact_value=r["exact_value"],metric_index=i)
+                               for i,r in zip(chart["indices"],rows)])
+        report["analysis_scope"] = [dict(message=n,metric_indices=[i for i,m in enumerate(metrics) if m["message"]==n],
+                                          source_urls=[s["url"] for s in report["sources"] if s.get("message")==n])
+                                    for n,_,_ in turns]
+        report["quality_review"] = dict(turns=[],retained_passages=0)
+        report_content.validate(report)
+        return
     groups = defaultdict(list)
     for i,m in enumerate(metrics):
         if m["conflict"]:
@@ -164,7 +184,10 @@ def enrich(report, material):
     report_content.structure(report, turns, topics, overview, material)
     if authored:
         report["summary"] = summary
-        report["strategies"] = [p for p in report["strategies"] if not p.get("from_snapshot")]
+        # The authored edition already summarizes the evidence. Do not append chat transcripts.
+        report["analysis_sections"] = [s for s in report["analysis_sections"] if not s.get("from_conversation")]
+        report["strategies"] = [p for p in report["strategies"]
+                                if not p.get("from_snapshot") and not p.get("from_conversation")]
         for section in original:
             if section["category"] == "분석 한계" and section["body"] not in report["limitations"]:
                 report["limitations"].append(section["body"])
@@ -186,7 +209,7 @@ def build_findings(report, material, topics, overview):
     if topics or overview:
         topic = "매장 종합 운영" if overview else " · ".join(TITLES[t] for t in topics)
         report["report_title"] = topic + " 분석 보고서"
-    report["analysis_request"] = next((e["text"] for e in reversed(material["conversation"]) if e["role"]=="user"),"")
+    report.pop("analysis_request", None)
     purposes={"결제":"매출 분석을 위해 결제·환불 규모와 순결제액의 구성 및 점검 항목을 파악합니다.",
               "예약":"예약 상태와 실제 입장 전환을 점검합니다.","웨이팅":"웨이팅 단계별 규모와 대기시간을 확인합니다.",
               "방문":"방문 건수와 인원으로 이용 규모를 확인합니다.","메뉴":"메뉴별 판매량과 판매 구성을 확인합니다.",
@@ -273,7 +296,7 @@ def build_findings(report, material, topics, overview):
             if {"identified_customers","returning_customers"}<=fields.keys() and "new_customers" not in fields:
                 total=metrics[fields["identified_customers"]];repeat=metrics[fields["returning_customers"]]
                 if total["source"]=="재방문 집계" and 0<=Decimal(repeat["exact_value"])<=Decimal(total["exact_value"]):
-                    finding("식별 고객의 방문 빈도",f"식별 고객 {display(total)} 중 기간 내 두 번 이상 방문한 고객은 {display(repeat)}입니다.",[fields["identified_customers"],fields["returning_customers"]])
+                    finding("식별 고객의 방문 빈도",f"식별 고객 {display(total)} 중 기간 내 방문 기록이 두 건 이상인 고객은 {display(repeat)}입니다.",[fields["identified_customers"],fields["returning_customers"]])
                     series("식별 고객과 재방문 고객",["identified_customers","returning_customers"])
         if "방문" in topics or overview:
             channels=[k for k in fields if k.startswith("visit_channel:")]

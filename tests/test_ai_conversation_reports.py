@@ -27,6 +27,22 @@ def sample():
 
 
 class ReportFiles(TestCase):
+    def test_partial_invalid_charts_keep_valid_chart_and_strategy_risk(self):
+        material, outline = sample()
+        data = outline.model_dump()
+        chart = dict(title="기간별 방문 변화", type="column", indices=[0,1], insight="방문 인원이 늘었습니다.")
+        data["chart_plan"] = [dict(chart, indices=[0,0]), chart]
+        data["strategies"] = [dict(priority="우선", rationale="방문 증가", action="혼잡 시간 확인",
+                                  expected_effect="대기 완화", indicator="대기 시간", messages=[2],
+                                  risk="대기 시간이 늘면 중단합니다.")]
+        checked = reports.parse_outline(json.dumps(data), material)
+        self.assertEqual([c.indices for c in checked.chart_plan], [[0,1]])
+        self.assertIn("대기 시간이 늘면 중단합니다.", " ".join(report_files.strategy_lines(checked.strategies[0].model_dump())))
+        data["chart_plan"] = [dict(chart, indices=[99,1])]
+        checked = reports.parse_outline(json.dumps(data), material)
+        self.assertIsNone(checked.chart_plan)
+        self.assertEqual(len(checked.strategies), 1)
+
     def test_title_keeps_requested_metric_after_summary(self):
         import httpx
         period = {"start_date":"2026-12-12","end_date":"2026-12-18"}
@@ -61,6 +77,31 @@ class ReportFiles(TestCase):
             self.assertIsNone(reports.checked_title(bad, material, {"percent":30}))
         title = "방문 추이와 매출 30% 성장 목표"
         self.assertEqual(reports.checked_title(title, material, {"percent":30}), title)
+
+    def test_editor_owns_chart_and_sections_even_when_a_strategy_has_no_evidence(self):
+        material, outline = sample()
+        data=outline.model_dump()
+        data["strategies"]=[dict(action="근거 없는 운영 전략")]
+        data["chart_plan"]=[dict(title="기간별 방문 인원 변화",type="column",indices=[0,1],insight="방문 인원 증가")]
+        with patch.dict("os.environ",MANUS_API_KEY="fixture"),patch.object(reports.manus_report,"draft",return_value=json.dumps(data)):
+            report=reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material)
+        self.assertEqual(report["editor"],"manus")
+        self.assertFalse(report["strategies"])
+        self.assertEqual([{k:s[k] for k in reports.Section.model_fields} for s in report["analysis_sections"]],
+                         data["analysis_sections"])
+        self.assertEqual(report["analysis_sections"][0]["metric_indices"],[0,1])
+        self.assertEqual([p["value"] for p in report["charts"][0]["data"]],[0,37])
+        for fmt in ("json","pdf","docx"):
+            self.assertTrue(report_files.render(report,fmt))
+        reports.refresh_saved(report,material)
+        self.assertEqual(report["charts"][0]["series"],"manus")
+        self.assertEqual(report["charts"][0]["insight"],"방문 인원 증가")
+        data["chart_plan"][0]["title"]=material["conversation"][0]["text"]
+        self.assertIsNone(reports.parse_outline(json.dumps(data),material).chart_plan)
+        data["chart_plan"][0]["title"]="기간별 방문 인원 변화"
+        for bad in ([0,0],[0,20],[-1,0],[1,0]):
+            data["chart_plan"][0]["indices"]=bad
+            self.assertIsNone(reports.parse_outline(json.dumps(data),material).chart_plan)
 
     def test_files_share_grounded_values_and_korean(self):
         material, outline = sample()
@@ -184,6 +225,19 @@ class ReportFiles(TestCase):
             if topic == "메뉴":
                 self.assertEqual(len(r["charts"]),1)
                 self.assertEqual([r["metrics"][i]["value"] for i in r["charts"][0]["indices"]],["7","2"])
+
+    def test_manus_omits_chat_turns_in_export(self):
+        material, expected = sample()
+        prompt = "이번 상담의 결과를 보고서로 만들어 주세요."
+        material["conversation"][0]["text"] = prompt
+        expected.summary = prompt + " 챗봇: 더 궁금한 점이 있나요? 방문 추이를 검토합니다."
+        with patch.dict("os.environ", MANUS_API_KEY="fixture"), patch.object(
+                reports.manus_report, "draft", return_value=expected.model_dump_json()):
+            report = reports.get_report(uuid4(),uuid4(),uuid4(),"가상 매장",material)
+        self.assertEqual(report["summary"],"방문 추이를 검토합니다.")
+        content = report_files.render(report,"json").decode("utf8")
+        self.assertNotIn(prompt,content)
+        self.assertNotIn("더 궁금한",content)
 
     def test_manus_editor_contract(self):
         import httpx

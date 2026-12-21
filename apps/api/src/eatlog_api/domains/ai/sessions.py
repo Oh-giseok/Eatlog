@@ -225,6 +225,9 @@ def _crm_display(conn, account_id, session, messages):
     for message, index, refs in cards:
         views = message["read_views"]
         labels = {key: names[key] or "이름 미등록" for key in refs if key in names}
+        if views[index]["kind"] == "store_customer_name_candidates":
+            from .merchant.extra_reads import distinguish_names
+            labels = distinguish_names(conn,account_id,session["store_id"],labels)
         views[index] = {**views[index], "display_labels": labels}
         view = views[index]
         field = "answer" if "answer" in message else "content"
@@ -323,6 +326,9 @@ def visible_history(conn, session_id, account, *, permissions=None, analysis_onl
                 (session_id, account["id"], session["store_id"]),
             ).fetchone()
             result["custom_title"] = record["title"] if record else None
+    if session["mode"] == "merchant" and not analysis_only:
+        from . import merchant_choices
+        merchant_choices.filter_history(messages)
     report_tools = [row.pop("_report_tools",None) for row in messages]
     visible = [_report_turn(row,used) if analysis_only and session["mode"]=="merchant"
                else presentation.visible(row) for row,used in zip(messages,report_tools)]

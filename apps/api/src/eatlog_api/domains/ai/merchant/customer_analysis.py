@@ -6,42 +6,52 @@ from decimal import Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException
 
+from fastapi import HTTPException
 from .... import auth
 from ... import store_crm
 from ...store_visit_writes import authorize
 
 
 def _customer(conn, store_id: UUID, customer_id: UUID):
-    row = conn.execute("SELECT id FROM store_customers WHERE id=%s AND store_id=%s",
-                       (customer_id, store_id)).fetchone()
-    if row is None:
-        raise HTTPException(404, detail={"code": "CUSTOMER_NOT_FOUND"})
+    store_crm.require_identified_customer(conn, store_id, customer_id)
 
 
-def visit_analysis(account_id: UUID, store_id: UUID, customer_id: UUID):
+def visit_analysis(account_id: UUID, store_id: UUID, customer_id: UUID, days=None, start_day=None, end_day=None):
     # Shared CRM owns the customer/visit relation and rechecks membership.
-    shared = store_crm.get_customer(store_id, customer_id, {"id": account_id})
     with auth.connection() as conn, conn.transaction():
         authorize(conn, account_id, store_id, "crm.customers.read")
+        _customer(conn, store_id, customer_id)
+        shared = store_crm.get_customer(store_id, customer_id, {"id": account_id})
         zone = ZoneInfo(conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()["timezone"])
-    arrivals = sorted({row["id"]: row["arrived_at"] for row in shared["visits"]
-                       if row["arrived_at"] is not None}.values())
+        period = None
+        if days is not None or start_day is not None or end_day is not None:
+            from .report_reads import _period
+            period = _period(conn, store_id, days, start_day, end_day)
+        member = conn.execute("""SELECT 1 FROM store_memberships
+            WHERE store_id=%s AND store_customer_id=%s AND status='active' LIMIT 1""",
+            (store_id,customer_id)).fetchone()
+    records = {row["id"]:row for row in shared["visits"] if row["arrived_at"] is not None
+               and (not period or period["start"] <= row["arrived_at"] < period["end"])}
+    arrivals = sorted(row["arrived_at"] for row in records.values() if row["status"] != "cancelled")
     local = [value.astimezone(zone) for value in arrivals]
     intervals = [(b - a).total_seconds() / 86400 for a, b in zip(arrivals, arrivals[1:]) if b > a]
     weekdays = Counter(value.weekday() for value in local)
     hours = Counter(value.hour for value in local)
     cutoff = datetime.now(zone) - timedelta(days=30)
-    return {"status": "ok", "customer_ref": str(customer_id), "visit_count": len(arrivals),
+    return {"status": "ok", "customer_ref": str(customer_id), "visit_count": len(records),
+            "period": {key:period[key] for key in ("start_date","end_date","timezone")} if period else None,
+            "active_member":bool(member), "attended_count":len(arrivals),
+            "cancelled_count":len(records)-len(arrivals), "repeat_by_records":len(records)>=2,
             "first_visit": arrivals[0].isoformat() if arrivals else None,
             "last_visit": arrivals[-1].isoformat() if arrivals else None,
             "average_interval_days": round(sum(intervals) / len(intervals), 1) if intervals else None,
+            "weekday_names": ["월화수목금토일"[day]+"요일" for day, _ in weekdays.most_common(3)],
             "interval_sample": len(intervals), "top_weekdays": [day for day, _ in weekdays.most_common(3)],
             "top_hours": [hour for hour, _ in hours.most_common(3)],
             "visits_last_30_days": sum(value >= cutoff for value in local),
             "recent_visits": [value.isoformat() for value in reversed(arrivals[-10:])],
-            "timezone": str(zone), "basis": "distinct_confirmed_actual_visits; no_anonymous_inference"}
+            "timezone": str(zone), "basis": "attributed_records_including_cancelled; patterns_attended_only; anonymous_excluded"}
 
 
 def booking_analysis(account_id: UUID, store_id: UUID, customer_id: UUID):

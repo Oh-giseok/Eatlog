@@ -1,5 +1,6 @@
 """Local comparison of accepted public evidence. Never serialize store records to a provider."""
 import re
+import unicodedata
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -210,34 +211,63 @@ def localize(plan, scope, product):
 
 
 def quotes(sources, area, product, today, own_name=""):
+    return benchmark_rows(sources, area, product, today, own_name)[0]
+
+
+def benchmark_rows(sources, area, product, today, own_name=""):
     """One unambiguous regular menu line per seller and unit."""
+    from .price_context import qualified
+    from .menu_sources import blog
+    counts = dict(price_duplicates=0, price_conflicts=0, price_stores=0, price_accepted=0,
+                  price_post_only=0, price_missing_unit=0, price_dated=0)
     if not area or not product or SPECIAL.search(product):
-        return []
+        return [], counts
     pattern = re.compile(rf"(?<!\w){re.escape(product)}\s*[:(·-]?\s*(?:기본|보통|일반|단품)?\s*"
-                         rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대(?!표)|부터|이상|미만|~)")
+                         rf"(?P<unit>{evidence.UNIT})\s*[):·-]?\s*(?:당|가격|판매가|현재가|정상가|정가|은|는)?\s*(?P<price>{evidence.MONEY})(?!대(?!표)|부터|이상|미만|~)")
     # V107(2026-12-17): 공개 글은 단위·기준월을 거의 적지 않는다. 엄격한 방식이 실패한 글에만
-    # 단위 없는 국밥류 가격(1그릇), 게시일 기준월, 따옴표 가게 이름, 6개월 기간을 허용한다.
+    # 단위 미확인 참고 가격, 게시일 기준월, 따옴표 가게 이름, 6개월 기간을 허용한다.
     grouped = {}
     for source in sources:
         text = source["title"] + " " + source["excerpt"]
-        if (source.get("link_available") is False or SPECIAL.search(text) or evidence.AD.search(text)
+        if (source.get("link_available") is False or blog(source["url"]) or qualified(text) or SPECIAL.search(text) or evidence.AD.search(text)
                 or evidence.COMMAND.search(text) or not evidence.area_found(area, text)):
             continue
         found = _strict_quote(source, text, pattern, product, today) or _loose_quote(source, text, product, today)
         if not found:
             continue
         seller, (y, m), unit, raw = found
-        if own_name and (seller in own_name or own_name in seller):
+        identity = "".join(unicodedata.normalize("NFKC",seller).split()).casefold()
+        own = "".join(unicodedata.normalize("NFKC",own_name or "").split()).casefold()
+        if own and (identity in own or own in identity):
             continue
         raw = raw.replace(",","")[:-1]
         price = Decimal(raw.rstrip("만")) * (10000 if raw.endswith("만") else 1)
         if price <= 0 or price != int(price) or unit in ("기본","보통","일반","단품"):
             continue
-        grouped.setdefault(UNITS.get(unit,unit),{}).setdefault(seller, {})[int(price)] = (source["url"], f"{y}-{m:02}")
-    cohorts = [[dict(month=month,unit=unit,seller=s,price=p,url=url)
-                for s,values in sellers.items() if len(values)==1 for p,(url,month) in values.items()]
+        # Product and area are fixed by this call. Only regular on-site prices survive.
+        values = grouped.setdefault(UNITS.get(unit,unit),{}).setdefault(identity, {})
+        month = f"{y}-{m:02}"
+        basis = "menu_month" if evidence.reference_periods(text) else "post_month"
+        if int(price) in values:
+            counts["price_duplicates"] += 1
+            old = values[int(price)]
+            if (old[3] == "menu_month",old[1]) >= (basis == "menu_month",month):
+                continue
+        elif len(values) == 1:
+            counts["price_conflicts"] += 1
+        values[int(price)] = (source["url"], month, seller, basis)
+    # Keep weak evidence available for reference, outside comparable statistics.
+    cohorts = [[dict(month=month,unit=unit,seller=s,price=p,url=url,date_basis=basis,
+                     comparable=basis=="menu_month" and unit!="단위 미확인")
+                for values in sellers.values() if len(values)==1 for p,(url,month,s,basis) in values.items()]
                for unit,sellers in grouped.items()]
-    return max(cohorts,key=lambda rows:(len(rows), max((r["month"] for r in rows), default="")),default=[])
+    result = max(cohorts,key=lambda rows:(sum(r["comparable"] for r in rows),len(rows),
+                                         max((r["month"] for r in rows),default="")),default=[])
+    counts.update(price_accepted=sum(r["comparable"] for r in result), price_stores=len(result),
+                  price_dated=sum(r["date_basis"]=="menu_month" for r in result),
+                  price_post_only=sum(r["date_basis"]=="post_month" for r in result),
+                  price_missing_unit=sum(r["unit"]=="단위 미확인" for r in result))
+    return result, counts
 
 
 def _strict_quote(source, text, pattern, product, today):
@@ -271,13 +301,14 @@ def _loose_quote(source, text, product, today):
             months = {(posted.year, posted.month)}
         except ValueError:
             pass
-    match = evidence.menu_quote((product,), text)
+    from .price_context import menu_names
+    match = evidence.menu_quote(menu_names(product), text)
     if len(sellers)!=1 or len(months)!=1 or not match:
         return None
     y,m = next(iter(months))
     if not 0 <= (today.year-y)*12+today.month-m <= evidence.OFFER_MONTHS:
         return None
-    return sellers.pop(), (y,m), match["unit"] or "1그릇", match["price"]
+    return sellers.pop(), (y,m), match["unit"] or "단위 미확인", match["price"]
 
 
 def catalog_reference(store_id, menu):
@@ -356,6 +387,7 @@ def price_summary(values):
 
 
 def compare(rows, area, own, description):
+    rows = [row for row in rows if row.get("comparable",True)]
     if not rows:
         return None
     values = [Decimal(row["price"]) for row in rows]

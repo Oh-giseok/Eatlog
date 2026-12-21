@@ -319,15 +319,23 @@ def repeat_visits(account_id, store_id, days=30, start_day=None, end_day=None):
         p = _period(conn, store_id, days, start_day, end_day)
         row = conn.execute(
             """SELECT count(*) AS customer_count,
-                      count(*) FILTER (WHERE visit_count >= 2) AS returning_count
-               FROM (SELECT vc.store_customer_id,count(DISTINCT v.id) AS visit_count
+                      count(*) FILTER (WHERE visit_count >= 2) AS returning_count,
+                      coalesce(sum(cancelled),0) AS cancelled
+               FROM (SELECT vc.store_customer_id,count(DISTINCT v.id) AS visit_count,
+                            count(DISTINCT v.id) FILTER (WHERE v.status='cancelled') AS cancelled
                      FROM visit_customers vc JOIN visits v
                        ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
-                     WHERE vc.store_id=%s AND v.status<>'cancelled' AND v.arrived_at >= %s AND v.arrived_at < %s
+                     JOIN store_customers sc ON (sc.id,sc.store_id)=(vc.store_customer_id,vc.store_id)
+                     WHERE vc.store_id=%s AND sc.status='active'
+                       AND EXISTS (SELECT 1 FROM store_memberships sm WHERE sm.store_id=sc.store_id
+                                   AND sm.store_customer_id=sc.id AND sm.status='active')
+                       AND v.arrived_at >= %s AND v.arrived_at < %s
                      GROUP BY vc.store_customer_id) x""", (store_id, p["start"], p["end"])).fetchone()
     return {"status": "ok", "period": {k: p[k] for k in ("start_date", "end_date", "timezone")},
             "identified_customers": int(row["customer_count"]), "returning_customers": int(row["returning_count"]),
-            "basis": "distinct_attributed_visits_in_period; anonymous_visits_excluded"}
+            "return_rate_pct": round(100 * row["returning_count"] / row["customer_count"], 2) if row["customer_count"] else None,
+            "cancelled_count": int(row["cancelled"]),
+            "basis": "attributed_records_including_cancelled; anonymous_visits_excluded"}
 
 
 def operations_comparison(account_id, store_id, days=7, start_day=None, end_day=None):

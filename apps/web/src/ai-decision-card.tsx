@@ -12,6 +12,8 @@ type Decision = {
   catalog_reference?:{product:string;match:'same_spec'|'same_name'|'similar_name';stores:number;test_stores:number;
     low:number;high:number;mean:number;median:number;own_to_mean?:number;own_to_median:number};
   selected_index?:number|null;
+  price_grades?:{product:string;area:string;checked:string;a:number;b:number;c:number;d:number;
+    samples:{unit:string;mean:number;median:number;low:number;high:number;rows:{url:string;price:number}[]}[]};
   market_sample?:{area:string;mean:number;median:number;low:number;high:number;own?:string;
     difference?:number;difference_pct?:number;rows:{month:string;unit:string;seller:string;price:number;reference?:number}[]};
   discount_test?:{percent:string;required_multiple:string|null;basis:string};
@@ -44,6 +46,7 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
   const margin=scenario?.scenarios.some(p=>p.contribution!=null);
   const buckets=scope?.buckets?.map(v=>scope.dimension==='hour'?v+'시':'월화수목금토일'[v-1]).join('·');
   const sample=data.market_sample;
+  const grades=data.price_grades;
   const catalog=data.catalog_reference;
   const average=catalog?.own_to_mean!=null;
   const basis=average?'평균 가격':'중앙값';
@@ -152,13 +155,24 @@ export function DecisionCard({report,answer}:{report:Record<string,unknown>;answ
     {data.reason && !answer?.includes(data.reason) && <small>{data.reason}</small>}
   </section>
   {sample?.rows?.length ? <section className="eatlog-ai-read-card eatlog-ai-options">
-    <strong>{data.menu} · {sample.area} 공개 가격 비교</strong>
-    <small>{sample.rows[0].month} · {sample.rows[0].unit} 기준 · {sample.rows.length}곳 표본</small>
-    {sample.rows.map(r=><div key={r.seller}>{r.seller} {r.reference && '['+r.reference+']'} · {amount(r.price,'원')}</div>)}
+    <strong>{data.menu} · {sample.area} A등급 공개 가격 비교</strong>
+    <small>{sample.rows[0].unit} 기준 · {sample.rows.length}곳 표본</small>
+    {sample.rows.map(r=><div key={r.seller}>{r.seller} · {r.month} {r.reference && '['+r.reference+']'} · {amount(r.price,'원')}</div>)}
     <strong>중앙값 {amount(sample.median,'원')} · 평균 {amount(sample.mean,'원')}</strong>
     <span>범위 {amount(sample.low,'원')} ~ {amount(sample.high,'원')}</span>
     {sample.own!=null ? <span>등록가 {amount(sample.own,'원')} · 중앙값 대비 {amount(sample.difference,'원')} ({amount(sample.difference_pct,'%')})</span>
       : <small>자사 판매 단위나 구성 확인 전에는 가격 차이를 계산하지 않습니다.</small>}
     <small>공개 자료에서 확인한 표본입니다. 지역 전체 시세와 실제 거리는 확인되지 않았습니다.</small>
-  </section> : null}</>;
+  </section> : null}
+  {grades?.samples.map(group=><section key={group.unit} className="eatlog-ai-read-card eatlog-ai-options">
+    <strong>{grades.area} {grades.product} · B등급 메뉴판 표시가</strong>
+    <small>{grades.checked} 조회 · {group.unit} · {group.rows.length===1?'단일 사례':group.rows.length+'곳'}</small>
+    {group.rows.map((row,i)=><div key={row.url}>
+      {/^https:\/\/(?:www\.)?(?:diningcode\.com\/profile\.php\?rid=[A-Za-z0-9]{6,16}|bluer\.co\.kr\/restaurants\/[1-9]\d{0,8})$/.test(row.url)
+        ? <a href={row.url} target="_blank" rel="noopener noreferrer">메뉴 출처 {i+1}</a> : '공개 메뉴'} · {amount(row.price,'원')}
+    </div>)}
+    <strong>중앙값 {amount(group.median,'원')} · 평균 {amount(group.mean,'원')}</strong>
+    <span>범위 {amount(group.low,'원')} ~ {amount(group.high,'원')}</span>
+    <small>조회일은 가격 적용일과 다를 수 있습니다. A등급 통계에서 제외했습니다.</small>
+  </section>)}</>;
 }

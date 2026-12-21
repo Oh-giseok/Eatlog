@@ -26,6 +26,7 @@ def response_format(names):
                            "type": "array", "items": {"type": "string", "enum": sorted(names)}}}}}}
 
 
+REVIEW_BASIS = ("unit_economics","demand_evidence","comparability","execution_risk","missing_evidence","conflicting_data","other")
 REVIEW_USE = ("changes_choice", "changes_conditions", "supports", "rejected", "unresolved")
 
 
@@ -40,7 +41,7 @@ def price_decision_codes(value):
     return {k:value[k] for k,codes in PRICE_DECISION.items() if value.get(k) in codes} if isinstance(value,dict) else {}
 
 
-def decision_format(names, indices, *, review_price=False, reviewed=False):
+def decision_format(names, indices, *, review_price=False, reviewed=False, initial=None):
     result=response_format(names)
     fmt=result["format"]
     fmt["name"]="decision_presentation"
@@ -52,9 +53,12 @@ def decision_format(names, indices, *, review_price=False, reviewed=False):
     if reviewed:
         # A diagnostic signal from the final model, never a selection or execution gate.
         schema["properties"]["review_use"] = {
-            "type":"string", "enum":list(REVIEW_USE),
+            "type":"string", "enum":[v for v in REVIEW_USE if initial is not False or v!="changes_choice"],
             "description":"How did the strongest specialist objection affect your independent recommendation?"}
-        schema["required"].append("review_use")
+        schema["properties"]["review_basis"] = {
+            "type":"string","enum":list(REVIEW_BASIS),
+            "description":"Decisive, observable basis for accepting or rejecting the objection. Explain briefly in the answer using evidence, without private reasoning."}
+        schema["required"].extend(["review_use","review_basis"])
     if review_price:
         assessment = {"type":"object","additionalProperties":False,"required":list(PRICE_DECISION),
                       "properties":{k:{"type":"string","enum":list(codes)} for k,codes in PRICE_DECISION.items()},
@@ -242,7 +246,7 @@ def visible(response):
             selected.add("store_pos_tables")
     show_search = bool(selected & SEARCH_TOOLS)
     result["read_views"] = [v for v in result.get("read_views") or []
-                            if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form","campaign_input","missing_conditions","decision_options"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)
+                            if v["kind"] in {"external_references", "my_reviewable_visits", "store_phone_booking_form","campaign_input","missing_conditions","merchant_choices","decision_options"} or v["kind"] in selected or (v["kind"] == "place_search" and show_search)
                             or v.get("candidates")]
     if not show_search:
         result["store_cards"] = []

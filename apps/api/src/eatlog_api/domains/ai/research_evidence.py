@@ -254,6 +254,8 @@ class Plan:
                 query += " 원문"
         elif self.period:
             query += " " + self.period
+        elif self.local and self.purpose=="offer" and self.fresh and self.refinement=="메뉴판 판매가":
+            query += f" {today.year}년 {today.month}월"
         elif self.fresh and self.refinement == "최신 공표 자료":
             previous = date.fromordinal(today.replace(day=1).toordinal() - 1)
             query += f" {previous.year}년 {previous.month}월"
@@ -952,7 +954,7 @@ def product_price(plan, text):
     names = {alias for w in names for alias in next((a for a in ALIASES if w in a), (w,))}
     product = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + ")"
     sep = r"[·:：()/-]*"
-    unit = re.search(rf"(?:{product}{sep}{UNIT}|{UNIT}{sep}{product}){sep}(?:당|가격|판매가|은|는)?{sep}{MONEY}", text)
+    unit = re.search(rf"(?:{product}{sep}{UNIT}|{UNIT}{sep}{product}){sep}(?:당|가격|판매가|현재가|정상가|정가|은|는)?{sep}{MONEY}", text)
     if unit:
         return unit
     return menu_quote(names, text)
@@ -972,7 +974,7 @@ def menu_quote(names, text):
                  if len(term) == 2 and name.endswith(term[0]))
     product = "(?:" + "|".join(map(re.escape, sorted(forms, key=len, reverse=True))) + ")"
     return re.search(rf"{product}[·:：/-]*(?:\((?:기본|보통|일반|단품)(?:/[^()\d]{{1,20}})?\)|"
-                     rf"(?P<unit>{UNIT}))?[·:：/-]*(?P<price>{MONEY})(?!대(?!표)|부터|이상|미만|~)", compact)
+                     rf"(?P<unit>{UNIT}))?[·:：/-]*(?:정상가|판매가|현재가|정가)?[·:：/-]*(?P<price>{MONEY})(?!대(?!표)|부터|이상|미만|~)", compact)
 
 
 def metric_match(metric, body):
@@ -1088,6 +1090,9 @@ def assess(plan, source, today, *, undated_ok=False):
                 matched.append(metric)
         return ("직접 근거",tuple(matched)) if matched else ("지표 수치·단위 불충족",())
     if plan.purpose=="offer":
+        from .price_context import qualified
+        if not plan.period and qualified(body):
+            return "현재 정상가 미확인", ()
         if not any(NAMES.get(w)!="station" and not w.endswith("역") for w in plan.must):
             return "비교 상품 미확인", ()
         if re.search(r"특선|특대|특사이즈|세트",body) and not re.search("보통|기본|일반",body):
@@ -1600,6 +1605,21 @@ def verified_item_statement(line, facts, *, legacy_advice=False):
     return all(fields[m[1] or m[4]] is not None and
                Decimal(str(fields[m[1] or m[4]])) == Decimal((m[2] or m[3]).replace(",",""))
                for m in matches)
+
+
+def independent_advice(line, claim):
+    """Allow a suggested test duration, never ungrounded quantities or market facts."""
+    if not claim.admissible or claim.kind in {"EXTERNAL_FACT","INTERNAL_FACT","CALCULATED_METRIC"}:
+        return False
+    if re.search(r"에 따르면|발표|보도|통계상|조사 결과|관측됐|기록됐|확인됐", line):
+        return False
+    advice = re.search(r"하세요|보세요|권합니다|세우세요|만드세요|하는 편|해야|봐야|두는 편|"
+                       r"하는 것이 좋|고려할 수|검토할 수|권장|추천|제안|살펴볼 수|권해요|해 보시", line)
+    if not advice:
+        return False
+    # A relative trial horizon is safe only as advice, never as a dated observation.
+    rest = re.sub(r"(?<![\d./-])\d{1,3}\s*(?:일|주|개월)\s*(?:동안|간)\s*", "", line)
+    return not re.search(r"\d|[％%]", rest)
 
 
 def local_claim(line, views):

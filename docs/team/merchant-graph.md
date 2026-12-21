@@ -3,7 +3,7 @@
 ## 로컬 개발용 Langfuse 관측
 
 일반 서버는 Langfuse 설정을 사용하지 않는다. 개발자가 프로젝트 루트의 로컬 `.env`에
-같은 프로젝트의 `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`,
+`EATLOG_LANGFUSE_ENABLED=1`과 같은 프로젝트의 `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`,
 `LANGFUSE_BASE_URL`(발급 화면의 서버 주소)을 설정한다. 키 접두사 대신 실제 인증과 추적 수신으로 확인한다.
 
 프로젝트 루트에서 다음 명령으로 가상 그래프 한 건의 전송과 수신을 확인한다.

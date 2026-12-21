@@ -50,8 +50,11 @@ def customer_name_candidates(account_id, store_id, query: str, offset: int = 0):
                       max(v.arrived_at) AS last_visited_at
                FROM store_customers sc LEFT JOIN visit_customers vc
                  ON (vc.store_customer_id,vc.store_id)=(sc.id,sc.store_id)
-               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id) AND v.status<>'cancelled'
-               WHERE sc.store_id=%s AND lower(regexp_replace(sc.display_name,'\\s+','','g')) LIKE %s
+               LEFT JOIN visits v ON (v.id,v.store_id)=(vc.visit_id,vc.store_id)
+               WHERE sc.store_id=%s AND (sc.current_account_id IS NOT NULL OR EXISTS (
+                     SELECT 1 FROM store_memberships sm WHERE sm.store_id=sc.store_id
+                       AND sm.store_customer_id=sc.id AND sm.status='active'))
+                 AND lower(regexp_replace(sc.display_name,'\\s+','','g')) LIKE %s
                GROUP BY sc.id ORDER BY
                  (lower(regexp_replace(sc.display_name,'\\s+','','g'))=%s) DESC,
                  last_visited_at DESC NULLS LAST,sc.id LIMIT 21 OFFSET %s""",
@@ -143,6 +146,39 @@ def crm_display_names(conn, account_id, store_id, ids):
     return {str(row["id"]): (row["display_name"] or "").strip() for row in rows}
 
 
+def distinguish_names(conn, account_id, store_id, names):
+    """Authorized UI only. Retrieve just four digits for verified homonyms."""
+    from collections import Counter
+    import psycopg
+    from ...store_memberships import phone_key
+    labels = {k:"".join(v.split()).casefold() for k,v in names.items() if v}
+    counts = Counter(labels.values())
+    ids = [UUID(k) for k,v in labels.items() if counts[v] > 1]
+    if not ids:
+        return names
+    authorize(conn,account_id,store_id,"crm.customers.read")
+    try:
+        key = phone_key()
+    except HTTPException:
+        return names
+    try:
+        with conn.transaction():
+            rows = conn.execute("""SELECT sc.id,right(pgp_sym_decrypt(sc.phone_cipher::bytea,%s),4) AS suffix
+                FROM store_customers sc JOIN store_memberships sm
+                ON (sm.store_id,sm.store_customer_id)=(sc.store_id,sc.id)
+                WHERE sc.store_id=%s AND sc.id=ANY(%s) AND sc.phone_verified_at IS NOT NULL
+                  AND sc.phone_cipher IS NOT NULL AND sc.status='active' AND sm.status='active'""",
+                (key,store_id,ids)).fetchall()
+    except psycopg.Error:
+        return names
+    result = dict(names)
+    for row in rows:
+        ref = str(row["id"])
+        if re.fullmatch("[0-9]{4}",row["suffix"] or ""):
+            result[ref] = f"{names[ref]} · 끝 {row['suffix']}"
+    return result
+
+
 def customer_card_labels(account_id, store_id, kind: str, record_ids: list[str]):
     """Resolve names only after tool execution, for the authorized UI projection."""
     if not record_ids:
@@ -151,6 +187,7 @@ def customer_card_labels(account_id, store_id, kind: str, record_ids: list[str])
     with auth.connection() as conn, conn.transaction():
         if kind == "crm":
             labels = crm_display_names(conn, account_id, store_id, ids)
+            labels = distinguish_names(conn,account_id,store_id,labels)
             return {key: value or "익명 고객" for key, value in labels.items()}
         else:
             authorize(conn, account_id, store_id, "reservations.manage")

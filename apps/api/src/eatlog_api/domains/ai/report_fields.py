@@ -51,6 +51,7 @@ STATUS = {"open":"접수","closed":"종료","resolved":"처리 완료","in_progr
 FIELDS = {
     "reservation_total": ("예약", "건"), "waitlist_total": ("웨이팅 신청", "팀"),
     "visitor_count": ("방문 인원", "명"), "unsettled_count": ("미결제 주문", "건"),
+    "return_rate_pct": ("기록 기준 재방문율", "%"),
     "identified_customers": ("식별된 고객", "명"), "returning_customers": ("재방문 고객", "명"),
     "no_show_percent": ("미방문율", "%"), "cancellation_percent": ("취소율", "%"),
     "median_wait_minutes": ("등록부터 입장 중앙값", "분"), "max_wait_minutes": ("등록부터 입장 최장", "분"),

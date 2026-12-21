@@ -16,3 +16,14 @@ dist/
 .vscode/*.code-workspace
 .private/
 var/media/
+
+# Database archives and local restoration copies
+eatlog_backup*
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.sql.zip
+*.sql
+!database/migrations/*.sql
+*.log

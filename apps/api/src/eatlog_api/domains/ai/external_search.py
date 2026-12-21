@@ -80,6 +80,14 @@ def public_source(row):
     return source
 
 
+def same_offer(left, right):
+    from .market_comparison import SELLER, QUOTED_SELLER
+    def seller(row):
+        return (SELLER.findall(row["title"]), QUOTED_SELLER.findall(row["title"]),
+                research_evidence.directory_seller(row))
+    return left["excerpt"] == right["excerpt"] and seller(left) == seller(right)
+
+
 def reference_view(result, answer=""):
     if result.get("status") != "ok":
         return None
@@ -218,7 +226,7 @@ def rerank(sources, purpose, terms, today, recent, *, excluded=None, verified_pe
         ranked.append(((preferred, bool(direct), matched, published if recent else ""),rank,source))
     kept = []
     for _, rank, row in sorted(ranked,key=lambda pair:pair[0],reverse=True):
-        if any(row["url"] == old["url"] or (
+        if any(row["url"] == old["url"] or (purpose == "offer" and same_offer(row, old)) or (purpose != "offer" and
                re.findall(r"[-+]?\d[\d,.]*%?", row["title"] + " " + row["excerpt"]) ==
                re.findall(r"[-+]?\d[\d,.]*%?", old["title"] + " " + old["excerpt"]) and
                SequenceMatcher(None,row["excerpt"],old["excerpt"],autojunk=False).ratio() >= .92)
@@ -309,6 +317,7 @@ def _evidence_windows(rows, plan, today, run, transport):
                     break
             # 날짜 미확인 참고 가격: 날짜만 빼고 모든 조건을 통과한 메뉴 가격 발췌(인용에는 쓰지 않음).
             if (len(run.undated_references) < 3
+                    and not any(same_offer(old,src) for old in run.undated_references)
                     and all(old["url"] != src["url"] for old in run.undated_references)
                     and any(research_evidence.undated_reference(goal, src, today) for goal in goals.values())):
                 run.undated_references.append(boundary.minimize(src))
@@ -385,6 +394,10 @@ def _fetch_once(topic, terms, transport, run):
             raise SearchUnavailable("missing_public_subject")
     elif recent or topic == PublicTopic.PREMIUM:
         query += f" {today.year}년 {today.month}월 기준"
+    from . import menu_sources
+    lane = menu_sources.route(plan,run)
+    if lane == "menu":
+        query = " ".join(dict.fromkeys((*query.split(), "공식","메뉴판","판매가")))
     rows = public_provider.request(query, run=run, transport=transport, structured=bool(plan),
                                    selection=public_provider.options(plan, run))
     run.signature = frozenset((s["url"], s["excerpt"]) for row in rows if (s := public_source(row)))
@@ -392,6 +405,11 @@ def _fetch_once(topic, terms, transport, run):
         regions = [w for w in plan.must if w.endswith("역") or w == plan.area or w in plan.places]
         run.region_missing = bool(regions) and not any(
             all(w in str(row.get("title")) + str(row.get("content")) for w in regions) for row in rows)
+        if plan.purpose == "offer" and not plan.period and not plan.parts:
+            from . import price_context
+            if lane:
+                rows, _ = menu_sources.prepare(rows,run,plan,today,lane,transport)
+            rows, _ = price_context.screen(rows, run, public_source, ModelBoundary())
         rows = _evidence_windows(rows, plan, today, run, transport)
     seasons = [term for term in terms if term in SEASON_TERMS]
     ranked = []
@@ -459,7 +477,10 @@ def _fetch_once(topic, terms, transport, run):
             if any(goal.fresh and not goal.period for goal in direct):
                 dated.add(id(source))
         candidates.sort(key=lambda s: -scores[id(s)])
-        return rerank(candidates, purpose, (), today, recent, excluded=excluded, verified_periods=dated)
+        ranked_sources = rerank(candidates, purpose, (), today, recent, excluded=excluded, verified_periods=dated)
+        if plan.purpose == "offer" and not plan.period and not plan.parts:
+            price_context.evidence_counts(ranked_sources, plan, today, run)
+        return ranked_sources
     return rerank(candidates,purpose,terms,today,recent) if planned else candidates
 
 
@@ -558,6 +579,8 @@ def search(account_id, store_id, topic, terms=()):
                         return hit[1]
                     checked, missing = research_loop.coverage(terms, hit[1]["public_evidence"], today)
                     if checked == hit[1]["public_evidence"] and not missing:
+                        if len(hit)>2:
+                            run.price_grades = hit[2]
                         run.record("cache_hit")
                         return {**hit[1], "cached":True}
             run.record("cache_miss")
@@ -618,7 +641,7 @@ def search(account_id, store_id, topic, terms=()):
         with _lock:
             if run.refined_by_advisor:
                 return result
-            _cache[cache_key] = (time.monotonic() + 900, result)
+            _cache[cache_key] = (time.monotonic() + 900, result, run.price_grades)
             _cache.move_to_end(cache_key)
             if len(_cache) > 128:
                 _cache.popitem(last=False)
@@ -634,7 +657,7 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citati
     if not view and citations_only:
         return "", None
     if not view:
-        return unavailable_answer({},answer,mixed,views,facts=facts), None
+        return (failure_notice({}) + ("\n\n"+answer if mixed else "")), None
     sources = {s["url"]:s for s in view["data"]}
     used = {}
     missing = result.get("missing_metrics",[])
@@ -741,7 +764,10 @@ def grounded_answer(result, answer, *, mixed=False, views=(), facts=None, citati
 def price_excerpts(sources, limit=3):
     """가격(원)이 있는 발췌만, 가격 앞 문맥 60자 안에서 잘라 돌려준다."""
     out = []
+    from .price_context import qualified
     for src in sources:
+        if qualified((src.get("title") or "")+" "+(src.get("excerpt") or "")):
+            continue
         excerpt = (src.get("excerpt") or "").replace("\u200b", "")
         money = re.search(research_evidence.MONEY, excerpt.replace(" ", "")) and re.search(
             r"\d[\d,.]*\s*만?\s*원", excerpt)
@@ -812,44 +838,10 @@ def sentence_changes(before, after):
     return counts
 
 
-def _decision_statements(paragraph):
-    for line in claim_lines(paragraph):
-        # Split independent clauses only when a market claim needs validation.
-        # Never detach a link from the statement it purports to support.
-        if research_evidence._external_claim(line) and not re.search(r"https?://|www\.|〔출처|\[\d+\]", line):
-            yield from re.split(r"[;；]\s+", line)
-        else:
-            yield line
-
-
-def _decision_evidence(answer, facts, views):
-    """Keep the model's paragraphs. Check claims against their own source, not search availability."""
-    scoped = False
-    for paragraph in answer.splitlines():
-        if not paragraph.strip():
-            yield None
-            continue
-        for line in _decision_statements(paragraph):
-            if not line.strip():
-                continue
-            # Keep gaps visible to the dependency check even if a validator
-            # rejects the whole observation before yielding a claim.
-            parts = research_evidence.local_clauses(line, facts, views, scoped=scoped)
-            if not parts:
-                scoped = False
-                yield research_evidence.Claim(line, "UNVERIFIED", (), False)
-            for part in parts:
-                if isinstance(part, research_evidence.Claim) and "catalog_reference" in part.dependencies:
-                    scoped = True
-                elif research_evidence._external_claim(line) and not (
-                        isinstance(part, research_evidence.Claim) and part.kind=="LIMITATION"):
-                    scoped = False
-                yield part
-
-
 def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=False):
-    """Keep grounded content and disclose a missing source at most once."""
-    return _unavailable_body(result, answer, mixed, views, facts=facts, optional=optional)
+    """Legacy API for unstructured historical responses only."""
+    from . import legacy_evidence
+    return legacy_evidence.unavailable_answer(result, answer, mixed, views, facts=facts, optional=optional)
 
 
 def _tidy_snippet(snippet):
@@ -861,10 +853,22 @@ def _tidy_snippet(snippet):
 def undated_reference_lines(refs):
     """날짜 미확인 참고 가격 단락(2026-12-18 결정). 모델 주장이나 시세 계산에는 연결하지 않는다.
 
-    research_loop.Run.undated_references를 받는다. 검색 결과(모델 입력)에는 넣지 않는다. 넣으면 모델이
-    출처 없는 숫자를 본문에 쓴다(12-18 앱 확인). 답변에 붙이는 연결은 agent.py 최종 반환부에서 할 예정이다
-    (지수님 agent.py 작업 후, 결정 목록 참고). 그 전까지 이 단락은 표시되지 않는다."""
-    priced = price_excerpts(refs or [])
+    agent.py가 최종 답변에만 붙인다. 같은 판매처의 충돌 가격은 둘 다 보류한다."""
+    from .market_comparison import SELLER, QUOTED_SELLER
+    from .price_context import AMOUNT
+    grouped = {}
+    for src in refs or []:
+        title = src.get("title","")
+        excerpt = src.get("excerpt","")
+        names = {a or b for a,b in SELLER.findall(title+" "+excerpt)} | set(QUOTED_SELLER.findall(title))
+        if not names and (seller := research_evidence.directory_seller(src)):
+            names.add(seller)
+        prices = {re.sub(r"[,\s]", "",price) for price in AMOUNT.findall(excerpt)}
+        if len(names)>1 or len(prices)!=1:
+            continue
+        identity = next(iter(names),src.get("url") or title).casefold()
+        grouped.setdefault(identity,{}).setdefault(prices.pop(),src)
+    priced = price_excerpts(next(iter(items.values())) for items in grouped.values() if len(items)==1)
     if not priced:
         return ""
     lines = ["", "날짜 미확인 참고 가격(게시일·기준월이 없는 검색 발췌 · 현재 가격인지, 같은 구성·양인지 별도 확인 필요)"]
@@ -872,7 +876,7 @@ def undated_reference_lines(refs):
     return "\n".join(lines)
 
 
-def _unavailable_body(result, answer, mixed, views=(), *, facts=None, optional=False):
+def failure_notice(result):
     cause = (result or {}).get("cause")
     notice = {
         "missing_public_subject":"공개 조사 대상을 안전하게 확인할 수 없어 검색하지 않았습니다. 공개 명칭을 확인해 주세요.",
@@ -890,59 +894,7 @@ def _unavailable_body(result, answer, mixed, views=(), *, facts=None, optional=F
     }.get(cause,UNAVAILABLE)
     if (result or {}).get("indirect_only"):
         notice = "관련 자료는 찾았지만 최근 기준월을 확인할 수 없어 현재 수치로 인용하지 않았습니다."
-    kept = []
-    lost_context = False
-    explained = False
-    decision = mixed and facts is not None
-    parts = _decision_evidence(answer, facts, views) if decision else claim_lines(answer)
-    paragraphs = [[]]
-    for line in parts:
-        if line is None:
-            if paragraphs[-1]:
-                paragraphs.append([])
-            continue
-        verified = line if isinstance(line, research_evidence.Claim) else None
-        line = verified.text if verified else line.strip()
-        if not line or re.search(r"https?://|www\.|〔출처|\[\d+\]",line):
-            lost_context |= bool(line)
-            continue
-        if not verified and (lost_context or not kept) and re.match(r"^(?:이는|이것은|이 수치는|이 금액은|해당 수치는)\s",line):
-            continue
-        if decision and not verified and not re.search(r"\d|[%％]",line) and not research_evidence._external_claim(line):
-            # Only evidence claims require grounding. Do not classify advice by tone.
-            claim = research_evidence.Claim(line,"HYPOTHESIS",(),True)
-        else:
-            claim = verified or research_evidence.local_claim(line,views)
-        if not claim.admissible:
-            lost_context = True
-            continue
-        if not mixed:
-            # No verified store read: keep only non-numeric next steps. Never
-            # reintroduce external claims or an alleged measured result here.
-            if (re.search(r"\d|[％%]|에 따르면|발표|보도|통계상|조사 결과",line) or
-                    not re.search(r"하세요|보세요|권합니다|세우세요|만드세요|확인하는 편|검토하는 편|확인해야|살펴봐야|함께 봐야|기준을 두는 편",line)):
-                continue
-        if not decision and line.endswith((",","，","이며","이고","하며")):
-            if claim.kind != "INTERNAL_FACT":
-                continue
-            line = re.sub(r"(?:이며|이고|하며)$","",line.rstrip(",，")).rstrip()+"입니다."
-        if (decision or line not in kept) and line != notice:
-            kept.append(line)
-            paragraphs[-1].append(line)
-            explained |= claim.kind == "LIMITATION" and "external_public_search" in claim.dependencies
-            lost_context = False
-    # Preserve model paragraphs whenever verification did not change the text.
-    original = [part.strip() for part in (_decision_statements(answer) if decision else claim_lines(answer)) if part.strip()]
-    body = answer.strip() if kept == original else "\n".join(kept)
-    if decision and kept != original:
-        body = "\n\n".join(" ".join(lines) for lines in paragraphs if lines)
-    if optional and body and (decision or explained or cause=="missing_public_subject"):
-        return body
-    if explained and cause in ("empty", "insufficient", "not_run", "budget", "no_official"):
-        return body
-    if facts and kept:
-        return body + "\n" + notice
-    return notice + ("\n\n" + body if kept else "")
+    return notice
 
 
 def independent(line, views=()):

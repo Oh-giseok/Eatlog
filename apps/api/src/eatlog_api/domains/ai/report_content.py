@@ -34,7 +34,7 @@ def label_metrics(metrics):
     for m in metrics:
         field, _, code = m["field"].partition(":")
         if field in {"reservation_status","reservation_share","waitlist_status"}:
-            m["name"] = ("예약 " if field.startswith("reservation") else "") + status_name(code)
+            m["name"] = ("예약 " if field.startswith("reservation") else "웨이팅 ") + status_name(code)
             if field == "reservation_share":
                 m["name"] += " 비중"
 
@@ -329,6 +329,8 @@ def structure(report, turns, topics, overview, material):
                 body = body.replace(marker, "").strip()
             body = re.sub(r"\s+([.!?。])", r"\1", body).strip()
             if not body:continue
+            if re.search(r"^(?:사용자|고객님|챗봇|assistant|user|EatLog AI)\s*[:：]|(?:알려드릴까요|선택해 주세요|도와드릴까요|더 궁금|질문해 주세요)", body, re.I):
+                continue
             if re.fullmatch(r"(?:안녕하세요[,!. ]*)?(?:EatLog AI입니다[.! ]*)?",body,re.I):continue
             if body in seen or "[생략]" in body or "[보호된 내용 생략]" in body:continue
             refs = match_numbers(body,metrics,indices)
@@ -384,9 +386,13 @@ def structure(report, turns, topics, overview, material):
     report["strategies"]=plans
     if turns:
         request = turns[-1][1]
-        report["analysis_request"] = request
+        # Retain the rendering intent only, never the original user prompt.
+        if "전체" in request and "일별" in request:
+            report["analysis_request"] = "전체 일별 내역"
         if request and (overview or not topics or not metrics):
-            report["analysis_purpose"] = request
+            subject = re.fullmatch(r"([가-힣A-Za-z ]{2,25}?)(?:을|를)\s*(?:정리|분석)해\s*주세요[.!?]?", request)
+            if subject and not topics:
+                report["analysis_purpose"] = subject[1].strip() + " 관련 지표를 검토합니다."
             if not topics:
                 from .report_fields import FIELDS
                 labels = {FIELDS[m["field"]][0] for m in metrics

@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from eatlog_api import auth
 from eatlog_api.domains.booking.reservation_reads import list_customer_reservations
@@ -130,6 +130,29 @@ class StaffSummary(OwnStoreOperations):
 class RecordId(BaseModel):
     model_config = ConfigDict(extra="forbid")
     record_id: UUID
+
+
+class VisitPeriod(BaseModel):
+    period_days: int | None = Field(default=None, ge=1, le=91)
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if (self.start_date is None) != (self.end_date is None):
+            raise ValueError("Both dates required")
+        if self.start_date and not 0 <= (self.end_date-self.start_date).days <= 90:
+            raise ValueError("Expected 1 to 91 store-local days")
+        return self
+
+
+class CustomerVisitArguments(RecordId, VisitPeriod):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RepeatVisitArguments(VisitPeriod):
+    model_config = ConfigDict(extra="forbid")
+    period_days: int = Field(default=30, ge=1, le=91)
 
 
 class ReservationAvailability(BaseModel):
@@ -353,11 +376,11 @@ MERCHANT_SPECS = {
     "store_active_waitlist": {"schema": ActiveQueueArguments, "description": "List live teams and automatic call status. No manual waitlist calls in chat. For waiting teams (including short status follow-ups) use status=waiting, called teams status=called, both status=all. Includes team and people counts. Names stay in authorized UI only. Use status=all for the first waiting candidate and distinguish already called teams. Requires reservations.manage.", "permissions": ("reservations.manage",), "handler": merchant_waitlist.active_waitlist},
     "store_current_visitor_people": {"schema": PageArguments, "description": "Read currently arrived, not completed visits and only linked CRM or source-booking name labels in authorized UI. A booking label is not proof of personal attribution. Requires visits.read, crm.customers.read and reservations.manage.", "permissions": ("visits.read", "crm.customers.read", "reservations.manage"), "handler": merchant_reports.current_visitor_people},
     "store_current_visits": {"schema": PageArguments, "description": "Read current arrived and not-yet-completed visits and guest counts in selected store, in authorized 20-record pages. No customer identity. Requires visits.read.", "permissions": ("visits.read",), "handler": merchant_reports.current_visits},
-    "store_repeat_visits": {"schema": ReportArguments, "description": "Count distinct identified store customers with one or at least two actual attributed visits in a period. Anonymous visits excluded. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_reports.repeat_visits},
+    "store_repeat_visits": {"schema": RepeatVisitArguments, "description": "Active store members only. Count customers with >=2 attributed visit records / >=1 in a period including cancelled visits. Not attendance. Exclude anonymous visitors. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_reports.repeat_visits},
     "store_daily_report": {"schema": DailyArguments, "description": "Shared daily report of visits, recorded paid, refund and net amounts by currency for 7/15/30 store-local days. Virtual POS records, not settled accounts. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_extra.daily_report},
     "store_order_detail": {"schema": RecordId, "description": "Read one selected-store POS order and items by verified order UUID, without customer attribution or provider identifiers. Requires pos.manage.", "permissions": ("pos.manage",), "handler": merchant_extra.order_detail},
     "store_customer_name_candidates": {"schema": CustomerNameArguments, "description": "Server-side exact or bounded partial whitespace-normalized CRM name candidates. Return opaque references only. Partial or homonym matches never prove identity; user must select one. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_extra.customer_name_candidates},
-    "store_customer_visit_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's actual attributed visits: lifetime count, first/last, valid interval sample, local weekday/hour pattern and recent visits. Reverify customer and crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_customer_analysis.visit_analysis},
+    "store_customer_visit_analysis": {"schema": CustomerVisitArguments, "description": "Selected registered CRM customer. All history by default, or 1-91 local days ending today, or explicit inclusive dates. Record count includes cancelled visits. Only attended_count and attendance patterns support coupon suggestions. Reverify customer and crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_customer_analysis.visit_analysis},
     "store_customer_booking_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's reservations and waitlist records only when store_customer_id is explicitly linked. Separate cancelled, grace-expired, confirmed no-show and admitted status. Requires crm.customers.read and reservations.manage.", "permissions": ("crm.customers.read", "reservations.manage"), "handler": merchant_customer_analysis.booking_analysis},
     "store_customer_payment_menu_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's attributed paid payments, per-payment refunds, remaining amounts and only personally attributed order items. No table-level inference or refund menu allocation. Requires crm.customers.read and pos.manage.", "permissions": ("crm.customers.read", "pos.manage"), "handler": merchant_customer_analysis.payment_menu_analysis},
     "store_selected_customer_membership": {"schema": RecordId, "description": "Read membership status, join date, authoritative points balance, recent points ledger, issued coupons and payment benefits only for an explicitly selected CRM customer in this store. No phone or account inference. Requires crm.customers.read. The customer must first be selected from authorized CRM candidates.", "permissions": ("crm.customers.read",), "handler": merchant_membership.selected_customer_membership},
@@ -474,8 +497,21 @@ def execute(name, arguments, account_id, mode="customer", store_id=None):
             if name=="store_today_operations":
                 return merchant_comparison.store_today_operations(account_id, store_id, zone)
             return merchant_comparison.store_visit_comparison(account_id, store_id, args.period_days, zone)
+        if name in ("store_customer_visit_analysis", "store_customer_booking_analysis",
+                    "store_customer_payment_menu_analysis"):
+            from ..store_visit_writes import authorize as check_crm
+            with auth.connection() as conn, conn.transaction():
+                check_crm(conn,account_id,store_id,"crm.customers.read")
+                if not conn.execute("""SELECT 1 FROM store_memberships sm JOIN store_customers sc
+                    ON (sm.store_id,sm.store_customer_id)=(sc.store_id,sc.id)
+                    WHERE sc.store_id=%s AND sc.id=%s AND sc.status='active' AND sm.status='active'""",
+                    (store_id,args.record_id)).fetchone():
+                    raise HTTPException(404,detail={"code":"CUSTOMER_NOT_FOUND"})
+        if name == "store_customer_visit_analysis":
+            return merchant_customer_analysis.visit_analysis(account_id, store_id, args.record_id,
+                                                              args.period_days, args.start_date, args.end_date)
         if name in ("store_reservation", "store_waitlist_entry", "store_visit", "store_customer", "store_customer_attributed_payments",
-                    "store_customer_visit_analysis", "store_customer_booking_analysis", "store_customer_payment_menu_analysis", "store_selected_customer_membership"):
+                    "store_customer_booking_analysis", "store_customer_payment_menu_analysis", "store_selected_customer_membership"):
             return MERCHANT_SPECS[name]["handler"](account_id, store_id, args.record_id)
         return MERCHANT_SPECS[name]["handler"](account_id, store_id)
     if mode != "customer" or store_id is not None or name not in SPECS or account_id is None:

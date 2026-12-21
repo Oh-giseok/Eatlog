@@ -181,7 +181,7 @@ def blocks(r):
             size=10
         for start in range(0,len(spec["indices"]),size):
             indices=spec["indices"][start:start+size]
-            yield spec["title"], "chart", [{**metrics[i],"chart_type":spec.get("type","bar"),
+            yield spec["title"], "chart", [{**metrics[i],"chart_type":spec.get("type","bar"),"single_series":spec.get("series")=="manus",
                 "insight":spec.get("insight") if start == 0 and spec.get("insight","") not in summary else None,
                 "label":spec["data"][start+n]["label"] if spec.get("labels")=="scenario" else metrics[i]["name"] if spec.get("labels")=="name" else period_text(metrics[i]["period"]),
                 "point":spec.get("data",[{}]*len(spec["indices"]))[start+n]} for n,i in enumerate(indices)]
@@ -236,9 +236,11 @@ def blocks(r):
     if not full_detail:
         comparison_sources = {m["source"] for m in metrics if m.get("period_role") == "comparison"}
         graphed_attribution.update(i for i in r.get("key_metric_indices",[])
-                                   if not metrics[i].get("conflict") and metrics[i]["source"] not in comparison_sources)
+                                   if not metrics[i].get("conflict") and metrics[i]["source"] not in comparison_sources
+                                   and not metrics[i]["field"].startswith("menu_quantity:"))
         graphed_attribution.update(i for c in charts if c.get("labels")=="name"
-                                   for i in c["indices"] if len(metrics[i]["name"]) <= 16)
+                                   for i in c["indices"] if len(metrics[i]["name"]) <= 16
+                                   and not metrics[i]["field"].startswith("menu_quantity:"))
     for i,m in enumerate(metrics):
         if i not in graphed_attribution:
             groups[m["source"]].append(m)
@@ -290,30 +292,33 @@ def graphic(data):
         draw.text((x,y),text,fill=color,font=font,anchor=anchor)
     vals=[Decimal(str(m["value"])) for m in data]
     if kind=="column":
-        for j,m in enumerate(data[:2]):
+        single=data[0].get("single_series",False)
+        for j,m in enumerate(data[:1 if single else 2]):
             x=15+285*j
             draw.rectangle((x,10,x+18,28),fill=palette[j])
             label(x+28,20,m["name"]+" ("+("원" if m["unit"]=="KRW" else m["unit"])+")",20)
         lo,hi=min(0,min(vals)),max(0,max(vals))
         scale=155/float(hi-lo or 1)
         zero=220+float(lo)*scale
-        step=900/(len(data)//2)
+        step=900/(len(data) if single else len(data)//2)
         width=min(62,step*.34)
         for y in range(65,221, 31):
             draw.line((10,y,910,y),fill="#E3EBF1")
         draw.line((10,zero,910,zero),fill="#778FA6",width=2)
         for i,(m,v) in enumerate(zip(data,vals)):
-            center=10+(i//2+.5)*step
-            x=center+(1 if i%2 else -1)*(width/2+3)
+            center=10+((i if single else i//2)+.5)*step
+            x=center if single else center+(1 if i%2 else -1)*(width/2+3)
             top=zero-float(v)*scale
             if v:
-                draw.rectangle((x-width/2,min(top,zero),x+width/2,max(top,zero)),fill=palette[i%2])
+                draw.rectangle((x-width/2,min(top,zero),x+width/2,max(top,zero)),fill=palette[0 if single else i%2])
             amount=format(v,",f")
             if "." in amount:
                 amount=amount.rstrip("0").rstrip(".")
-            label(center+(-1 if i%2==0 else 1)*step*.23,top+(-16 if v>=0 else 16),
-                  amount,min(20,int(step*.7/len(amount))),palette[i%2],"mm")
-            if i%2==0:
+            label(center if single else center+(-1 if i%2==0 else 1)*step*.23,top+(-16 if v>=0 else 16),
+                  amount,min(20,int(step*.7/len(amount))),palette[0 if single else i%2],"mm")
+            if single:
+                label(center,274,m["point"]["label"],18,anchor="mm")
+            elif i%2==0:
                 d=date.fromisoformat(m["period"]["date"])
                 label(center,274,f"{d.month}/{d.day} ({'월화수목금토일'[d.weekday()]})",20,anchor="mm")
     elif kind=="composition":
@@ -446,6 +451,7 @@ def strategy_lines(plan):
     return [plan.get("title","운영 점검"),"근거  ·  "+plan["rationale"],
             "실행  ·  "+plan["action"]+"   "+plan.get("check",""),
             "확인 지표  ·  "+plan["indicator"]+"   |   "+plan["expected_effect"],
+            *(["위험 및 중단 기준  ·  "+plan["risk"]] if plan.get("risk") else []),
             *([plan["limitation"]] if plan.get("limitation") else [])]
 
 
@@ -535,7 +541,10 @@ def pdf(r, output):
                     box.splitInRow=0
                     story.append(box)
                 else:
-                    story.append(panel([[[para(plan["priority"]+"   "+lines[0],11),*[para(line,9,after=0) for line in lines[1:]]]]],[width]))
+                    box=panel([[[para(plan["priority"]+"   "+lines[0],11),*[para(line,9,after=0) for line in lines[1:]]]]],[width])
+                    if box.wrap(width, 600)[1] < 550:
+                        box.splitInRow=0
+                    story.append(box)
                 story.append(Spacer(1,5))
         elif kind=="notes":story.append(panel([[[para(line,9,after=2) for line in data]]],[width]))
         elif kind=="links":

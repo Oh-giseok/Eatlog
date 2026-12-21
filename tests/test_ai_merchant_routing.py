@@ -118,13 +118,15 @@ class MerchantRoutingTests(unittest.TestCase):
                 log.tool(name, "completed", datetime.now(timezone.utc))
                 self.assertEqual(db.return_value.__enter__.return_value.execute.call_args.args[1][2], expected)
 
-    def capture(self, question, expand=False, history=None, read=None, mode="auto", context=None, answer="확인했습니다."):
+    def capture(self, question, expand=False, history=None, read=None, mode="auto", context=None, answer="확인했습니다.", expected=None):
         requests = []
 
         def handler(request):
             requests.append(json.loads(request.content))
             output = {"type":"message","content":[{"type":"output_text","text":answer}]}
-            if requests[-1].get("text", {}).get("format", {}).get("name") == "clarify_task":
+            if requests[-1].get("text", {}).get("format", {}).get("name") == "merchant_choices":
+                output["content"][0]["text"] = json.dumps(dict(choices=[dict(task="read",topic="sales",fields=[])]))
+            elif requests[-1].get("text", {}).get("format", {}).get("name") == "clarify_task":
                 output["content"][0]["text"] = json.dumps({"question":answer})
             elif requests[-1].get("text", {}).get("format", {}).get("name") == "merchant_turn":
                 output["content"][0]["text"] = json.dumps(
@@ -142,11 +144,325 @@ class MerchantRoutingTests(unittest.TestCase):
                 patch.object(agent.write_preview, "current_scope", return_value=None), \
                 patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
             result = agent.respond(question, [], "merchant", uuid4(), uuid4(), trusted_history=history or [], answer_mode=mode, screen_context=context)
-        self.assertEqual(result["answer"], answer)
-        if requests[0].get("text", {}).get("format", {}).get("name") == "clarify_task":
-            self.assertTrue(result["_slots"]["jev_clarify"])
+        if requests[0].get("text", {}).get("format", {}).get("name") == "merchant_choices":
+            from eatlog_api.domains.ai import presentation
+            self.assertTrue(result["_slots"]["merchant_choices"])
+            self.assertTrue(result["_slots"]["choice_question"])
+            self.assertIn("맞나요?",result["answer"])
+            self.assertFalse(presentation.visible(result).get("read_views"))
             self.assertFalse(result["tools_used"])
+        else:
+            self.assertEqual(result["answer"], expected or answer)
         return requests
+
+    def test_model_owns_choice_fields_without_invented_fallback(self):
+        from eatlog_api.domains.ai import merchant_choices as mc
+        self.assertEqual(mc.options([],"최근 30일 매출 비교"),{})
+        raw=json.dumps(dict(choices=[dict(task="analysis",topic="sales",fields=["metric","period"])]))
+        choices=mc.options([dict(type="message",content=[dict(type="output_text",text=raw)])],"최근 30일 매출 비교")
+        self.assertEqual(choices,{"매출 분석":dict(task="analysis",topic="sales",fields=["비교 지표","조회 기간"])})
+
+    def test_report_candidates_require_a_current_request(self):
+        from eatlog_api.domains.ai import merchant_choices as mc
+        rows=[dict(task="analysis_report",topic="operations",fields=[]),
+              dict(task="report",topic="report",fields=[]),
+              dict(task="read",topic="report",fields=[]),
+              dict(task="analysis",topic="visits",fields=[])]
+        items=[dict(type="message",content=[dict(type="output_text",text=json.dumps(dict(choices=rows)))])]
+        for q in ("요즘 우리 매장 좀 봐줘","손님이 줄었는데 왜 그래?", "매출 정리해줘",
+                  "보고서는 필요 없고 원인만 알려줘","보고서 작성 방법 알려줘","PDF로 만들지 말고 설명만"):
+            props=mc.format_for(q)["format"]["schema"]["properties"]["choices"]["items"]["properties"]
+            self.assertNotIn("report",props["topic"]["enum"])
+            self.assertNotIn("analysis_report",props["task"]["enum"])
+            self.assertEqual(list(mc.options(items,q)),["방문 분석"])
+        for q in ("매출 보고서로 작성해줘","지난번 보고서 보여줘","PDF로 저장해줘"):
+            self.assertEqual(sum("보고서" in k for k in mc.options(items,q)),1)
+        self.assertIn("보고서 조회",mc.options(items,"지난번 보고서 보여줘"))
+        self.assertIn("분석 보고서 작성",mc.options(items,"PDF로 저장해줘"))
+        self.assertIn("analysis_report",mc.FORMAT["format"]["schema"]["properties"]["choices"]["items"]["properties"]["task"]["enum"])
+
+    def test_report_scope_survives_jev_uncertainty_and_yes(self):
+        from eatlog_api.domains.ai import merchant_choices as mc, jev
+        q="우리 매장의 최근 30일간 매출, 방문 고객, 예약,\n웨이팅, 재방문율, 메뉴별 판매 실적을 종합적으로 분석해줘.\n\n매장의 강점과 문제점을 객관적으로 평가하고,\n경제적 관점에서 개선 우선순위를 정해줘.\n\n각 개선안의 기대 효과, 위험 요소, 실행 방법,\n성과 측정 지표까지 포함해서 경영 분석 보고서로 작성해줘."
+        topics=["sales","visits","booking","queue","pos"]
+        self.assertEqual(mc.report_tasks(q),("analysis_report",))
+        for how in ("보고서 작성 방법 알려줘","보고서 작성법 알려줘","보고서로 작성하지 마"):
+            self.assertFalse(mc.permits_report(how))
+        ballot=dict(choices=[dict(task="analysis_report",topic="sales",topics=topics,fields=[])])
+        def handler(request):
+            body=json.loads(request.content)
+            self.assertFalse(body["tools"])
+            schema=body["text"]["format"]["schema"]["properties"]["choices"]
+            self.assertEqual(schema["maxItems"],1)
+            self.assertEqual(schema["items"]["properties"]["task"]["enum"],["analysis_report"])
+            output=dict(type="message",content=[dict(type="output_text",text=json.dumps(ballot))])
+            return httpx.Response(200,json=dict(status="completed",output=[output]))
+        client=httpx.Client
+        with patch.dict(os.environ,JEV_MODE="active",OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
+                jev,"classify",return_value=jev.Hint("unclear",frozenset(),None)), patch.object(
+                httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            result=agent.respond(q,[],"merchant",uuid4(),uuid4(),trusted_history=[])
+        self.assertIn("한 건의 분석 보고서",result["answer"])
+        self.assertFalse(result.get("read_views"))
+        self.assertFalse(result.get("report_request"))
+        slots=result["_slots"]
+        self.assertIsNone(mc.selection(slots,"네 말고 예약만",original=q))
+        self.assertEqual(mc.selection(slots,"네",original=q)["topics"],topics)
+        history=[dict(role="user",content=q),dict(role="assistant",content=result["answer"],_slots=slots)]
+        with patch.dict(os.environ,JEV_MODE="active"),patch.object(jev,"classify",side_effect=AssertionError):
+            first,=self.capture("네",history=history)
+        offered={t["name"] for t in first["tools"]}
+        self.assertTrue({"plan_analysis_report","store_recorded_payments","store_repeat_visits",
+                         "store_booking_comparison","store_current_waiting","store_pos_report"} <= offered)
+        self.assertIn("최근 30일",str(first["input"]))
+
+    def test_uncertain_report_goes_to_fresh_plan_without_intermediate_selection(self):
+        from eatlog_api.domains.ai import jev
+        seen=[]
+        def handler(request):
+            body=json.loads(request.content)
+            seen.append(body)
+            if len(seen)==1:
+                self.assertEqual(body["text"]["format"]["name"],"merchant_resolution")
+                self.assertFalse(body["tools"])
+                answer=json.dumps(dict(state="ready",intent="analysis",action="none",output="file",
+                    domains=["booking","queue","visits","sales","pos"],missing_fields=[],review="main"))
+            else:
+                self.assertTrue({"plan_analysis_report","store_booking_comparison","store_current_waiting",
+                      "store_repeat_visits","store_recorded_payments","store_pos_report"} <= {t["name"] for t in body["tools"]})
+                answer="근거를 확인할 수 없습니다."
+            out=dict(type="message",content=[dict(type="output_text",text=answer)])
+            return httpx.Response(200,json=dict(status="completed",output=[out]))
+        client=httpx.Client
+        with patch.dict(os.environ,JEV_MODE="active",OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
+                jev,"classify",return_value=jev.Hint("unclear",frozenset(),None,verify=True)), patch.object(
+                httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            result=agent.respond("최근 매출, 예약, 방문, 웨이팅, 메뉴 판매를 분석해 보고서로 작성해줘",[],
+                                 "merchant",uuid4(),uuid4(),trusted_history=[])
+        self.assertEqual(len(seen),2)
+        self.assertFalse(result.get("report_request"))
+        self.assertFalse(result.get("read_views"))
+
+    def test_direct_clarification_is_not_execution(self):
+        from eatlog_api.domains.ai import merchant_choices as mc,jev
+        client=httpx.Client
+        def handler(request):
+            body=json.loads(request.content)
+            names={t["name"] for t in body["tools"]}
+            self.assertIn(mc.CLARIFY,names)
+            self.assertNotIn("plan_analysis_report",names)
+            self.assertNotIn("save_conversation_report",names)
+            self.assertNotIn("merchant_resolution",str(body.get("text")))
+            question=dict(type="function_call",name=mc.CLARIFY,call_id="q",
+                          arguments=json.dumps(dict(choices=[dict(task="read",topic="sales",fields=[])])))
+            sibling=dict(type="function_call",name="store_today_operations",call_id="r",arguments="{}")
+            return httpx.Response(200,json=dict(status="completed",output=[question,sibling] if mixed else [question]))
+        for mixed in (True,False):
+            with patch.dict(os.environ,JEV_MODE="active",OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
+                    jev,"classify",return_value=jev.Hint("unclear",frozenset(),None,direct=True)), patch.object(
+                    httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))), patch.object(
+                    agent.harness,"dispatch",side_effect=AssertionError):
+                result=agent.respond("그 금액 좀 확인해줘",[],"merchant",uuid4(),uuid4(),trusted_history=[])
+            self.assertFalse(result.get("tools_used"))
+            self.assertFalse(result.get("read_views"))
+            self.assertFalse(result.get("report_request"))
+            if mixed:
+                self.assertFalse(result["_slots"].get("choice_question"))
+            else:
+                self.assertIn("맞나요?",result["answer"])
+                self.assertTrue(result["_slots"]["choice_question"])
+
+    def test_confirm_only_single_complete_read(self):
+        from eatlog_api.domains.ai import merchant_choices as mc
+        row=dict(task="read",topic="sales",fields=[])
+        self.assertTrue(mc.confirmation({"매출 조회":row}))
+        self.assertFalse(mc.confirmation({"매출 조회":row,"예약 조회":dict(row,topic="booking")}))
+        self.assertFalse(mc.confirmation({"매출 조회":dict(row,fields=["기간"])}))
+        self.assertFalse(mc.confirmation({"변경 준비":dict(row,task="write")}))
+
+    def test_old_report_choices_filtered_on_display_and_submit(self):
+        from eatlog_api.domains.ai import merchant_choices as mc
+        label="매출 분석 보고서 작성"
+        card=dict(kind="merchant_choices",choices=[dict(label=label,fields=[]),dict(label="매출 조회",fields=[])])
+        history=[dict(role="user",content="요즘 매출이 어때?"),
+                 dict(role="assistant",content=mc.QUESTION,read_views=[card])]
+        mc.filter_history(history)
+        self.assertEqual(history[1]["read_views"][0]["choices"],card["choices"][1:])
+        self.assertEqual(len(card["choices"]),2)
+        slots={"merchant_choices":{label:dict(task="analysis_report",topic="sales",fields=[])}}
+        self.assertIsNone(mc.selection(slots,"업무 선택 · "+label,original=history[0]["content"]))
+        explicit="분석 보고서 작성"
+        slots["merchant_choices"][explicit]=slots["merchant_choices"][label]
+        self.assertIsNotNone(mc.selection(slots,"업무 선택 · "+explicit,original="매출 보고서 만들어줘"))
+        self.assertNotIn("보고서",mc.READ_GUIDE)
+
+    def test_mixed_aggregate_calls_in_one_model_round(self):
+        from datetime import datetime,timedelta
+        from zoneinfo import ZoneInfo
+        from eatlog_api.domains.ai import jev
+        q="오늘 예약 현황을 알려주고 어제까지 최근 30일 매출과 그 이전 30일 매출을 비교해줘."
+        today=datetime.now(ZoneInfo("Asia/Seoul")).date()
+        names=["store_today_operations","store_recorded_payments"]
+        requests=[]
+        def handler(req):
+            body=json.loads(req.content)
+            i=len(requests)
+            requests.append(body)
+            if i == 0:
+                self.assertTrue(body["parallel_tool_calls"])
+                calls = [dict(type="function_call", name=n, arguments="{}", call_id=str(j))
+                         for j,n in enumerate(reversed(names))]
+                return httpx.Response(200,json=dict(status="completed",output=calls))
+            self.assertEqual(i,1)
+            self.assertEqual(body["tools"],[])
+            self.assertEqual(body["tool_choice"],"none")
+            answer=json.dumps(dict(answer="두 기간을 확인했습니다.",display_tools=names))
+            out=dict(type="message",content=[dict(type="output_text",text=answer)])
+            return httpx.Response(200,json=dict(status="completed",output=[out]))
+        def dispatch(name,args,*a,**kw):
+            if name==names[0]:
+                self.assertFalse(args)
+                return dict(status="ok",date=str(today),timezone="Asia/Seoul",reservation_count=1,
+                            not_admitted_reservations=0,waiting_teams=0,called_teams=0,guest_count=0,visit_count=0)
+            self.assertEqual(args,dict(start_date=str(today-timedelta(days=30)),end_date=str(today-timedelta(days=1))))
+            return dict(status="ok",period=dict(**args,timezone="Asia/Seoul"),current=[],previous=[],
+                        previous_start=str(today-timedelta(days=60)),previous_end=str(today-timedelta(days=31)))
+        client=httpx.Client
+        with patch.dict(os.environ,JEV_MODE="active",OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="gpt-6-luna"), \
+             patch.object(jev,"classify",return_value=jev.Hint("read",frozenset({"sales","booking"}),None,guided=True)), \
+             patch.object(agent.auth,"connection") as db,patch.object(agent.harness,"dispatch",side_effect=dispatch) as reads, \
+             patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+            result=agent.respond(q,[],"merchant",uuid4(),uuid4(),trusted_history=[])
+        self.assertEqual(reads.call_count,2)
+        self.assertEqual(result["answer"],"두 기간을 확인했습니다.")
+
+    def test_mixed_request_does_not_repeat_successful_payment_window(self):
+        from datetime import datetime,timedelta
+        from zoneinfo import ZoneInfo
+        from eatlog_api.domains.ai import jev
+        q="오늘 예약 현황을 알려주고 어제까지 최근 30일 매출과 그 이전 30일 매출을 비교해줘."
+        today=datetime.now(ZoneInfo("Asia/Seoul")).date()
+        names=["store_today_operations","store_recorded_payments"]
+        requests=[]
+        def handler(req):
+            body=json.loads(req.content)
+            i=len(requests)
+            requests.append(body)
+            if i<2:
+                self.assertIn(names[i],[t["name"] for t in body["tools"]])
+                args={} if not i else {"period_days":30}
+                out=dict(type="function_call",name=names[i],arguments=json.dumps(args),call_id=str(i))
+            else:
+                self.assertNotIn(names[1],[t["name"] for t in body["tools"]])
+                answer="두 기간을 확인했습니다."
+                if body.get("text"):
+                    answer=json.dumps(dict(answer=answer,display_tools=names))
+                out=dict(type="message",content=[dict(type="output_text",text=answer)])
+            return httpx.Response(200,json=dict(status="completed",output=[out]))
+        def dispatch(name,args,*a,**kw):
+            if name==names[0]:
+                self.assertFalse(args)
+                return dict(status="ok",date=str(today),timezone="Asia/Seoul",reservation_count=1,
+                            not_admitted_reservations=0,waiting_teams=0,called_teams=0,guest_count=0,visit_count=0)
+            self.assertEqual(args,dict(start_date=str(today-timedelta(days=30)),end_date=str(today-timedelta(days=1))))
+            return dict(status="ok",period=dict(**args,timezone="Asia/Seoul"),current=[],previous=[],
+                        previous_start=str(today-timedelta(days=60)),previous_end=str(today-timedelta(days=31)))
+        client=httpx.Client
+        with patch.dict(os.environ,JEV_MODE="active",OPENAI_API_KEY="fixture",EATLOG_OPENAI_MODEL="gpt-6-luna"), \
+             patch.object(jev,"classify",return_value=jev.Hint("read",frozenset({"sales","booking"}),None)), \
+             patch.object(agent.auth,"connection") as db,patch.object(agent.harness,"dispatch",side_effect=dispatch) as reads, \
+             patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler))):
+            db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+            result=agent.respond(q,[],"merchant",uuid4(),uuid4(),trusted_history=[])
+        self.assertEqual(reads.call_count,2)
+        self.assertEqual(result["answer"],"두 기간을 확인했습니다.")
+
+    def test_compound_window_scoped_to_payments(self):
+        from datetime import date
+        from eatlog_api.domains.ai import merchant_choices as mc
+        q="오늘 예약 현황을 알려주고 어제까지 최근 30일 매출과 그 이전 30일 매출을 비교해줘."
+        self.assertEqual(mc.payment_window(q,date(2026,12,22)),dict(start_date="2026-11-22",end_date="2026-12-21"))
+        self.assertFalse(mc.payment_window(q.replace("이전 30일","이전 7일"),date(2026,12,22)))
+        self.assertTrue(mc.only_today_and_payments(q))
+        reverse="어제까지 최근 30일 매출과 직전 30일을 비교하고 오늘 예약 현황도 알려줘"
+        self.assertTrue(mc.only_today_and_payments(reverse))
+        self.assertEqual(mc.payment_window(reverse,date(2026,12,22)),mc.payment_window(q,date(2026,12,22)))
+        self.assertFalse(mc.only_today_and_payments(q.replace("예약 현황","예약자 명단")))
+        self.assertFalse(mc.only_today_and_payments(q+" 그리고 리뷰도 분석해줘"))
+
+    def test_choice_binds_once_and_preserves_original(self):
+        from eatlog_api.domains.ai import merchant_choices as mc, jev
+        raw = json.dumps({"choices":[dict(task="read",topic="sales",fields=["period","period"])]})
+        choices = mc.options([{"type":"message","content":[{"type":"output_text","text":raw}]}],"매출 비교")
+        slots = {"merchant_choices":choices}
+        message = "업무 선택 · 기간별 매출 비교\n조회 기간 · 최근 30일과 이전 30일"
+        self.assertIsNone(mc.selection({},message))
+        self.assertIsNone(mc.selection(slots,"업무 선택 · 예약 조회"))
+        self.assertIsNone(mc.selection(slots,"업무 선택 · 기간별 매출 비교"))
+        self.assertEqual(mc.selection(slots,message)["topic"],"sales")
+        history = [dict(role="user",content="매출 비교"),dict(role="assistant",content=mc.QUESTION,_slots=slots)]
+        with patch.dict(os.environ,JEV_MODE="active",OPENCODE_API_KEY="dummy"), patch.object(
+                jev,"classify",side_effect=AssertionError):
+            with patch.object(agent.auth,"connection") as db:
+                db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+                first, = self.capture(message, history=history)
+        names = {t["name"] for t in first["tools"]}
+        self.assertIn("store_recorded_payments",names)
+        self.assertNotIn(routing.MONTH_TOOL["name"],names)
+        self.assertIn(first.get("tool_choice"),(None,"auto"))
+        self.assertIn("매출 비교",str(first["input"]))
+
+    def test_bound_read_does_not_ask_for_store_again(self):
+        from eatlog_api.domains.ai import merchant_choices as mc, jev
+        slots = {"merchant_choices":{"매출 조회":dict(task="read",topic="sales",fields=[])}}
+        history = [dict(role="user",content="매출"),dict(role="assistant",content=mc.QUESTION,_slots=slots)]
+        with patch.dict(os.environ,JEV_MODE="active"), patch.object(jev,"classify",side_effect=AssertionError):
+            self.capture("업무 선택 · 매출 조회",history=history,answer="어느 매장인가요?",
+                         expected="선택한 업무와 입력한 조건으로 조회 범위를 확정하지 못해 조회를 중단했습니다. "
+                                  "조회 대상과 기간을 한 문장으로 지정하면 새로 조회할 수 있습니다.")
+
+        answer = "입력한 기간은 이번 달입니다. 이전 기간도 확인할까요?"
+        with patch.dict(os.environ,JEV_MODE="active"), patch.object(jev,"classify",side_effect=AssertionError):
+            self.capture("업무 선택 · 매출 조회",history=history,answer=answer,expected=answer)
+
+    def test_rolling_comparison_not_calendar(self):
+        from datetime import date
+        from eatlog_api.domains.ai import merchant_choices as mc, jev
+        text = "최근 30일 매출과 이전 30일 매출을 비교해줘"
+        today = date(2026,12,21)
+        dates = mc.rolling(text,today)
+        self.assertEqual(dates,dict(start_date="2026-11-21",end_date="2026-12-20"))
+        facts = mc.local_facts(dict(period=dict(**dates,timezone="Asia/Seoul"),previous_start="UTC"))
+        self.assertNotIn("previous_start",facts)
+        self.assertEqual(facts["previous_period"]["start_date"],"2026-10-22")
+        self.assertEqual(facts["previous_period"]["end_date"],"2026-11-20")
+        self.assertEqual(mc.rolling(text+" 오늘 포함",today)["start_date"],"2026-11-22")
+        for q in ("이번 달과 지난달 매출 비교",text+" 원인 분석",text.replace("이전 30","이전 10")):
+            self.assertFalse(mc.rolling(q,today))
+        with patch.dict(os.environ,JEV_MODE="active"), patch.object(
+                jev,"classify",return_value=jev.Hint("read",frozenset({"sales"}),None)):
+            with patch.object(agent.auth,"connection") as db, patch.object(agent.harness.tools,"execute") as execute:
+                db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+                execute.return_value = dict(status="ok", period=dict(**dates,timezone="Asia/Seoul"),current=[],previous=[])
+                first, final = self.capture(text,read=("store_recorded_payments",dict(start_date="2026-12-01",end_date="2026-12-21")))
+                self.assertEqual(final["tools"],[])
+                self.assertIn("previous_period",str(final["input"]))
+                self.assertEqual(execute.call_count,1)
+                from zoneinfo import ZoneInfo
+                from datetime import datetime
+                actual = mc.rolling(text, datetime.now(ZoneInfo("Asia/Seoul")).date())
+                sent = execute.call_args.args[1].model_dump(mode="json", include={"start_date","end_date"})
+                self.assertEqual(sent, actual)
+        names = {t["name"] for t in first["tools"]}
+        self.assertIn("store_recorded_payments",names)
+        self.assertNotIn(routing.MONTH_TOOL["name"],names)
+        self.assertIn(first.get("tool_choice"),(None,"auto"))
+        self.assertIn(routing.EXPAND,names)
+        self.assertNotIn("save_conversation_report",names)
+        self.assertNotIn("plan_analysis_report",names)
+        self.assertNotIn("store_phone_booking_form",names)
+        self.assertNotIn("save_conversation_report",final["instructions"])
 
     def test_merchant_never_uses_customer_intent_to_gate_a_mixed_request(self):
         from eatlog_api.domains.ai import workflow
@@ -190,6 +506,7 @@ class MerchantRoutingTests(unittest.TestCase):
                 self.assertFalse(answer["confirmations"])
                 preview.assert_not_called()
 
+    @patch.dict(os.environ,EATLOG_MERCHANT_ROUTING="A")  # legacy task/primary reverse ballot
     def test_explicit_abstention_requires_user_context_before_reverse(self):
         from test_ai_jev import result
         question = "매출과 입금액 중 어떤 금액을 말씀하시나요?"
@@ -210,6 +527,7 @@ class MerchantRoutingTests(unittest.TestCase):
             self.assertNotEqual(start["questions"], reverse["questions"])
             self.assertEqual(start["model"], reverse["model"])
 
+    @patch.dict(os.environ,EATLOG_MERCHANT_ROUTING="A")  # legacy task/primary reverse ballot
     def test_unclear_turn_asks_then_routes_followup_without_keyword_decisions(self):
         from test_ai_jev import result
         question = "어느 기간의 매출을 확인할까요?"
@@ -254,6 +572,7 @@ class MerchantRoutingTests(unittest.TestCase):
                     self.assertIn(tool, names)
                     self.assertNotIn("store_customers", names)
 
+    @patch.dict(os.environ,EATLOG_MERCHANT_ROUTING="A")  # legacy task/primary reverse ballot
     def test_jev_exclusive_routing_and_fallback(self):
         from test_ai_jev import result
         for mode, answer, expected in [
@@ -276,7 +595,7 @@ class MerchantRoutingTests(unittest.TestCase):
                 elif uncertain:
                     first, = requests
                     self.assertEqual(first["tools"], [])
-                    self.assertEqual(first["text"]["format"]["name"], "clarify_task")
+                    self.assertEqual(first["text"]["format"]["name"], "merchant_choices")
                 else:
                     first, = requests
                     self.assertIn("store_recorded_payments", {t["name"] for t in first["tools"]})
@@ -302,6 +621,7 @@ class MerchantRoutingTests(unittest.TestCase):
             post.assert_awaited_once()
             review.assert_not_called()
 
+    @patch.dict(os.environ,EATLOG_MERCHANT_ROUTING="A")  # legacy task/primary reverse ballot
     def test_jev_reverse_tool_free_response_can_recover_benefit_group(self):
         from test_ai_jev import result
         first = result("chat", "benefit", "benefit")

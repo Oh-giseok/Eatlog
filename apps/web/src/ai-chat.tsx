@@ -1,4 +1,5 @@
 import React from 'react';
+import { MerchantChoices, type Choice } from './merchant-choices';
 import { Box, Button, Card, CardContent, Menu, MenuItem, Stack, Typography } from '@mui/material';
 import { CrmPageHeading, crmPagePadding } from './crm-page-ui';
 import { CrmGlyph } from './crm-review-ui';
@@ -383,10 +384,14 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
             lookup={item.read_views?.find(v => v.kind === 'place_search') as { query?: string; regions?: string[]; categories?: string[] } | undefined}
             legacy={item.read_views?.flatMap(v => v.kind === 'search_external_places' ? ((v as { places?: StoreCard[] }).places ?? []).map(p => ({ ...p, source: 'kakao' as const, menu: [], image_url: null })) : []) ?? []}
             onNavigate={onStoreNavigate} onAsk={askStore} />}
+          {mode==='merchant' && item.role==='assistant' && index===messages.length-1 && item.read_views?.map((v,i) =>
+            v.kind==='merchant_choices' ? <MerchantChoices key={i} choices={(v as unknown as {choices: Choice[]}).choices}
+              disabled={busy || loading || Boolean(externalBusy || blocked || attempt)}
+              submit={message => void send({message,key:crypto.randomUUID(),answerMode:selectedMode})}/> : null)}
           {item.role==='assistant' && index===messages.length-1 && !busy && item.read_views?.map((v,i)=>v.kind==='missing_conditions' ?
             <MissingConditions key={i} inputs={(v as Record<string,unknown>).inputs} fill={chooseExample}/> : null)}
           {mode === 'customer' && item.role === 'assistant' && item.read_views?.filter(v => !['missing_conditions','place_search', 'search_external_places'].includes(v.kind) && !(v.kind === 'search_public_menus_by_price' && item.store_cards?.length)).map((view, i) => <CustomerReadView formMessage={view.kind==='my_reviewable_visits' && messages[index-1]?.role==='user'?messages[index-1].content:undefined} onPrepareForm={prepareForm} key={`${view.kind}-${i}`} view={view} onSelection={busy || loading || externalBusy || (view.kind.startsWith("reservation_") && item !== messages[messages.length - 1]) ? undefined : (message, selection) => void send({ message, selection, key: crypto.randomUUID(), answerMode: 'auto' })} onStoreNavigate={onStoreNavigate} onCustomerNavigate={onCustomerNavigate} />)}
-          {mode === 'merchant' && item.role === 'assistant' && item.read_views && <MerchantResults views={item.read_views.filter(v=>v.kind!=='missing_conditions')} render={(view,i,views)=><React.Fragment key={i}>
+          {mode === 'merchant' && item.role === 'assistant' && item.read_views && <MerchantResults views={item.read_views.filter(v=>v.kind!=='missing_conditions' && v.kind!=='merchant_choices')} render={(view,i,views)=><React.Fragment key={i}>
             <MerchantReadView onQueueList={status => {
               if (busyRef.current || loading || externalBusy || attempt) return;
               setSelectedCustomerRef(null); setBooking(undefined);

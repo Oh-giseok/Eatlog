@@ -216,6 +216,8 @@ def recent_evidence(history):
                 data["prior_price_advice"] = advice
             if trace.get("model_reported_review_use") in presentation.REVIEW_USE:
                 data["model_reported_review_use"] = trace["model_reported_review_use"]
+                if trace.get("review_basis") in presentation.REVIEW_BASIS:
+                    data["review_basis"] = trace["review_basis"]
             focus = [lens for lens in trace.get("economic_focus", []) if lens in get_args(business_decision.Lens)]
             if focus:
                 data["economic_focus"] = focus

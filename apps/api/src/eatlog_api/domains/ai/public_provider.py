@@ -46,6 +46,12 @@ class Options:
 def options(plan, run):
     if not plan:
         return Options()
+    from .menu_sources import route, MENU_SITES, BLOG_SITES
+    lane = route(plan,run)
+    if lane=="directory":
+        return Options(count=10,domains=MENU_SITES)
+    if lane=="blog":
+        return Options(count=10,domains=BLOG_SITES)
     # Locality was the one task where a deeper pass recovered missing anchors.
     if plan.local and plan.refinement == "공식 메뉴판 주소" and any(w.endswith("역") for w in plan.must):
         return Options(count=10, exact=True)
@@ -96,10 +102,11 @@ def extract(urls, *, run, transport=None):
 
 def _safe_link(url):
     from .research_evidence import extractable
+    from .menu_sources import public_profile
     from .privacy import contains_sensitive_scalar
     # Reject ambiguous representations before urlsplit can discard controls.
     if (not isinstance(url, str) or not 0 < len(url) <= 2048 or not url.isascii()
-            or not url.isprintable() or " " in url or not extractable(url)
+            or not url.isprintable() or " " in url or not (extractable(url) or public_profile(url))
             or contains_sensitive_scalar(url)):
         return False
     address = urlsplit(url)
@@ -141,6 +148,7 @@ def _validate(operation, body, run):
     valid = False
     if operation == "search":
         domains = body.get("include_domains", [])
+        from .menu_sources import MENU_SITES, BLOG_SITES
         approved = set(PUBLIC_DOMAINS) | {urlsplit(u).hostname.removeprefix("www.") for u in CATALOG}
         valid = (set(body) <= {"query","search_depth","max_results","include_answer","include_raw_content",
                                "auto_parameters","include_usage","include_published_date","exact_match","include_domains"}
@@ -148,7 +156,8 @@ def _validate(operation, body, run):
                  and type(body.get("max_results")) is int and 1 <= body["max_results"] <= 20
                  and all(body.get(k) is False for k in ("include_answer","include_raw_content","auto_parameters"))
                  and all(body.get(k, True) is True for k in ("include_usage","include_published_date","exact_match"))
-                 and isinstance(domains, list) and all(isinstance(d,str) and d in approved for d in domains)
+                 and isinstance(domains, list) and (all(isinstance(d,str) and d in approved for d in domains)
+                      or (run.product and run.market_scope.get("area") and tuple(domains) in (MENU_SITES,BLOG_SITES)))
                  and _public_query(body.get("query")))
     elif operation == "extract":
         urls = body.get("urls")

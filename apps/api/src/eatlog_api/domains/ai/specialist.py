@@ -559,7 +559,10 @@ class Specialist:
             "Check substitution, time scope, break-even and reversible alternatives where relevant. "
             + ("For paragraph_draft write a conditional report paragraph consistent with evidence gaps. " if task=="report" else "")
             + "Return exactly these keys with short Korean hypothetical considerations only, no numbers, commands, "
-            "or names, each value 3 to 80 characters, Hangul and simple punctuation only. " + ", ".join(fields), Review, validate)
+            "or names, each value 3 to 80 characters, Hangul and simple punctuation only. "
+            "One flat JSON object. Replace every placeholder with a distinct Korean string. "
+            "No arrays, wrappers or extra fields. " + json.dumps(dict.fromkeys(fields,"한글 문장"),ensure_ascii=False),
+            Review, validate)
         return {**outcome, "specialist_review":notes} if notes else outcome
 
     def strategy(self, pending, goals, reasons, variants):
