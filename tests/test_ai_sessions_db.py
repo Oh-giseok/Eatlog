@@ -12,6 +12,7 @@ import psycopg
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from merchant_planner import openai_areas
 from eatlog_api import auth
 from eatlog_api.domains.ai import agent
 from eatlog_api.main import app
@@ -19,7 +20,7 @@ from eatlog_api.main import app
 
 class AISessionDBTests(unittest.TestCase):
     def setUp(self):
-        self.title_api = self.enterContext(patch("eatlog_api.domains.ai.conversation_reports.httpx.post",
+        self.title_api = self.enterContext(patch("eatlog_api.domains.ai.conversation_reports.manus_report.draft",
                                                 side_effect=httpx.ConnectError("offline")))
         self.dsn = os.environ.get("EATLOG_TEST_DATABASE_URL", "")
         if not self.dsn or not psycopg.conninfo.conninfo_to_dict(self.dsn).get("dbname", "").endswith("_test"):
@@ -73,8 +74,23 @@ class AISessionDBTests(unittest.TestCase):
             self.assertIn(["순결제액","880000","KRW"],facts["metrics"][0]["values"])
             self.assertEqual(history[-1]["content"],"기간 집계입니다.")
 
+    def test_clarification_state_only_survives_until_next_turn(self):
+        from eatlog_api.domains.ai import sessions
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant", "store_id":str(self.store),
+                         "request_key":str(uuid4())}).json()["id"]
+        path = f"/ai/sessions/{sid}/messages"
+        with patch.object(sessions, "respond", return_value={"answer":"어떤 업무인가요?",
+                          "_slots":{"jev_clarify":True}, "tools_used":[]}) as model:
+            for message, pending in (("그거",False), ("예약이요",True), ("고마워",False)):
+                result = owner.post(path, json={"message":message, "request_key":str(uuid4())})
+                self.assertEqual(result.status_code, 201, result.text)
+                history = model.call_args.kwargs["trusted_history"]
+                self.assertEqual(bool(history and history[-1].get("_slots", {}).get("jev_clarify")), pending)
+                model.return_value = {"answer":"확인했습니다.", "tools_used":[]}
+
     def test_contact_hold_precedes_model_and_persistence(self):
-        self._check_contact_hold(("한가상 고객에게 쿠폰 발급", "미가상 고객 상세"))
+        self._check_contact_hold(("한가상 고객에게 쿠폰 발급", "한가상 고객 상세"))
 
     def test_reservation_reference_is_local_and_not_a_crm_selection(self):
         from eatlog_api.domains.ai import sessions
@@ -82,6 +98,9 @@ class AISessionDBTests(unittest.TestCase):
         sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),
                          "request_key":str(uuid4())}).json()["id"]
         path = f"/ai/sessions/{sid}/messages"
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("INSERT INTO store_customers(id,store_id,status,display_name) "
+                         "VALUES (%s,%s,'active','한가상')", (uuid4(),self.store))
         row = {"customer_label":"한가상","reservation_id":str(uuid4()),"party_size":1,
                "status":"confirmed","scheduled_start":"2026-12-18T05:50:00+00:00"}
         card = {"kind":"store_today_reservation_people","scope":"all","timezone":"Asia/Seoul",
@@ -107,9 +126,9 @@ class AISessionDBTests(unittest.TestCase):
                 self.assertEqual(sessions._reservation_reference(conn,self.owner,self.store,question,[invalid]),(question,None))
 
     def test_contact_hold_without_local_recognizer(self):
-        with patch("eatlog_api.domains.ai.local_ner.ROOT") as root:
-            root.is_dir.return_value = False
-            self._check_contact_hold(("한가상 고객에게 쿠폰 발급", "재고나 고객 수", "미가상 고객 상세"))
+        self._check_contact_hold(("한가상 고객에게 쿠폰 발급", "한가상 고객 상세"))
+        from eatlog_api.domains.ai import privacy
+        privacy.check_merchant_input("재고나 고객 수")
 
     def _check_contact_hold(self, messages):
         owner = self.client(self.owner)
@@ -141,16 +160,16 @@ class AISessionDBTests(unittest.TestCase):
 
     def test_cumulative_chat_save_updates_formats_preserves_old_link(self):
         self.enterContext(patch.dict(os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="gpt-6-luna"))
-        def title_response(url, **kwargs):
-            payload = kwargs["json"]
-            self.assertEqual(payload["text"]["format"]["name"], "report_title")
-            self.assertNotIn("매출을 30% 증가시키려면", payload["input"])
+        self.enterContext(patch.dict(os.environ, MANUS_API_KEY="fixture"))
+        def title_response(instructions, schema, material):
+            self.assertIn("report_title",schema["properties"])
+            body = json.dumps(material, ensure_ascii=False)
             title = "결제 실적과 환불 현황"
-            if "메뉴 구성을" in payload["input"]:
-                self.assertIn("방문 기록과 운영 시간", payload["input"])
+            if "메뉴 구성을" in body:
+                self.assertIn("방문 기록과 운영 시간",body)
                 title = "결제 실적과 매출 30% 성장 전략 보고서"
-            return httpx.Response(200, request=httpx.Request("POST",url), json={"status":"completed",
-                "output":[{"content":[{"type":"output_text","text":json.dumps({"report_title":title})}]}]})
+            return json.dumps(dict(report_title=title, summary="결제 실적을 검토했습니다.",
+                analysis_sections=[dict(category="AI 분석",heading="실적",body="매장 기록입니다.",messages=[2])]))
         self.title_api.side_effect = title_response
         owner = self.client(self.owner)
         sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),
@@ -220,6 +239,7 @@ class AISessionDBTests(unittest.TestCase):
             self.assertNotIn("메뉴 구성을",json.dumps(saved(latest),ensure_ascii=False))
             self.assertIn("단체 주문",json.dumps(parts[1],ensure_ascii=False))
 
+    @openai_areas("decision","report")
     def test_chat_report_formats_share_snapshot_and_open_without_regeneration(self):
         from eatlog_api.domains.ai import conversation_reports as reports
         from test_ai_conversation_reports import sample
@@ -437,14 +457,13 @@ class AISessionDBTests(unittest.TestCase):
             conn.execute("UPDATE crm_ai_saved_report_files SET filename='legacy.'||format WHERE report_id=%s",(rid,))
         title = "매출 개선과 방문 추이 분석 보고서"
         self.title_api.side_effect = None
-        self.title_api.return_value = httpx.Response(200,request=httpx.Request("POST","https://example.org"),
-            json={"status":"completed","output":[{"content":[{"type":"output_text",
-                  "text":json.dumps({"report_title":title})}]}]})
+        self.enterContext(patch.dict(os.environ, MANUS_API_KEY="fixture"))
+        self.title_api.return_value = json.dumps({"report_title":title})
         self.title_api.reset_mock()
         self.assertEqual(save()["report_id"],rid)
         self.assertEqual(save()["report_id"],rid)
         self.title_api.assert_called_once()
-        self.assertNotIn("뭐라고", self.title_api.call_args.kwargs["json"]["input"])
+        self.assertNotIn("뭐라고", json.dumps(self.title_api.call_args.args[2],ensure_ascii=False))
         files = owner.get(listing).json()
         self.assertEqual({r["format"] for r in files},{"pdf","docx","json"})
         for row in files:
@@ -836,6 +855,7 @@ class AISessionDBTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT status FROM ai_turns WHERE session_id=%s",(sid,)).fetchall(),[("failed",)])
             self.assertEqual(conn.execute("SELECT count(*) FROM ai_messages WHERE session_id=%s",(sid,)).fetchone()[0],0)
 
+    @openai_areas("decision","report")
     def test_deferred_report_retains_analysis_and_verified_sources(self):
         from eatlog_api.domains.ai import external_search
         client=self.client(self.owner)
@@ -871,10 +891,12 @@ class AISessionDBTests(unittest.TestCase):
             self.assertIn("안내판",json.dumps(report["strategies"],ensure_ascii=False))
             self.assertEqual(report["sources"][0]["url"],"https://example.org/event")
 
+    @openai_areas("decision","report")
     def test_read_then_report_same_turn_snapshot_and_replay(self):
         self.check_read_then_save("store_today_operations", "json", "visits.read",
                                   "오늘 운영 현황을 확인한 뒤 JSON 문서로 남겨 줘.")
 
+    @openai_areas("decision","report")
     def test_menu_read_then_pdf_save(self):
         menu = self.client(self.owner).post(f"/stores/{self.store}/settings/menu",
                                             json={"name": "보리차", "current_price": "2000"})
@@ -909,6 +931,7 @@ class AISessionDBTests(unittest.TestCase):
             self.assertTrue(rows[0][1]["metrics"])
             self.assertIn(permission,rows[0][2])
 
+    @openai_areas("decision","report")
     def test_second_tab_replays_single_pending_report(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event

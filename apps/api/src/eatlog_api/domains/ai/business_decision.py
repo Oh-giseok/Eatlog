@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .economic_analysis import number
+from .economic_analysis import number, quoted_quantity
 from . import report_fields
 from . import decision_metrics as metrics
 from . import market_comparison as market_data
@@ -26,19 +26,19 @@ Mechanism = Literal["price", "volume", "mix", "retention", "capacity", "cost", "
 
 class Alternative(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Text
+    action: str = Field(min_length=1)
     mechanism: Mechanism | None = Field(None, description="Optional main economic lever for independent critique")
     substitution: bool | None = Field(None, description="Is switching to alternatives relevant to this option? Omit if unknown.")
-    benefit_hypothesis: Text
-    cost_or_risk: Text
-    measure: Text
-    stop_condition: Text
+    benefit_hypothesis: str = Field(min_length=1)
+    cost_or_risk: str = Field(min_length=1)
+    measure: str = Field(min_length=1)
+    stop_condition: str = Field(min_length=1)
     incremental_period_cost: Text | None = Field(default=None, description="Exact user quote for incremental fixed expense during the stated period")
     incremental_unit_margin: Text | None = Field(default=None, description="Exact user quote for incremental contribution per unit before proposed coupon. Omit if coupon basis is unknown.")
     comparison_period: Text | None = None
     scope: Literal["baseline","pilot","rollout","review"] = Field(default="pilot",
         description="Use baseline for unchanged terms only, review for non-executing diagnosis, customer value checks or redesign before any price change. No implementation or quote assumed.")
-    opportunity_cost: Text | None = None
+    opportunity_cost: str | None = None
     trial_price: Text | None = Field(default=None,description="Exact user quote for this option only")
     trial_discount: Text | None = None
     investment: Text | None = Field(None,description="Exact user quote, initial outlay in KRW")
@@ -66,21 +66,31 @@ APPRAISAL = {
 
 def appraisal_schema(outcome):
     props = {k:{"type":"string","enum":list(values)} for k,values in APPRAISAL.items()}
-    props["option"] = {"type":"integer","enum":selectable(outcome),
-                       "description":"0 for an independent strategy or deferral"}
+    if outcome["alternatives_as_hypotheses"]:
+        props["option"] = {"type":"integer","enum":selectable(outcome)}
+    else:
+        # Strict output needs nullable optional inputs. Only user quotes feed financial math.
+        row = Alternative.model_json_schema()
+        for spec in row["properties"].values():
+            spec.pop("default", None)
+            spec.pop("title", None)
+        row["required"] = list(row["properties"])
+        props["alternatives"] = {"type":"array","items":row,
+            "description":"Distinct Korean hypotheses after analysis. Null for absent inputs. Financial inputs must be exact user quotes."}
+        props["option"] = {"type":"integer","minimum":0,"description":"1-based provisional preference, 0 if undecided"}
     return {"format":{"type":"json_schema","name":"initial_appraisal","strict":True,
             "schema":{"type":"object","additionalProperties":False,"properties":props,"required":list(props)}}}
 
 
 def validated_appraisal(value, outcome):
     if (not isinstance(value,dict) or set(value)!=set(APPRAISAL)|{"option"}
-            or type(value["option"]) is not int or value["option"] not in selectable(outcome)
+            or not valid_choice(outcome, value["option"])
             or any(value[k] not in codes for k,codes in APPRAISAL.items())):
         return None
     return value
 
 
-class DecisionPlan(BaseModel):
+class EvidencePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal: Text
     proposal: Text
@@ -90,17 +100,16 @@ class DecisionPlan(BaseModel):
     constraints: list[Text] = Field(default_factory=list,max_length=4)
     market_comparison: Text | None = None
     market_basis: Literal["internal","local_offer","industry","investment","demand"] = Field(
-        default="internal", description="Choose the outside evidence needed to test feasibility even without explicit search. Use local_offer for menu pricing decisions, internal for self-contained calculations.")
+        default="internal", description="Choose the outside evidence needed to test feasibility even without explicit search. Use local_offer only when local comparisons matter, internal for self-contained calculations.")
     requires_research: bool = Field(default=False,description="True if public evidence would materially affect the decision or was requested")
     evidence_tools: list[Text] = Field(default_factory=list, max_length=4,
         description="Exact available aggregate READ function names only. Never put investigation goals, arguments or prose here.")
-    alternatives: list[Alternative] = Field(min_length=1, max_length=4)
     menu_name: Text | None = None
     sales_growth: Text | None = Field(default=None, description="Exact percentage quoted by the user for a desired revenue increase only. Not price, discount or observed change. Set menu_name only for a product goal; use dimension and buckets for a selected time window.")
     price_question: Literal["raise","lower","compare","assess"] | None = Field(default=None,
         description="Meaning of a menu valuation request, including implicit follow-ups. Omit for factual lookups and unrelated decisions.")
     proposed_price: Text | None = Field(default=None, description="Exact quoted NEW amount with 원 or 만원 from user. Never copy the current price as a proposal.")
-    discount: Text | None = Field(default=None, description="Exact quoted discount percentage from user")
+    discount: Text | None = Field(default=None, description="Exact proposed discount percentage quoted by user. Exclude historical, rejected and growth rates.")
     unit_cost: Text | None = Field(default=None, description="Exact user-stated per-unit variable cost including currency")
     new_unit_cost: Text | None = None
     additional_fixed_cost: Text | None = None
@@ -109,7 +118,9 @@ class DecisionPlan(BaseModel):
     start_date: date | None = Field(default=None, description="Store-local inclusive calendar range, paired with end_date. Overrides rolling period_days.")
     end_date: date | None = None
     continuation: bool = False
-    buckets: list[int] = Field(default_factory=list,max_length=24,description="Selected local hours 0..23 OR ISO weekdays 1..7. Empty for all.")
+    reuse_inputs: list[Literal["proposed_price","discount","unit_cost","new_unit_cost","additional_fixed_cost"]] = Field(
+        default_factory=list, max_length=5, description="Only previously confirmed conditions the user wants to keep for the same product. Omit changed or withdrawn assumptions.")
+    buckets: list[int] = Field(default_factory=list,max_length=24,description="Choose local hours 0..23 or ISO weekdays 1..7 from the request. Weekdays 1..5, weekend 6..7. State assumed meal hours. Empty for all.")
     reset_price: bool = False
     reset_discount: bool = False
 
@@ -125,19 +136,22 @@ class DecisionPlan(BaseModel):
         return self
 
 
+class DecisionPlan(EvidencePlan):
+    # Also decode earlier planning records. New tool requests expose EvidencePlan only.
+    alternatives: list[Alternative] = Field(default_factory=list)
+
+
 DESCRIPTION = ("Plan a read-only management decision whenever the user asks whether a change makes sense, "
-    "weighs options, challenges earlier advice, or seeks an operating strategy. Infer the goal, alternatives "
+    "weighs options, challenges earlier advice, or seeks an operating strategy. Infer the goal "
     "and necessary aggregate READs from meaning and recent conversation. Use even for unfamiliar business decisions. "
     "For price opinions, comparisons or changes, evaluate the existing offer first. Include the exact product, "
     "price_question and only genuinely proposed changes; exclude hypothetical cost estimates. "
-    "Treat current terms as a comparison, not a default recommendation. Include a genuine "
-    "counterproposal or redesign, its opportunity cost and downside. Choose distinct approaches suited to this decision. "
-    "State each scope explicitly. Skip simple facts and actual writes. "
+    "Collect conditions only. Do not propose or rank strategies before evidence. Skip simple facts and actual writes. "
     "Do not emit personal identifiers. For past proposals set continuation only for an explicit follow-up.")
 
 
 # 기본 식사 시간대(매장 현지 시각, 시작 시각 기준). 매장별 영업시간 반영은 결정 목록에서 정한다.
-MEAL_HOURS = {"아침": range(7, 10), "점심": range(11, 14), "저녁": range(17, 21)}
+
 
 
 def reviews_price(plan):
@@ -165,14 +179,11 @@ def item_comparison(facts):
 def guidance(plan, may_research):
     """Scope analysis instructions to the semantic plan, without another routing call."""
     rules = [
-        "Compare change and status_quo against the same goal, short-term costs and long-term opportunities. "
-        "Evaluate the premise of keeping current terms as critically as the proposal. If either is weak, "
-        "challenge it and consider reversal or redesign. A reason to reject a change does not justify the baseline. "
-        "Do not use uncertainty as evidence for any option. Distinguish delaying a change from endorsing current terms. "
-        "Compare the benefits forgone and the cost of waiting. Missing market data "
-        "limits factual comparisons, not independent reasoning. "
-        "Use decisive evidence only. Respect blocked actions. A prerequisite is a condition to test, "
-        "not evidence of feasibility. Separate observation, assumption and inference.",
+        "Compare change and status_quo against the same goal, including the cost of waiting. "
+        "If either premise is weak, challenge it and consider reversal or redesign. "
+        "Rejecting one does not validate the other. Treat missing data as unknown. "
+        "A prerequisite reports a numerical limitation. Explain the tradeoff if recommending that option, "
+        "but never present it as meeting that constraint. Separate observation, assumption and inference.",
     ]
     if plan.menu_name or plan.pos_dimension:
         rules.append("Orders, units and guests differ. item_comparison is item amount per unit vs per order, "
@@ -285,13 +296,7 @@ def price_scenario(old_price, quantity, new_price, discount=0, old_cost=None, ne
 
 
 def quoted_amount(quote, text, percent=False):
-    if not quote or not re.search(r"(?<![\d.,+-])" + re.escape(re.sub(r"\s+","",quote)), re.sub(r"\s+","",text)):
-        return None
-    match = re.fullmatch(r"([0-9]{1,12}(?:,[0-9]{3})*(?:\.\d{1,4})?)\s*(억|천만|백만|십만|만|천|백)?\s*" + ("%" if percent else "원"), quote)
-    if not match or (percent and match[2]):
-        return None
-    value = number(match[1].replace(",","")) * {None:1,"백":100,"천":1000,"만":10000,"십만":100000,"백만":1000000,"천만":10000000,"억":100000000}[match[2]]
-    return value if not percent or value<=100 else None
+    return quoted_quantity(text, quote, "%" if percent else "원")
 
 
 def _bind_conditions(plan, message, previous):
@@ -305,10 +310,6 @@ def _bind_conditions(plan, message, previous):
         mistaken = peer and peer != own and plan.menu_name == peer and peer not in message
         if mistaken or (plan.continuation and not plan.menu_name and not plan.discount and "%" not in message):
             plan.menu_name = own
-    if not plan.reset_discount and not plan.discount and message.count("%") == 1 and not plan.menu_name:
-        match = re.search(r"(?<![\d.,+-])(\d+(?:\.\d+)?\s*%)\s*할인", message)
-        if match and not re.search(r"최대|최소|이상|이하|미만|초과|아니|제외|대신|취소", message):
-            plan.discount = match[1]
     return prior
 
 
@@ -334,20 +335,17 @@ class Decision:
         self.plan = plan
         self.text = message
         self.sales_rate = quoted_amount(plan.sales_growth, message, percent=True)
-        self.prior = ""
         self.prior_offer = None
         previous = trusted_history[-1] if trusted_history and trusted_history[-1].get("role")=="assistant" else {}
         proposed_name = plan.menu_name
         prior = _bind_conditions(plan, message, previous)
         self.replaced_peer = proposed_name if proposed_name != plan.menu_name else None
-        if plan.continuation and plan.menu_name:
+        if plan.continuation and plan.menu_name and "proposed_price" in plan.reuse_inputs:
             self.prior_offer = next((v.get("price_scenario",{}).get("proposed_price")
                 for v in previous.get("read_views",[]) if v.get("kind")==POS and v.get("scenario_menu")==plan.menu_name),None)
-            if self.prior_offer is not None:
-                self.prior = next((t["content"] for t in reversed(history) if t["role"]=="user"),"")
         self.inputs={}
         if plan.continuation and plan.menu_name and prior.get("menu_name")==plan.menu_name:
-            self.inputs=prior.get("inputs",{})
+            self.inputs={k:v for k,v in (prior.get("inputs") or {}).items() if k in plan.reuse_inputs}
             if "period_days" not in plan.model_fields_set:
                 plan.period_days=prior.get("period_days",plan.period_days)
             if "pos_dimension" not in plan.model_fields_set:
@@ -356,20 +354,7 @@ class Decision:
         if plan.price_question and (plan.price_question in ("assess","compare")
                                     or prior.get("price_question") != plan.price_question):
             self.prior_offer = None
-            self.prior = ""
             self.inputs = {k:v for k,v in self.inputs.items() if k=="unit_cost"}
-        # A meal-time question needs hourly segments even when the planner left the dimension empty.
-        meals = [name for name in MEAL_HOURS if name in message]
-        if "pos_dimension" not in plan.model_fields_set and plan.pos_dimension is None and meals and not plan.buckets:
-            plan.pos_dimension = "hour"
-            if len(meals) == 1:
-                plan.buckets = list(MEAL_HOURS[meals[0]])
-        # Interpret calendar units only after the planner chose a segment dimension.
-        if plan.pos_dimension=="weekday" and "buckets" not in plan.model_fields_set:
-            weekdays=bool(re.search("평일|주중",message))
-            weekends="주말" in message
-            if weekdays!=weekends and not re.search("[월화수목금토일]요일",message):
-                plan.buckets=[1,2,3,4,5] if weekdays else [6,7]
         self.observations = {}
         self.unavailable = {}
         self.attempted = set()
@@ -382,6 +367,7 @@ class Decision:
             return True
         if "requires_research" in self.plan.model_fields_set:
             return self.plan.requires_research
+        # A model-selected market lens signals uncertainty, not authority to call a provider.
         return bool(self.plan.market_basis != "internal" or self.plan.market_comparison)
 
     def compare_offers(self, sources, today):
@@ -412,8 +398,9 @@ class Decision:
                 args["dimension"] = self.plan.pos_dimension
             yield "store_pos_segments", args
         if self.plan.menu_name:
+            quantitative = reviews_price(self.plan) or self.sales_rate or self.plan.discount
             for name, args in ((MENU,{"query":self.plan.menu_name}),(POS,{"period_days":self.plan.period_days})):
-                if name in allowed:
+                if name in allowed and (quantitative or name in self.plan.evidence_tools):
                     allowed.remove(name)
                     yield name,args
 
@@ -432,8 +419,7 @@ class Decision:
                 yield tool, {"period_days":self.plan.period_days}
 
     def reads(self, allowed):
-        required = ([MENU,POS] if self.plan.menu_name else []) + self.plan.evidence_tools
-        return list(dict.fromkeys(n for n in required if n in allowed and n not in self.attempted))
+        return list(dict.fromkeys(n for n in self.plan.evidence_tools if n in allowed and n not in self.attempted))
 
     def active_product(self):
         menus = [r for r in self.observations.get(MENU,{}).get("menus",[])
@@ -513,28 +499,29 @@ class Decision:
             facts["sales_goal"] = sales_target
 
         # Historical assumptions must never replace a newly stated amount.
-        def user_value(field, percent=False):
-            value = quoted_amount(field,self.text,percent)
-            return value if value is not None else quoted_amount(field,self.prior,percent)
+        def user_value(quote):
+            return quoted_amount(quote, self.text)
+
         def condition(key, percent=False):
-            quote=getattr(plan,key)
-            if quote:
-                return user_value(quote,percent)
-            saved=self.inputs.get(key)
-            return number(saved) if saved is not None else None
+            quote = getattr(plan, key)
+            if not quote:
+                saved = self.inputs.get(key)
+                return number(saved) if saved is not None else None
+            value = quoted_amount(quote, self.text, percent)
+            if value is None and not percent:
+                # Equivalent currency spellings are accepted only for the same amount.
+                amount = quoted_amount(quote, quote)
+                if amount in {quoted_amount(q, q) for q in amounts}:
+                    return amount
+            return value
+
         amounts = won_quotes(self.text)
         new = condition("proposed_price")
-        if plan.proposed_price and amounts:
-            # The model assigns the role. Accept equivalent denominations only
-            # when the same amount appears in this turn, never just in history.
-            value = quoted_amount(plan.proposed_price, plan.proposed_price)
-            new = value if value in {quoted_amount(q, q) for q in amounts} else None
-        if self.inputs and not plan.proposed_price and not (plan.unit_cost or plan.new_unit_cost or plan.additional_fixed_cost) and amounts:
-            # A changed price not mapped to a quoted field cannot silently reuse the old one.
-            new=None
+        if amounts and not any((plan.proposed_price,plan.unit_cost,plan.new_unit_cost,plan.additional_fixed_cost)):
+            new = None
         if plan.reset_price:
             new=facts.get("registered_price")
-        if new is None and not plan.proposed_price and self.prior_offer and not re.search(r"\d[\d,.]*\s*만?\s*원",self.text):
+        if new is None and not plan.proposed_price and not plan.reset_price and self.prior_offer and not amounts:
             new = number(self.prior_offer)
         discount = None if plan.reset_discount else condition("discount",True)
         if discount and not plan.menu_name and not plan.proposed_price and new is None:
@@ -588,12 +575,10 @@ class Decision:
                 continue
             row = alternative.model_dump(exclude_none=True)
             if "scope" not in alternative.model_fields_set and row["scope"] == "pilot":
-                row["implicit_scope"] = True
-                # A legacy, unscoped idea can be reviewed without authorizing a trial.
-                if guard and not change and not any(row.get(k) for k in FINANCIAL_TERMS):
+                # Legacy plans may lack scope. Unknown peer prices cannot decide
+                # the scope of an internal proposal or make it disappear.
+                if not change and not any(row.get(k) for k in FINANCIAL_TERMS):
                     row["scope"] = "review"
-            if row["scope"]=="baseline" and any(a["scope"]=="baseline" for a in alternatives):
-                continue
             expense = user_value(alternative.incremental_period_cost)
             unit_margin = user_value(alternative.incremental_unit_margin)
             capital=user_value(alternative.investment)
@@ -614,7 +599,7 @@ class Decision:
             if row.get("coupon_amount") and unit_margin is not None:
                 unit_margin -= row["coupon_amount"]
                 if unit_margin <= 0:
-                    row["blocked"]="쿠폰 적용 주문의 가정 단위 공헌이익이 양수가 아님"
+                    row["prerequisite"]="쿠폰 적용 주문의 가정 단위 공헌이익이 양수가 아님"
             if expense is not None and unit_margin is not None and unit_margin>0 and alternative.comparison_period:
                 row["net_unit_margin"]=unit_margin
                 row["incremental_units_to_cover_cost"] = (expense/unit_margin).to_integral_value(rounding=ROUND_CEILING)
@@ -770,24 +755,22 @@ class Decision:
             margin["reference_unit_margin"] = test["price"]-old_cost if old_cost is not None else None
         margin["exposure"]=[{"option_index":i, "option":r["action"], "recovery":r.get("recovery"),
                               "break_even":r.get("incremental_units_to_cover_cost")} for i,r in enumerate(alternatives,1)]
-        review = {}
         pilots=[]
         for row in alternatives:
             if row["scope"]=="baseline":
                 continue
             test=stress.get(row["action"])
             unit=test["unit_margin"] if test else None
-            if row.get("blocked"):
-                review[row["action"]]=row["blocked"]
+            if row.get("prerequisite"):
                 continue
             if unit is not None and unit<=0:
-                row["blocked"]="단위 공헌이익이 양수가 아님"
+                row["prerequisite"]="단위 공헌이익이 양수가 아님"
             elif row.get("investment") and not (row.get("recovery") or {}).get("periods_to_recover"):
                 row["prerequisite"]="양의 순현금 유입에 근거한 회수 기간 미확인"
             elif (row.get("recovery") and row["recovery"].get("needed_cash_per_period") is not None
                   and user_value(row.get("periodic_cash")) is not None
                   and user_value(row["periodic_cash"]) < row["recovery"]["needed_cash_per_period"]):
-                row["blocked"]="목표 회수 기간을 맞추려면 기간당 순유입 " + str(row["recovery"]["needed_cash_per_period"])+"원 필요"
+                row["prerequisite"]="목표 회수 기간을 맞추려면 기간당 순유입 " + str(row["recovery"]["needed_cash_per_period"])+"원 필요"
             elif (test and test["contribution_floor"] is not None and test["units"] is not None
                   and test["contribution_floor"] > test["units"] and test["volume_buffer"] is not None
                   and test["volume_buffer"]>=0):
@@ -795,9 +778,7 @@ class Decision:
                 # thresholds for the model instead of predicting demand here.
                 row["prerequisite"]=(f"기존 판매량 {test['units']}개 대비 공헌이익 유지에 "
                                      f"{test['contribution_floor']}개 필요 · 추가 수요 또는 비용 절감 검증 필요")
-            if row.get("blocked"):
-                review[row["action"]]=row["blocked"]
-            elif row["scope"]=="pilot":
+            if row["scope"]=="pilot":
                 pilots.append(row)
         # Stress the same period and selling unit, without claiming a demand forecast.
         tradeoffs = []
@@ -848,10 +829,10 @@ class Decision:
                 gap["above_observed_sample"] = True
             if len(gap) > 2:
                 tradeoffs.append(gap)
-        margin["reconsidered"]={**review, **{row["action"]: row["prerequisite"]
-                                           for row in pilots if row.get("prerequisite")}}
+        margin["reconsidered"]={row["action"]: row["prerequisite"] for row in alternatives if row.get("prerequisite")}
         margin["tradeoffs"]=tradeoffs
-        baseline = next((row for row in alternatives if row["scope"]=="baseline"),None)
+        controls = [row for row in alternatives if row["scope"]=="baseline"]
+        baseline = controls[0] if len(controls) == 1 else None
         comparable = [row for row in pilots if "incremental_units_to_cover_cost" in row]
         # Only compare thresholds when periods and margin per incremental unit agree.
         like_for_like = (len(comparable) == len(pilots) > 1 and
@@ -882,6 +863,8 @@ class Decision:
         }
         comparison = step("기회비용","조건부 판단",{"compare":choices,"status_quo":current,"margin_floor":margin["contribution_floor_units"], "tradeoffs":margin["tradeoffs"],
             "baseline":baseline["action"] if baseline else None,
+            **({"baseline_options":[i for i,r in enumerate(alternatives,1) if r["scope"]=="baseline"]}
+               if len(controls)>1 else {}),
             "reconsidered":margin["reconsidered"], "conflicting_metrics":market["conflicts"],
             "opportunity_costs":[dict(option_index=i,hypothesis=r["opportunity_cost"])
                                                for i,r in enumerate(alternatives,1) if r.get("opportunity_cost")]})
@@ -908,8 +891,8 @@ def _experiment(selected, baseline, sensitivity, stress):
         experiment=dict(trial=selected["action"],measure=selected["measure"],stop=selected["stop_condition"],
             control=baseline or "기존 운영 조건",
             compare=selected.get("comparison_period") or "같은 요일·영업시간과 유사한 영업일 수",
-            success=selected["measure"]+" 개선과 추가비용 회수 여부를 함께 확인",
-            rollback="중단 기준에 도달하면 이전 조건으로 복귀하고 표본과 동시 변경 요인을 확인",
+            success=selected["benefit_hypothesis"],
+            rollback=selected["stop_condition"],
             risk=selected["cost_or_risk"], sensitivity=sensitivity)
         test=stress.get(selected["action"])
         if test:
@@ -921,21 +904,13 @@ def _experiment(selected, baseline, sensitivity, stress):
 
 
 def selectable(outcome):
-    """Advisory choices only. Only a pilot can produce an experiment, never a WRITE."""
-    indices=[0]
-    for index,row in enumerate(outcome["alternatives_as_hypotheses"],1):
-        if row.get("blocked"):
-            continue
-        # A pilot is a hypothesis. Evidence gaps constrain market claims,
-        # not the direction of a reversible test. Never authorize a write here.
-        if outcome["guard"] and row.get("implicit_scope") and row["scope"]=="pilot":
-            # A default scope alone cannot establish that the plan is reversible.
-            basis = row.get("trial_basis") or {}
-            if basis.get("effective_price") is None:
-                continue
-        if row["scope"] in ("baseline", "review", "pilot", "rollout"):
-            indices.append(index)
-    return indices
+    """Card references, not economic rankings. Keep numerical infeasibility visible."""
+    return [0, *(i for i, row in enumerate(outcome["alternatives_as_hypotheses"], 1)
+                 if not row.get("blocked") and row.get("scope") in ("baseline", "review", "pilot", "rollout"))]
+
+
+def valid_choice(outcome, index):
+    return type(index) is int and index in selectable(outcome)
 
 
 def answer_focus(outcome):
@@ -951,6 +926,10 @@ def answer_focus(outcome):
                      "Distinguish a reference signal from proof of market value.")
         if facts["catalog_reference"]["test_stores"]:
             parts.append("Label it 가상 표본, never market prices.")
+    if facts.get("reference_stress"):
+        parts.append("Explain the observed quantity vs minimum_units under the hypothetical sample price. "
+                     "Use this to assess the scale of a change independently from its direction. "
+                     "Do not treat a high volume hurdle as evidence for keeping or raising the price.")
     return " ".join(parts)
 
 
@@ -1012,54 +991,97 @@ synthesis_evidence = reasoning_input
 REVIEW_FIELDS = ("action","benefit_hypothesis","cost_or_risk","measure","stop_condition","opportunity_cost")
 
 
+def advisory_fields(row, boundary, outcome):
+    """Only non-executing prose. Apply the same numerical checks as the answer."""
+    from .presentation import render_decision
+    if not isinstance(row, dict):
+        return None
+    fields = {k:v.strip() for k,v in row.items() if k in REVIEW_FIELDS and isinstance(v,str) and v.strip()}
+    if not fields.get("action") or any(re.search(r"https?://|인물_|승인 완료|실행 완료|발급 완료|변경 완료",v)
+                                      for v in fields.values()):
+        return None
+    if boundary.display(fields, authored=fields.values(), sources=(outcome["verified_facts"],)) != fields:
+        return None
+    values = metrics.answer_values(outcome)
+    return {k:render_decision(v,values,facts=outcome["verified_facts"]) for k,v in fields.items()}
+
+
+def simulate_options(decision, assessment, snapshot, boundary):
+    """Run the same eight stages on post-evidence proposals, without another DB read."""
+    proposals = assessment.pop("alternatives", [])
+    if not isinstance(proposals, list) or not proposals or decision.plan.alternatives:
+        return snapshot
+    selected = assessment.get("option")
+    if type(selected) is not int:
+        return snapshot
+    assessment["option"] = 0
+    options = []
+    for index, raw in enumerate(proposals,1):
+        fields = advisory_fields(raw,boundary,snapshot)
+        if not fields or any(o.action == fields["action"] for o in options):
+            continue
+        try:
+            option = Alternative.model_validate({**raw, **fields})
+        except ValueError:
+            continue
+        options.append(option)
+        if index == selected:
+            assessment["option"] = len(options)
+    if not options:
+        return snapshot
+    decision.plan.alternatives = options
+    result = decision.evaluate()
+    # Match by title after deduplication. Never shift the selected action.
+    if assessment["option"]:
+        title = options[assessment["option"]-1].action
+        assessment["option"] = next((i for i,r in enumerate(result["alternatives_as_hypotheses"],1)
+                                     if r["action"] == title and i in selectable(result)), 0)
+    return result
+
+
 def revise_options(outcome, revisions, boundary):
-    """An ordered advisory slate. No inherited trial, execution or authority."""
-    if not isinstance(revisions,list) or not 1 <= len(revisions) <= 3:
+    if not isinstance(revisions,list):
         return 0
-    original = outcome["alternatives_as_hypotheses"]
-    candidate = {**outcome, "alternatives_as_hypotheses":list(original)}
     indices = []
-    for row in revisions:
-        index = add_review(candidate, row, None, boundary)
-        if not index:
-            return 0
-        indices.append(index)
-    outcome["alternatives_as_hypotheses"] = candidate["alternatives_as_hypotheses"]
+    preferred = 0
+    for pos,row in enumerate(revisions):
+        index = add_review(outcome,row,None,boundary)
+        if index:
+            indices.append(index)
+        if pos == 0:
+            preferred = index
     if len(indices)>1:
         outcome["revised_indices"] = indices
-    return indices[0]
+    return preferred
 
 
 def add_review(outcome, revision, answer, boundary):
-    """A post-evidence redesign is a hypothesis, never an executable or a price quote."""
-    if not isinstance(revision,dict) or set(revision)!=set(REVIEW_FIELDS):
+    """Never promote a fallback when the model's preferred suggestion fails validation."""
+    if not isinstance(revision,dict) or revision.keys() - set(REVIEW_FIELDS):
         return 0
-    if not all(isinstance(v,str) and 1<=len(v.strip()) and len(v)<=160 and not re.search(
-            r"\d|[%％]|https?://|인물_|승인|실행 완료|발급 완료|변경 완료|[\r\n]",v) for v in revision.values()):
+    fields = advisory_fields(revision,boundary,outcome)
+    if not fields:
         return 0
-    if boundary.display(revision)!=revision:
-        return 0
-    title = "".join(revision["action"].split())
-    # Legacy single objects had no explicit ordering or recommendation binding.
+    title = "".join(fields["action"].split())
     if answer is not None and title not in "".join(answer.split()):
         return 0
     options=outcome["alternatives_as_hypotheses"]
     if any("".join(r["action"].split())==title for r in options):
         return 0
-    options.append(dict(revision,scope="review"))
+    options.append(dict(fields,scope="review"))
     return len(options)
 
 
 def match_step(outcome,index,step):
     """Validate a legacy response without inferring a replacement recommendation."""
-    if type(index) is not int or not index or index not in selectable(outcome):
+    if not index or not valid_choice(outcome, index):
         return 0
     return index if outcome["alternatives_as_hypotheses"][index-1]["scope"] == step else 0
 
 
 def resolve_choice(outcome, index, rationale):
     """Record the validated model choice without transferring another option's trial."""
-    if type(index) is not int or index not in selectable(outcome):
+    if not valid_choice(outcome, index):
         raise ValueError("Ineligible decision option")
     row=outcome["alternatives_as_hypotheses"][index-1] if index else None
     validation=outcome["validation"]

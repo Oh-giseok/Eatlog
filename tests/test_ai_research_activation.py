@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import agent, business_decision, external_search as search, harness
 from eatlog_api.domains.ai import research_loop
 
@@ -72,6 +73,7 @@ class MerchantResearchActivation(unittest.TestCase):
         self.assertLessEqual(len(queries), 3)
         return result, queries, models[-1]["input"]
 
+    @openai_areas("decision")
     def test_seven_modes_three_attempts_and_single_synthesis(self):
         for mode in ("auto", *agent.MODE_SETTINGS):
             with self.subTest(mode=mode):
@@ -88,6 +90,7 @@ class MerchantResearchActivation(unittest.TestCase):
                 refs = [v for v in result["read_views"] if v["kind"]=="external_references"]
                 self.assertEqual([s["url"] for s in refs[0]["data"]],["https://data.go.kr/source"])
 
+    @openai_areas("decision")
     def test_success_and_two_attempt_cap_on_simple_topics(self):
         for subject in ("단열효율","냉동보관","제빵자동화","야간물류","식품건조"):
             with self.subTest(subject=subject):
@@ -100,6 +103,7 @@ class MerchantResearchActivation(unittest.TestCase):
                     self.assertTrue(all(subject in q for q in queries))
                     self.assertEqual(bool(result["read_views"]),replies[-1]==good)
 
+    @openai_areas("decision")
     def test_region_requires_matching_location_and_unit(self):
         month = date.today().strftime("%Y년 %m월 ")
         result, queries, _ = self.chat("수원시청역 주변 순대국 가격을 검색해 줘",
@@ -114,6 +118,7 @@ class MerchantResearchActivation(unittest.TestCase):
         self.assertIn("거리",result["answer"])
         self.assertFalse(result["read_views"])
 
+    @openai_areas("decision")
     def test_official_stats_researches_only_missing_metric(self):
         month = date.today().strftime("%Y년 %m월 ")
         result, queries, _ = self.chat("소비자심리지수와 외식물가 상승률 공식 통계 조사",
@@ -126,6 +131,7 @@ class MerchantResearchActivation(unittest.TestCase):
         self.assertNotIn("소비자심리지수",queries[1]+queries[2])
         self.assertEqual(len(result["read_views"][-1]["data"]),1)
 
+    @openai_areas("decision")
     def test_equipment_and_rental(self):
         for message, subject, first, last in [
             ("PEF 도입 사례 비용 조사","PEF","PEF 설치","PEF 비용 100만원"),
@@ -139,12 +145,14 @@ class MerchantResearchActivation(unittest.TestCase):
                 self.assertIn("https://data.go.kr/case",str(inputs))
                 self.assertNotIn("https://data.go.kr/case",result["answer"])
 
+    @openai_areas("decision")
     def test_service_error_does_not_spend_remaining_budget(self):
         result, queries, _ = self.chat("PEF 도입 사례 비용 조사",dict(required_entities=["PEF"]),[429])
         self.assertEqual(len(queries),1)
         self.assertIn("한도",result["answer"])
         self.assertFalse(result["read_views"])
 
+    @openai_areas("decision")
     def test_same_url_better_excerpt_and_repeated_document(self):
         prompt = "냉동보관 비용을 조사해 줘"
         params = dict(required_entities=["냉동보관"])

@@ -25,6 +25,13 @@ class SaveRequest(BaseModel):
         return self
 
 
+class ContextSaveRequest(SaveRequest):
+    formats: list[FileFormat] = Field(max_length=3, description="Empty unless selection is explicit.")
+    needs_analysis: bool = Field(
+        description="True if a new period, topic or analysis must be read before saving. "
+                    "False only to export existing findings. Prefer plan_analysis_report for new analysis.")
+
+
 def intent(text):
     message = text.strip().lower()
     if not (FORMAT_WORD.search(message) or re.search(r"보고서|리포트|파일|저장본", message)):

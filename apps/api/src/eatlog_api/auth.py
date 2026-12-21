@@ -148,10 +148,15 @@ def create_account(conn, *, ticket: str, display_name: str, preferred_mode: str,
 
 
 def set_session(conn, response: Response, account_id: UUID) -> None:
+    if not conn.execute(
+        """UPDATE accounts SET last_login_at=now() WHERE id=%s AND status='active'
+           AND (withdrawal_due_at IS NULL OR withdrawal_due_at > clock_timestamp()) RETURNING id""",
+        (account_id,),
+    ).fetchone():
+        raise HTTPException(403, detail={"code": "ACCOUNT_INACTIVE"})
     token = secrets.token_urlsafe(32)
     ttl = int(os.environ.get("EATLOG_SESSION_SECONDS", "604800"))
     conn.execute("INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,%s)", (digest(token), account_id, datetime.now(timezone.utc) + timedelta(seconds=ttl)))
-    conn.execute("UPDATE accounts SET last_login_at=now() WHERE id=%s", (account_id,))
     response.set_cookie(COOKIE, token, max_age=ttl, httponly=True, secure=os.environ.get("EATLOG_COOKIE_SECURE", "1") == "1", samesite="lax", path="/")
 
 
@@ -196,7 +201,13 @@ def current_account(session: Annotated[str | None, Cookie(alias=COOKIE)] = None)
     if not session:
         raise HTTPException(401, detail={"code": "AUTH_REQUIRED"})
     with connection() as conn:
-        account = conn.execute("SELECT a.id,a.display_name,a.status,a.preferred_mode FROM auth_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=%s AND s.revoked_at IS NULL AND s.expires_at>now()", (digest(session),)).fetchone()
+        account = conn.execute(
+            """SELECT a.id,a.display_name,a.status,a.preferred_mode
+               FROM auth_sessions s JOIN accounts a ON a.id=s.account_id
+               WHERE s.token_hash=%s AND s.revoked_at IS NULL AND s.expires_at>now()
+                 AND (a.withdrawal_due_at IS NULL OR a.withdrawal_due_at>now())""",
+            (digest(session),),
+        ).fetchone()
     if not account:
         raise HTTPException(401, detail={"code": "AUTH_REQUIRED"})
     if account["status"] != "active":
@@ -234,6 +245,49 @@ def store_access(store_id: UUID, account: Annotated[dict, Depends(current_accoun
     if not row:
         raise HTTPException(403, detail={"code": "STORE_ACCESS_DENIED"})
     return {"store_id": store_id, "role_code": row["role_code"]}
+
+
+@router.get("/withdrawal")
+def withdrawal_status(account: Annotated[dict, Depends(current_account)]):
+    with connection() as conn:
+        return conn.execute("SELECT withdrawal_due_at FROM accounts WHERE id=%s", (account["id"],)).fetchone()
+
+
+@router.put("/withdrawal")
+@router.delete("/withdrawal")
+def change_withdrawal(request: Request, account: Annotated[dict, Depends(current_account)]):
+    with connection() as conn:
+        # A retry must never restart the grace period. Lock before checking the deadline.
+        conn.execute("SELECT id FROM accounts WHERE id=%s FOR UPDATE", (account["id"],))
+        result = conn.execute(
+            """UPDATE accounts SET withdrawal_due_at = CASE WHEN %s THEN
+                   coalesce(withdrawal_due_at,
+                       ((clock_timestamp() AT TIME ZONE 'Asia/Seoul') + interval '1 month')
+                       AT TIME ZONE 'Asia/Seoul')
+                   ELSE NULL END
+               WHERE id=%s AND status='active'
+                 AND (withdrawal_due_at IS NULL OR withdrawal_due_at > clock_timestamp())
+               RETURNING withdrawal_due_at""",
+            (request.method == "PUT", account["id"]),
+        ).fetchone()
+        if not result:
+            raise HTTPException(403, detail={"code": "ACCOUNT_INACTIVE"})
+        return result
+
+
+def finalize_withdrawals():
+    with connection() as conn:
+        conn.execute(
+            """WITH due AS (
+                   SELECT id FROM accounts WHERE status='active' AND withdrawal_due_at<=now()
+                   ORDER BY withdrawal_due_at LIMIT 100 FOR UPDATE SKIP LOCKED
+               ), closed AS (
+                   UPDATE accounts SET status='disabled' FROM due
+                   WHERE accounts.id=due.id RETURNING accounts.id
+               )
+               UPDATE auth_sessions SET revoked_at=now()
+               WHERE account_id IN (SELECT id FROM closed) AND revoked_at IS NULL"""
+        )
 
 
 @router.post("/logout", status_code=204)

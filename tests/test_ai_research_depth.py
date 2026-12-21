@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import httpx
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import external_search as search, research_loop as loop
 from eatlog_api.domains.ai import research_evidence as evidence, public_provider as provider
 
@@ -112,6 +113,7 @@ class ResearchDepth(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertIn(f"{month.month}월", self.calls[1]["query"])
 
+    @openai_areas("decision")
     def test_typed_subjects_reach_the_merchant_agent(self):
         from test_ai_research_activation import MerchantResearchActivation
         cases = [
@@ -179,6 +181,7 @@ class ResearchDepth(unittest.TestCase):
                              ("2026년 11월 소비지수는 101.2입니다.", False)]:
             self.assertEqual(_cited_indicator(sentence,src),ok)
 
+    @openai_areas("decision")
     def test_real_model_field_shapes(self):
         from test_ai_research_activation import MerchantResearchActivation
         for message, args, anchor in [

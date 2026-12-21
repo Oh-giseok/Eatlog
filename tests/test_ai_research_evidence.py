@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas, shadow_shortlist
 from eatlog_api.domains.ai import agent, business_decision as b, conversation_reports
 from eatlog_api.domains.ai import external_search as e, research_evidence as r
 
@@ -264,13 +265,19 @@ class PublicEvidenceTests(unittest.TestCase):
         self.assertIn(URL,text)
         self.assertEqual(len(view["data"]),1)
 
+    @openai_areas("research")
     def test_search_obligation_survives_decision(self):
         self.check_decision("PEF를 도입할까? 인터넷에서 실제 도입 사례와 비용을 조사해 줘.",False)
 
+    @openai_areas("decision")
     def test_semantic_obligation_without_explicit_phrase(self):
         self.check_decision("PEF 도입 판단에 업계 도입 근거도 고려해 줘.",True)
 
-    def check_decision(self,message,semantic):
+    @shadow_shortlist
+    def test_internal_evidence_phrase_cannot_force_network(self):
+        self.check_decision("장비 도입을 검토하고 기록된 주문 근거를 포함해 줘.",False, decline=True)
+
+    def check_decision(self,message,semantic,decline=False):
         seen=[]
         def respond(request):
             payload=json.loads(request.content)
@@ -279,8 +286,13 @@ class PublicEvidenceTests(unittest.TestCase):
                 args=dict(goal="효율",proposal="생산 설비",alternatives=[option()],requires_research=semantic)
                 item=dict(type="function_call",name=b.TOOL,arguments=json.dumps(args),call_id="dec")
             elif len(seen)==2:
-                self.assertEqual(payload["tool_choice"]["name"],e.TOOL)
-                item=dict(type="function_call",name=e.TOOL,arguments=json.dumps(dict(concepts=["설비","비용"])),call_id="pub")
+                self.assertEqual([t["name"] for t in payload["tools"]],[e.TOOL])
+                if semantic:
+                    self.assertEqual(payload["tool_choice"],"auto"); self.assertIn(e.TOOL, {t["name"] for t in payload["tools"]})
+                else:
+                    self.assertEqual(payload["tool_choice"],"auto")
+                item=(dict(type="message",content=[dict(type="output_text",text="SKIP")]) if decline else
+                      dict(type="function_call",name=e.TOOL,arguments=json.dumps(dict(concepts=["설비","비용"])),call_id="pub"))
             else:
                 item=dict(type="message",content=[dict(type="output_text",text="견적은 확인하지 못했습니다.")])
             return httpx.Response(200,json={"status":"completed","output":[item]})
@@ -290,6 +302,12 @@ class PublicEvidenceTests(unittest.TestCase):
         with patch.dict(os.environ,OPENAI_API_KEY="fixture"), patch.object(agent.auth,"connection",return_value=db), patch.object(agent.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(respond))), patch.object(e,"search",return_value={"status":"unavailable","cause":"empty"}) as search:
             result=agent.respond(message,[],"merchant",uuid4(),uuid4())
         self.assertEqual(len(seen),3)
+        if decline:
+            search.assert_not_called()
+            self.assertEqual(seen[-1]["tools"],[])
+            self.assertNotIn("검색 결과가 없습니다",result["answer"])
+            self.assertNotIn("SKIP",result["answer"])
+            return
         self.assertEqual(search.call_count,1)
         self.assertIn("PEF",query(search.call_args.args[-1]))
         self.assertIn("검색 결과가 없습니다",result["answer"])

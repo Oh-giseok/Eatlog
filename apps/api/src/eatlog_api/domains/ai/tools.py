@@ -16,6 +16,7 @@ from eatlog_api.domains.discovery.store_discovery import StoreDiscoveryQuery
 from eatlog_api.domains.store_crm import get_store_summary
 from eatlog_api.domains.store_visit_writes import authorize
 from . import benefit_reads
+from .economic_analysis import PromotionInputs
 from .customer import store_reads as customer_store_reads
 from .customer import reservation_reads as customer_reservation_reads
 from .customer import waitlist_reads as customer_waitlist_reads
@@ -148,6 +149,13 @@ class ReservationDateAvailability(BaseModel):
 class ComparisonArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     period_days: Literal[7, 15, 30] = 7
+
+
+class DailyArguments(ComparisonArguments):
+    promotion_inputs: PromotionInputs | None = Field(default=None, description="Only with promotion_scope. Copy exact quantities including 원, 명, % from the scoped user request.")
+    promotion_scope: Literal["current", "followup"] | None = Field(default=None,
+        description="Only for requested weekday promotion scenarios. Use current for this question, "
+                    "followup to include the previous user proposal. Omit for ordinary reports.")
 
 
 class MenuQueryArguments(BaseModel):
@@ -346,7 +354,7 @@ MERCHANT_SPECS = {
     "store_current_visitor_people": {"schema": PageArguments, "description": "Read currently arrived, not completed visits and only linked CRM or source-booking name labels in authorized UI. A booking label is not proof of personal attribution. Requires visits.read, crm.customers.read and reservations.manage.", "permissions": ("visits.read", "crm.customers.read", "reservations.manage"), "handler": merchant_reports.current_visitor_people},
     "store_current_visits": {"schema": PageArguments, "description": "Read current arrived and not-yet-completed visits and guest counts in selected store, in authorized 20-record pages. No customer identity. Requires visits.read.", "permissions": ("visits.read",), "handler": merchant_reports.current_visits},
     "store_repeat_visits": {"schema": ReportArguments, "description": "Count distinct identified store customers with one or at least two actual attributed visits in a period. Anonymous visits excluded. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_reports.repeat_visits},
-    "store_daily_report": {"schema": ComparisonArguments, "description": "Shared daily report of visits, recorded paid, refund and net amounts by currency for 7/15/30 store-local days. Virtual POS records, not settled accounts. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_extra.daily_report},
+    "store_daily_report": {"schema": DailyArguments, "description": "Shared daily report of visits, recorded paid, refund and net amounts by currency for 7/15/30 store-local days. Virtual POS records, not settled accounts. Requires reports.read.", "permissions": ("reports.read",), "handler": merchant_extra.daily_report},
     "store_order_detail": {"schema": RecordId, "description": "Read one selected-store POS order and items by verified order UUID, without customer attribution or provider identifiers. Requires pos.manage.", "permissions": ("pos.manage",), "handler": merchant_extra.order_detail},
     "store_customer_name_candidates": {"schema": CustomerNameArguments, "description": "Server-side exact or bounded partial whitespace-normalized CRM name candidates. Return opaque references only. Partial or homonym matches never prove identity; user must select one. Requires crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_extra.customer_name_candidates},
     "store_customer_visit_analysis": {"schema": RecordId, "description": "Analyze one explicitly selected same-store CRM customer's actual attributed visits: lifetime count, first/last, valid interval sample, local weekday/hour pattern and recent visits. Reverify customer and crm.customers.read.", "permissions": ("crm.customers.read",), "handler": merchant_customer_analysis.visit_analysis},

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas
 import test_ai_research_specialist as spec
 from eatlog_api.domains.ai import agent, business_decision as business, external_search as search, harness
 from eatlog_api.domains.ai import market_comparison as market
@@ -20,6 +21,7 @@ def menu(shop, price, key):
 
 @patch.dict(os.environ, {**spec.CONFIG,"TAVILY_API_KEY":"fixture"})
 class Market(unittest.TestCase):
+    @openai_areas("decision")
     def test_price_decision_and_file_survive_optional_search_failure(self):
         self.exercise(False,False,history=[],save=True)
         self.exercise(False,False,valuation=("raise","라떼 가격을 인상할까?"),history=[],save=True)
@@ -86,7 +88,7 @@ class Market(unittest.TestCase):
                     self.assertNotIn("store_customer_name_candidates", [t["name"] for t in body["tools"]])
                 call = dict(type="function_call",name=business.TOOL,arguments=json.dumps(request),call_id="plan")
             elif len(inputs)==2:
-                self.assertEqual(body["tool_choice"]["name"],search.TOOL)
+                self.assertEqual(body["tool_choice"],"auto"); self.assertIn(search.TOOL, {t["name"] for t in body["tools"]})
                 args=dict(purpose="offer",required_entities=["라떼"])
                 if ranking:
                     args["specialist_task"]="ranking"
@@ -215,7 +217,15 @@ class Market(unittest.TestCase):
             body=evidence["conversation"][0]["text"]
             self.assertIn("추천안 1 (가설) "+view["recommendation"],body)
             self.assertNotIn("추천안 2",body)
-            self.assertEqual(body.count(view["reason"]),1)
+            if structured == "numeric":
+                # A rejected numeric headline must not turn the first sentence
+                # into a card rationale. Preserve the actual advice exactly once.
+                self.assertEqual(view["reason"], "")
+                self.assertEqual(body.count("추가 인상은 보류하고 원가를 확인하세요."), 1)
+                self.assertNotIn("30만", body)
+            else:
+                self.assertTrue(view["reason"])
+                self.assertEqual(body.count(view["reason"]),1)
         self.assertGreaterEqual(len(view["options"]),2)
         sample=view["market_sample"]
         if public:
@@ -230,6 +240,7 @@ class Market(unittest.TestCase):
             self.assertIsNone(sample)
             self.assertIn("공헌이익",str(view["options"]))
 
+    @openai_areas("decision")
     def test_valuation_contract_survives_failed_search_across_intents(self):
         for case in [("raise","우리 매장 라떼 9천원인데 더 받아도 될까?"),
                      ("lower","라떼 값을 내려 볼까?"),
@@ -238,6 +249,7 @@ class Market(unittest.TestCase):
             with self.subTest(case=case):
                 self.exercise(False,False,valuation=case)
 
+    @openai_areas("decision")
     def test_omitted_product_stays_bound_across_four_turns(self):
         history=[]
         for intent,text in [("raise","라떼 가격을 올릴까?"),("lower","낮추는 건?"),
@@ -246,9 +258,11 @@ class Market(unittest.TestCase):
             history.extend([dict(role="user",content=text),
                             dict(role="assistant",content=result["answer"],_slots=result["_slots"])])
 
+    @openai_areas("decision")
     def test_cross_review(self):
         self.exercise(True,True,True)
 
+    @openai_areas("decision")
     def test_adaptive_delegation_keeps_economic_critique(self):
         for public in (True,False):
             self.exercise(public,True,adaptive=True)
@@ -262,12 +276,15 @@ class Market(unittest.TestCase):
         self.assertFalse(prices(" | 4500원"))
         self.assertFalse(prices(" 홍차 1잔 4500원"))
 
+    @openai_areas("decision")
     def test_missing_market_and_specialist_still_challenge_baseline(self):
         self.exercise(False,False,structured="challenge")
 
+    @openai_areas("decision")
     def test_model_chooses_baseline(self):
         self.exercise(True,True,structured=True)
 
+    @openai_areas("decision")
     def test_invalid_headline_does_not_erase_filtered_advice(self):
         self.exercise(True,True,structured="numeric")
 
@@ -279,6 +296,7 @@ class Market(unittest.TestCase):
         self.assertNotIn("store_pos_report",agent._read_instructions("customer",None))
         self.assertNotIn("my_memberships",agent._read_instructions("merchant",None))
 
+    @openai_areas("decision")
     def test_outage_matrix(self):
         for public in (True,False):
             for specialist in (True,False):

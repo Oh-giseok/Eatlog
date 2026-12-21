@@ -229,11 +229,7 @@ def _edition(account,session,store,name,messages,material,prefix,fallback):
         material = reports.evidence([messages[i] for i in active], privacy_context=messages)
     verify_legacy_attribution(material,account,store)
     evidence_only = bool(material["metrics"] or material["sources"] or reports.report_content.has_editorial_answer(material))
-    report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or evidence_only)
-    if evidence_only and not fallback:
-        title = reports.edition_title(material, report)
-        if title:
-            report = {**report, "report_title": title}
+    report = reports.get_report(account,session,store,name,material,use_saved_evidence=fallback or (evidence_only and not reports.manus_report.enabled()))
     if len(groups)>1:
         chapters = []
         for indices, prior in groups:

@@ -20,6 +20,8 @@ FAKES = ("김가상", "010-4444-5555", "person@example.invalid", "99887766", "hi
             TAVILY_API_KEY="offline-key")
 class ResearchPrivacy(unittest.TestCase):
     def setUp(self):
+        from eatlog_api.domains.ai import contacts
+        self.enterContext(contacts.scope(contacts.Contacts(names=["김가상"])))
         self.sent = []
 
     def inspect(self, req):
@@ -267,18 +269,26 @@ class ResearchPrivacy(unittest.TestCase):
             agent.respond("홈",[],"customer",uuid4(),trusted_history=history)
         self.assertEqual(len(self.sent),2)
 
-    def test_report_openai_input(self):
+    def test_report_manus_input(self):
         def reply(req):
-            data = json.loads(self.inspect(req)["input"])
+            self.assertEqual(str(req.url), "https://api.manus.ai/v2/task.create")
+            self.assertEqual(req.headers["x-manus-api-key"], "offline-key")
+            body = json.loads(req.content)
+            wire = req.content.decode() + str({k:v for k,v in req.headers.items() if k != "x-manus-api-key"})
+            for secret in (*FAKES, "offline-key"):
+                self.assertNotIn(secret, wire)
+            self.sent.append(body)
+            data = json.loads(body["message"]["content"].split("\n자료\n")[-1])
             self.assertEqual(data["metrics"][0]["value"], 37)
             self.assertNotIn("unrelated",data)
             return httpx.Response(503)
         material=dict(conversation=[dict(role="user",text="김가상 고객의 문의 person@example.invalid")],
-                      metrics=[dict(value=37,staff_name="김가상",customer_memo="sensitive-text")],
+                      metrics=[dict(value=37,message=1,field="count",staff_name="김가상",customer_memo="sensitive-text")],
                       sources=[],unrelated="sensitive-text")
-        with httpx.Client(transport=httpx.MockTransport(reply)) as client, patch.object(
-                conversation_reports.httpx,"post",side_effect=client.post), self.assertRaises(httpx.HTTPStatusError):
-            conversation_reports.compose(material)
+        client = httpx.Client
+        with patch.dict("os.environ", MANUS_API_KEY="offline-key"), patch.object(
+                httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(reply),**kw)):
+            self.assertEqual(conversation_reports.compose(material).report_title, "매장 운영 분석 보고서")
         self.assertEqual(len(self.sent),1)
 
     def test_local_alias_recovery_and_secrets(self):

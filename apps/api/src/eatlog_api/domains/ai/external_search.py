@@ -785,7 +785,7 @@ def retain_cited_lines(answer, sources):
             kept.append(line)
         else:
             # A standalone link following punctuation still belongs to its claim.
-            parts = re.split(r'(?<=[.!?])\s+(?!\s*https?://)', line, flags=re.I)
+            parts = re.split(r'(?<=[.!?。！？;])\s+(?!\s*https?://)', line, flags=re.I)
             remaining = " ".join(part for part in parts if supported(part))
             if remaining:
                 kept.append(remaining)
@@ -848,6 +848,7 @@ def _decision_evidence(answer, facts, views):
 
 
 def unavailable_answer(result, answer, mixed, views=(), *, facts=None, optional=False):
+    """Keep grounded content and disclose a missing source at most once."""
     return _unavailable_body(result, answer, mixed, views, facts=facts, optional=optional)
 
 
@@ -937,7 +938,7 @@ def _unavailable_body(result, answer, mixed, views=(), *, facts=None, optional=F
         body = "\n\n".join(" ".join(lines) for lines in paragraphs if lines)
     if optional and body and (decision or explained or cause=="missing_public_subject"):
         return body
-    if explained and cause in ("empty", "insufficient"):
+    if explained and cause in ("empty", "insufficient", "not_run", "budget", "no_official"):
         return body
     if facts and kept:
         return body + "\n" + notice

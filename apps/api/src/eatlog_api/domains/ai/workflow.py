@@ -13,13 +13,23 @@ from . import merchant_records, write_preview, report_fields
 
 
 FORM = "open_campaign_form"
+
+
+class UnverifiedAmount(ValueError):
+    """A model-selected amount was not supported by the submitted terms."""
+
+
 FORM_TOOL = {
     "type":"function", "name":FORM, "strict":True,
     "description":"Call alone to open or edit a private campaign form, or dismiss an unfinished form. Only when requested. For both advice and a form call this first with analyze=true. Never for advice alone, issuance, publication or cancellation of an existing campaign.",
     "parameters":{"type":"object","properties":{
         "operation":{"type":"string","enum":["new","edit","dismiss"]},
-        "coupon":{"type":"boolean"}, "analyze":{"type":"boolean"}},
-        "required":["operation","coupon","analyze"], "additionalProperties":False}
+        "coupon":{"type":"boolean"}, "analyze":{"type":"boolean"},
+        "discount_quote":{"type":["string","null"],"description":"Exact requested fixed coupon discount including 원. Exclude previous, rejected and minimum spend values."},
+        "minimum_quote":{"type":["string","null"],"description":"Exact minimum purchase amount including 원, or null."},
+        "option_quote":{"type":["string","null"],"description":"Verbatim current option number reference only when choosing a displayed proposal. Otherwise null."},
+        "terms_quote":{"type":["string","null"],"description":"Copy the current draft terms verbatim. Exclude analysis targets and rejected terms. Null if neither is given."}},
+        "required":["operation","coupon","analyze","terms_quote","option_quote","discount_quote","minimum_quote"], "additionalProperties":False}
 }
 
 
@@ -63,7 +73,7 @@ def preview(form,account,store):
 
 
 def intent(text):
-    """Hints for tool exposure. Ambiguous requests remain with the model."""
+    """Legacy customer routing hint only. Never gate merchant tools here."""
     s=re.sub(r"\s+","",text)
     if re.search(r"지말|지않|분석만|조회만|안만들",s):
         return "no_write"
@@ -75,7 +85,7 @@ def intent(text):
     return "advice" if re.search("추천|조언|제안",s) else "auto"
 
 
-def fields(text,today,previous=None):
+def fields(text,today,previous=None,*,quotes=None):
     data=dict(previous or {})
     s=re.sub(r"\s+","",text)
     dates=[]
@@ -108,67 +118,99 @@ def fields(text,today,previous=None):
                 days=int(span[2])*(7 if span[3].startswith("주") else 1)
             if days and (date.max-date.fromisoformat(data["start_date"])).days>=days:
                 data["end_date"]=(date.fromisoformat(data["start_date"])+timedelta(days=days-1)).isoformat()
-    for m in re.finditer(r"(?<![\d.,-])(\d+(?:,\d{3})*(?:\.\d+)?)(만|천|백)?원",s):
-        amount=Decimal(m[1].replace(",",""))*{None:1,"만":10000,"천":1000,"백":100}[m[2]]
-        if not 0<amount<=2147483647 or amount!=int(amount):
-            continue
-        before,after=s[:m.start()],s[m.end():]
-        if after.startswith(("이상","부터")) or re.search(r"최소결제(?:금액|액)?(?:은|을|는|이)?$",before):
-            data["minimum_payment_amount"]=int(amount)
-        elif after.startswith(("할인","깎","쿠폰")) or re.search(r"할인(?:금액|액)?(?:은|을|는|이)?$",before):
-            data["discount_amount"]=int(amount)
+    if quotes is not None:
+        from .economic_analysis import quoted_quantity
+        for key, excerpt in quotes.items():
+            if excerpt is None:
+                continue
+            amount = quoted_quantity(text, excerpt, "원") if isinstance(excerpt, str) else None
+            if amount is None or amount != int(amount) or not 0 < amount <= 2147483647:
+                raise UnverifiedAmount("Unverified campaign amount")
+            data[key] = int(amount)
+    else:
+        # Legacy drafts and the separate write preview still require local grounding.
+        for m in re.finditer(r"(?<![\d.,-])(\d+(?:,\d{3})*(?:\.\d+)?)(만|천|백)?원",s):
+            amount=Decimal(m[1].replace(",",""))*{None:1,"만":10000,"천":1000,"백":100}[m[2]]
+            if not 0<amount<=2147483647 or amount!=int(amount):
+                continue
+            before,after=s[:m.start()],s[m.end():]
+            if after.startswith(("이상","부터")) or re.search(r"최소결제(?:금액|액)?(?:은|을|는|이)?$",before):
+                data["minimum_payment_amount"]=int(amount)
+            elif after.startswith(("할인","깎","쿠폰")) or re.search(r"할인(?:금액|액)?(?:은|을|는|이)?$",before):
+                data["discount_amount"]=int(amount)
     for m in re.finditer(r"(쿠폰|캠페인)(?:명| 이름)?(?:은|는|을|를|:)?\s*['\"“]([^'\"”]{1,120})['\"”]",text):
         data["name" if m[1]=="쿠폰" else "title"]=m[2]
     return data
 
 
-def campaign_draft(message,history,account,store,purpose,*,structured=False,form=None):
+def campaign_draft(message,history,account,store,*,form=None,request=None):
+    """Only a model-selected form or create_campaign preview may start a draft."""
+    if form is None and request is None:
+        return None
+    if request is not None and (form is not None or not isinstance(request,dict)
+                                or request.get("action")!="create_campaign"):
+        raise ValueError("Invalid campaign action")
     last=history[-1] if history and history[-1].get("role")=="assistant" else {}
     prior=next((v for v in last.get("read_views",[]) if v.get("kind")=="campaign_input"),None)
     options=next((v for v in last.get("read_views",[]) if v.get("kind")=="decision_options"),None)
-    offer=selected_offer(message,options)
-    if purpose=="no_write" or (purpose=="advice" and not form):
-        return None
+    terms = message
+    quotes = None
     if form is not None:
-        if (not isinstance(form,dict) or set(form)!={"operation","coupon","analyze"}
+        if (not isinstance(form,dict) or set(form) - {"terms_quote","option_quote","discount_quote","minimum_quote"} != {"operation","coupon","analyze"}
                 or form["operation"] not in ("new","edit","dismiss")
                 or type(form["coupon"]) is not bool or type(form["analyze"]) is not bool):
             raise ValueError("Invalid campaign form")
+        # Older tool responses have no quote. Never treat a fabricated or
+        # privacy-transformed excerpt as a source of financial terms.
+        if form["analyze"] or "option_quote" in form:
+            terms = ""
+        if "terms_quote" in form:
+            quote = form["terms_quote"]
+            if quote is not None and not isinstance(quote,str):
+                raise ValueError("Invalid campaign excerpt")
+            terms = quote if quote and quote in message else ""
         if form["operation"] in ("edit","dismiss") and not prior:
             return result("수정하거나 닫을 미제출 양식이 없습니다. 변경한 내용은 없습니다.")
         if form["operation"]=="dismiss":
             return result("입력을 종료했어요. 생성하거나 발급한 쿠폰은 없습니다.")
+        if "discount_quote" in form or "minimum_quote" in form:
+            quotes = dict(discount_amount=form.get("discount_quote"), minimum_payment_amount=form.get("minimum_quote"))
         follow = form["operation"]=="edit"
         coupon = form["coupon"]
-        purpose = "mixed" if form["analyze"] else "prepare"
     else:
-        follow = structured and bool(prior)
-        coupon = "쿠폰" in message
-    if offer is not None and purpose=="prepare" and not re.search("발급|지급|공개|삭제|취소",message):
+        follow = bool(prior)
+        coupon = request.get("coupon") is not None
+    if form is not None and "option_quote" in form:
+        quote = form["option_quote"]
+        if quote is not None and (not isinstance(quote,str) or not quote.strip() or quote not in message):
+            raise ValueError("Invalid option excerpt")
+        offer = (selected_offer(quote,options) or {}) if quote else None
+    else:
+        # Legacy forms predate option_quote. Only the selected form may resolve a card.
+        offer = selected_offer(terms,options) if form else None
+    if offer is not None:
         if not offer or offer.get("blocked") or offer.get("prerequisite") or offer.get("scope")=="review":
             return result("실행할 수 있는 대안 번호와 조건을 다시 확인해 주세요. 변경한 내용은 없습니다.")
         if offer.get("trial_discount") or "%" in offer["action"]:
             return result("정률 할인은 쿠폰으로 등록할 수 없어요. 정액 할인 금액과 최소 결제액을 알려 주세요.")
         if offer.get("coupon_amount") or coupon:
-            if not offer.get("coupon_amount") and "쿠폰" not in offer["action"]:
+            if not offer.get("coupon_amount"):
                 return result("선택한 대안에 쿠폰 조건이 없습니다. 새 쿠폰을 만들지 확인해 주세요.")
             row=context(account,store)
             values={key:offer[k] for key,k in (("discount_amount","coupon_amount"),("minimum_payment_amount","coupon_minimum")) if k in offer}
-            values=fields(message,datetime.now(ZoneInfo(row["timezone"])).date(),values)
+            values=fields(terms,datetime.now(ZoneInfo(row["timezone"])).date(),values,quotes=quotes)
             return result("선택한 제안 · "+offer["action"]+"\n금액과 적용 기간을 확인해 주세요. 아직 생성·발급되지 않았습니다.",
                 [dict(kind="campaign_input",store_name=row["name"],coupon=True,fields=values)])
-    if not (structured or form):
-        return None
     row=context(account,store)
-    if re.search(r"\d\s*(%|퍼센트)|정률",message):
+    if re.search(r"\d\s*(%|퍼센트)|정률",terms):
         return result("현재 정액 할인만 등록할 수 있어요. 원화 할인 금액을 지정해 주세요. 아직 생성하지 않았습니다.")
     coupon=coupon or bool(follow and prior.get("coupon"))
-    values=fields(message,datetime.now(ZoneInfo(row["timezone"])).date(),prior["fields"] if follow else None)
+    values=fields(terms,datetime.now(ZoneInfo(row["timezone"])).date(),prior["fields"] if follow else None,quotes=quotes)
     card=dict(kind="campaign_input",store_name=row["name"],coupon=coupon,fields=values)
     note="캠페인에 쿠폰 조건을 저장합니다. 고객 발급과 앱 공개는 별도 승인이 필요해요." if coupon else "캠페인 운영 정보를 확인해 주세요."
-    if re.search(r"수량|\d+\s*(장|개)",message):
+    if re.search(r"수량|\d+\s*(장|개)",terms):
         note+=" 생성 단계에서는 발급 수량을 지정할 수 없어요."
-    elif purpose!="mixed" and not form:
+    elif request is not None:
         try:
             form=CampaignInput(action="create_campaign",**{k:values.get(k) for k in ("title","start_date","end_date")},
                 coupon={k:values.get(k) for k in ("name","minimum_payment_amount","discount_amount")} if coupon else None)

@@ -337,6 +337,13 @@ class MerchantStage04Reads(unittest.TestCase):
             sessions._crm_display(self.conn,self.owner,session,[visible])
             self.assertNotIn(alias,visible["content"])
             self.assertEqual("가상고객 고객" in visible["content"],total==1)
+            raw = {"answer": "조회 결과 " + alias + " 고객의 방문은 3회입니다.", "read_views": data["read_views"]}
+            shown = presentation.visible(raw)
+            sessions._crm_display(self.conn,self.owner,session,[shown])
+            self.assertNotIn(alias, shown["answer"])
+            self.assertEqual("가상고객 고객" in shown["answer"], total == 1)
+            self.assertIn("3회", shown["answer"])
+            self.assertNotIn("가상고객", raw["answer"])
         from eatlog_api.domains.ai import merchant_routing
         self.assertIn("store_customer_overview",merchant_routing.route("고객 몇 명이야?", [], "auto").names)
         self.assertIn("store_customer_visit_analysis",merchant_routing.route("이 고객 방문 분석", [], "auto",selected=ref).names)

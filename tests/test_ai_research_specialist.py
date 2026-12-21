@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas
 import test_ai_research_activation as activation
 from eatlog_api.domains.ai import agent, business_decision, conversation_reports, specialist, harness
 
@@ -60,7 +61,7 @@ class SpecialistTests(unittest.TestCase):
         with patch.dict(os.environ, DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214-free"):
             self.assertEqual(self.advisor().review("economics", self.outcome)["specialist_review"], NOTES)
             self.assertEqual(json.loads(self.sent[-1].content)["model"], os.environ["DEEPSEEK_MODEL"])
-            self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 2048)
+            self.assertEqual(json.loads(self.sent[-1].content)["max_tokens"], 4096)
             before = len(self.sent)
             self.advisor().review("report", self.outcome)
             self.assertEqual(len(self.sent), before + 1)
@@ -404,6 +405,7 @@ class SpecialistTests(unittest.TestCase):
             "단열효율 인터넷 조사 부탁해", params, replies,
             text="단열효율 운영 자료 https://data.go.kr/source")
 
+    @openai_areas("decision")
     def test_strategy_only_after_missing_and_no_raw_terms(self):
         good = [activation.candidate("단열효율 운영 자료")]
         self.reply = dict(focus=0, variant=2)
@@ -416,6 +418,7 @@ class SpecialistTests(unittest.TestCase):
         self.assertIn("원문", queries[-1])
         self.assertTrue(all("단열효율" in q for q in queries))
 
+    @openai_areas("decision")
     def test_rank_after_validation_only_and_cite_only_used(self):
         replies = [[activation.candidate("단열효율 운영 자료"), activation.candidate("단열효율 운영 자료 별도","second"),
                     activation.candidate("무관한 기사","wrong")]]
@@ -451,6 +454,7 @@ class SpecialistTests(unittest.TestCase):
         self.assertEqual(features[1]["excerpt_matches"],[True])
         self.assertFalse(features[1]["public_institution"])
 
+    @openai_areas("decision")
     def test_research_failure_keeps_default_strategy(self):
         attempts = [[], [activation.candidate("단열효율 운영 자료")]]
         before, queries, _ = self.research(None, attempts)
@@ -471,8 +475,10 @@ class SpecialistTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(queries, actual)
         self.assertEqual(before["answer"], following["answer"])
-        self.assertIn("specialist_task", captured[0])
+        self.assertEqual(captured[0], "[]")
+        self.assertIn("specialist_task", captured[1])
 
+    @openai_areas("decision")
     def test_all_modes_share_search_budget_and_keep_internal_evidence(self):
         self.reply = dict(focus=0, variant=2)
         for mode in ("auto", *agent.MODE_SETTINGS):
@@ -490,6 +496,7 @@ class SpecialistTests(unittest.TestCase):
                 self.assertNotIn("12345", self.sent[-1].content.decode())
                 self.assertIn("economic_analysis", str(inputs))
 
+    @openai_areas("decision")
     def test_decision_to_openai_only(self):
         client = httpx.Client
         calls = []

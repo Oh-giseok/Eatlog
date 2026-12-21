@@ -280,7 +280,7 @@ def registry(mode, *, research=False, report_format=None, prior=False, decision=
                           'requires_confirmation': False}
                    for name, spec in specs.items()})
     if decision and mode == "merchant":
-        result[business_decision.TOOL] = {"schema":business_decision.DecisionPlan,
+        result[business_decision.TOOL] = {"schema":business_decision.EvidencePlan,
             "description":business_decision.DESCRIPTION, "type":ToolType.READ, "permissions":("server_session",)}
     if prior and mode == "merchant":
         result[PRIOR_EVIDENCE] = {"schema":PriorEvidenceRequest, "description":"Retrieve the last matching verified observations, source titles and URLs, or report formats for a follow-up. Use before a new external search for previous sources. Historical observations are not current facts.",

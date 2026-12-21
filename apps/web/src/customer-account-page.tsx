@@ -1,7 +1,7 @@
 import React from 'react';
-import { Box, ButtonBase, Collapse, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
 import type { CurrentUser, SocialProvider, StoreAccess } from './auth-client';
-import { linkSocialLogin } from './auth-client';
+import { accountWithdrawal, linkSocialLogin } from './auth-client';
 import { customerColors } from './theme';
 import { ChevronIcon } from './chevron-icon';
 
@@ -86,6 +86,90 @@ const providers: { key: SocialProvider; label: string; mark: React.ReactNode }[]
   { key: 'google', label: '구글', mark: <Box sx={{ width: 28, height: 28, borderRadius: '50%', bgcolor: '#fff', border: `1px solid ${customerColors.border}`, display: 'grid', placeItems: 'center' }}><Box component="img" src="/images/google-g.svg" alt="" sx={{ width: 14 }} /></Box> },
 ];
 
+function AccountActions({ onLogout, hasStoreAccess }: { onLogout: () => Promise<void>; hasStoreAccess: boolean }) {
+  const [due, setDue] = React.useState<string | null>();
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [cancelled, setCancelled] = React.useState(false);
+  React.useEffect(() => {
+    let active = true;
+    void accountWithdrawal('GET').then(data => {
+      if (active) setDue(data.withdrawal_due_at);
+    }).catch(() => {
+      if (active) setError('탈퇴 신청 상태를 확인하지 못했어요. 다시 시도해 주세요.');
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setCancelled(false);
+    try {
+      const result = await accountWithdrawal(due === undefined ? 'GET' : due ? 'DELETE' : 'PUT');
+      setDue(result.withdrawal_due_at);
+      setCancelled(Boolean(due) && !result.withdrawal_due_at);
+      setOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '다시 시도해 주세요.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const style = { px: 2, minHeight: 44, borderRadius: 2, fontSize: 13, color: customerColors.secondaryText };
+  return <Stack alignItems="center" sx={{ mt: 3 }}>
+    {due && <Alert severity="info" role="status" sx={{ width: '100%' }}>
+      탈퇴 예정일은 <strong>{new Date(due).toLocaleString('ko-KR', {
+        dateStyle: 'long', timeStyle: 'medium', timeZone: 'Asia/Seoul',
+      })}</strong> (한국 시간)입니다. 그 전까지 신청을 취소할 수 있어요.
+    </Alert>}
+    {cancelled && <Alert severity="success">탈퇴 신청을 취소했어요.</Alert>}
+    {!open && error && <Alert severity="error">{error}</Alert>}
+    <Stack direction="row" alignItems="center">
+      <ButtonBase disabled={busy} onClick={() => void onLogout()} sx={style}>로그아웃</ButtonBase>
+      <Box aria-hidden sx={{ height: 12, borderLeft: 1, borderColor: 'divider' }} />
+      <ButtonBase disabled={busy || (due === undefined && !error)}
+        onClick={() => due === undefined ? void submit() : setOpen(true)}
+        sx={{ ...style, color: due ? 'primary.main' : 'error.main' }}>
+        {due ? '탈퇴 신청 취소' : due === undefined && error ? '탈퇴 상태 다시 확인' : '탈퇴하기'}
+      </ButtonBase>
+    </Stack>
+    <Dialog open={open} onClose={() => { if (!busy) setOpen(false); }} fullWidth maxWidth="xs"
+      sx={{ '& .MuiDialog-paper': { m: 2, width: 'calc(100% - 32px)', borderRadius: '22px', boxShadow: '0 16px 60px #10284126' },
+        '& .MuiBackdrop-root': { bgcolor: 'rgba(10,28,49,.48)' } }}
+      aria-labelledby="withdraw-title" aria-describedby="withdraw-detail">
+      <DialogTitle id="withdraw-title" sx={{ pt: 3, pb: 2, color: '#102841', fontSize: 21, fontWeight: 800, letterSpacing: '-.04em' }}>
+        {due ? '탈퇴 신청을 취소할까요?' : 'EatLog를 탈퇴하시겠어요?'}
+      </DialogTitle>
+      <DialogContent sx={{ pb: 1 }}>
+        <Stack id="withdraw-detail" gap={2} sx={{ color: '#465a70', fontSize: 14, lineHeight: 1.65, wordBreak: 'keep-all' }}>
+          {due ? '탈퇴 예정일이 해제되고 계정을 계속 사용할 수 있어요.' : <>
+            <Stack direction="row" alignItems="flex-start" gap={1.25} sx={{ bgcolor: '#eef5fc', p: 1.75, borderRadius: '14px' }}>
+              <svg aria-hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#245683" strokeWidth="1.8" strokeLinecap="round" style={{ flexShrink: 0 }}>
+                <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h3"/>
+              </svg>
+              <Box><Box sx={{ color: '#163e68', fontWeight: 800, fontSize: 15, mb: 0.5 }}>탈퇴 유예기간은 1개월이에요</Box>
+                이 기간에는 로그인 후 마이페이지에서 탈퇴 신청을 취소할 수 있어요.</Box>
+            </Stack>
+            <Box>{hasStoreAccess
+              ? <>유예기간이 끝나면 <Box component="strong" sx={{ color: '#102841' }}>고객 서비스 이용과 매장 관리 권한</Box>이 함께 종료돼요.</>
+              : '유예기간이 끝나면 이 계정으로 EatLog를 이용할 수 없어요.'}</Box>
+          </>}
+        </Stack>
+        {error && <Alert severity="error">{error}</Alert>}
+      </DialogContent>
+      <DialogActions disableSpacing sx={{ p: 3, pt: 1.75, gap: 1, '& button': { flex: 1, minHeight: 48, fontWeight: 700, borderRadius: '13px' } }}>
+        <Button autoFocus disabled={busy} sx={{ bgcolor: '#f0f3f7', color: '#102841' }} onClick={() => setOpen(false)}>돌아가기</Button>
+        <Button disabled={busy} disableElevation variant="contained" color={due ? 'primary' : 'error'} onClick={() => void submit()}>
+          {due ? '신청 취소하기' : '탈퇴 신청하기'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  </Stack>;
+}
+
 export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }: {
   user: CurrentUser | null; stores: StoreAccess[]; go: (page: string) => void; onEnterStore: () => Promise<void>; onLogout: () => Promise<void>;
 }) {
@@ -146,8 +230,6 @@ export function CustomerAccountPage({ user, stores, go, onEnterStore, onLogout }
       <MenuRow icon="store" label={stores.length ? '내 매장 관리 (CRM)' : '매장 등록 · CRM 시작'} onClick={() => void onEnterStore()} trailing={stores.length ? <Typography component="span" sx={{ fontSize: 13, color: customerColors.secondaryText, display: 'flex', alignItems: 'center', gap: 0.75 }}>{stores.length}곳 <Chevron /></Typography> : undefined} />
     </MenuGroup>
 
-    <Stack alignItems="center" sx={{ mt: 3 }}>
-      <ButtonBase onClick={() => void onLogout()} sx={{ px: 2, py: 1, borderRadius: 2, fontSize: 13, color: customerColors.secondaryText, textDecoration: 'underline', textUnderlineOffset: 3 }}>로그아웃</ButtonBase>
-    </Stack>
+    {user && <AccountActions key={user.account.id} onLogout={onLogout} hasStoreAccess={stores.length > 0} />}
   </Box>;
 }

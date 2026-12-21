@@ -41,14 +41,12 @@ class ReportFiles(TestCase):
             dict(role="user",content="짧게 설명해봐",created_at="2026-12-18"),
             dict(role="assistant",content="매출이 줄었습니다.",created_at="2026-12-18")])
         report = reports.get_report(uuid4(),uuid4(),uuid4(),"검수",material,use_saved_evidence=True)
-        with patch.dict(reports.os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
-                reports.httpx,"post") as post:
+        with patch.dict("os.environ", MANUS_API_KEY="fixture"), patch.object(
+                reports.manus_report,"draft") as post:
             for title in ("가상 POS 결제 기록과 방문 건수의 구분","매출 감소와 직전 기간 실적 비교"):
-                post.return_value = httpx.Response(200,request=httpx.Request("POST","https://example.org"),
-                    json={"status":"completed","output":[{"content":[{"type":"output_text",
-                        "text":json.dumps({"report_title":title})}]}]})
+                post.return_value = json.dumps({"report_title":title})
                 result = reports.edition_title(material, report)
-                data = post.call_args.kwargs["json"]["input"]
+                data = json.dumps(post.call_args.args[2], ensure_ascii=False)
                 self.assertEqual(json.loads(data)["requested_subjects"],["매출"])
                 self.assertNotIn("짧게 설명해봐",data)
                 self.assertIn("매출",result)
@@ -187,20 +185,45 @@ class ReportFiles(TestCase):
                 self.assertEqual(len(r["charts"]),1)
                 self.assertEqual([r["metrics"][i]["value"] for i in r["charts"][0]["indices"]],["7","2"])
 
-    def test_mock_responses_contract(self):
+    def test_manus_editor_contract(self):
         import httpx
         material, expected = sample()
-        reply = httpx.Response(200, request=httpx.Request("POST","https://example.org"),
-            json={"status":"completed","output":[{"type":"message","content":[
-                {"type":"output_text","text":expected.model_dump_json()}]}]})
-        with patch.dict("os.environ",{"OPENAI_API_KEY":"fixture", "EATLOG_OPENAI_MODEL":"gpt-6-luna"}), \
-             patch.object(reports.httpx,"post",return_value=reply) as send:
+        requests = []
+        def respond(req):
+            requests.append(req)
+            self.assertEqual(req.headers["x-manus-api-key"], "fixture")
+            if req.method == "POST":
+                self.assertEqual(req.url.path, "/v2/task.create")
+                self.assertEqual(set(json.loads(req.content)), {"message"})
+                self.assertNotIn("example.org/event", req.content.decode())
+                return httpx.Response(200, json=dict(ok=True,task_id="test"))
+            self.assertEqual(req.url.path, "/v2/task.listMessages")
+            return httpx.Response(200,json=dict(ok=True,task_id="test",messages=[
+                dict(type="status_update",status_update=dict(agent_status="stopped")),
+                dict(type="assistant_message",assistant_message=dict(content=expected.model_dump_json()))]))
+        client = httpx.Client
+        with patch.dict("os.environ",MANUS_API_KEY="fixture"), patch.object(
+                httpx,"Client",side_effect=lambda **kw: client(transport=httpx.MockTransport(respond),**kw)), patch(
+                "time.sleep"):
             self.assertEqual(reports.compose(material),expected)
-            payload = send.call_args.kwargs["json"]
-            self.assertEqual(send.call_count,1)
-            self.assertNotIn("tools",payload)
-            self.assertFalse(payload["store"])
-            self.assertEqual(payload["model"],"gpt-6-luna")
+            self.assertEqual([r.method for r in requests], ["POST","GET"])
+
+    def test_manus_summary_and_refs_survive_export(self):
+        material, expected = sample()
+        with patch.dict("os.environ", MANUS_API_KEY="fixture"), patch.object(
+                reports.manus_report, "draft", return_value=expected.model_dump_json()) as draft:
+            args = (uuid4(),uuid4(),uuid4(),"가상 매장",material)
+            report = reports.get_report(*args)
+            self.assertEqual(report["summary"],expected.summary)
+            self.assertEqual(report["editor"],"manus")
+            for fmt in ("docx","json","pdf"):
+                self.assertTrue(report_files.render(reports.get_report(*args), fmt))
+            draft.assert_called_once()
+            expected.analysis_sections[0].messages = [99]
+            draft.return_value = expected.model_dump_json()
+            fallback = reports.get_report(uuid4(),*args[1:])
+            self.assertNotIn("editor",fallback)
+            self.assertNotEqual(fallback["summary"], expected.summary)
 
     def test_pos_quantities_keep_period_and_zero(self):
         rows = [{"role":"assistant","content":"메뉴 판매 현황","created_at":"2026-12-10",
@@ -257,12 +280,12 @@ class ReportFiles(TestCase):
     def test_invalid_editorial_json_keeps_only_recorded_evidence(self):
         material, _ = sample()
         invalid = {"output": [{"content": [{"type": "output_text", "text": "{}"}]}]}
-        outline = reports.parse_outline(invalid, material)
+        outline = reports.parse_outline("{}", material)
         self.assertTrue(all(plan.messages == [2] for plan in outline.strategies))
         self.assertEqual(outline.analysis_sections[0].messages, [material["metrics"][0]["message"]])
         self.assertTrue(any("저장된 근거" in section.body for section in outline.analysis_sections))
         with self.assertRaises(ValueError):
-            reports.parse_outline(invalid, {**material, "metrics": []})
+            reports.parse_outline("{}", {**material, "metrics": []})
 
     def test_saved_evidence_retry_downloads_all_formats_without_model(self):
         material, _ = sample()

@@ -7,6 +7,11 @@ from eatlog_api.domains.ai import agent, business_decision as b, presentation, p
 
 
 class JudgmentFlow(unittest.TestCase):
+    def setUp(self):
+        from eatlog_api.domains.ai import contacts
+        # Simulate the store-scoped lookup performed before a merchant turn.
+        self.enterContext(contacts.scope(contacts.Contacts(names="김대로 김가상 김민서 강민이나 김이나 김가은 이하나".split())))
+
     def test_openai_receives_complete_evidence_during_research_and_synthesis(self):
         import json
         from copy import deepcopy
@@ -78,7 +83,7 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(boundary.display(card), card)
         self.assertEqual(presentation.decision_display(card, boundary, evaluate("운영 검토")), card)
         for line in lines:
-            self.assertNotEqual(privacy.ModelBoundary().responses({"input": line})["input"], line)
+            self.assertEqual(privacy.ModelBoundary().responses({"input": line})["input"], line)
 
     def test_coordination_does_not_override_identity_signals(self):
         line = "선택한 강민이나 고객 반응을 확인하세요."
@@ -115,11 +120,11 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(presentation.decision_display(card, boundary, evaluate("가격 검토")), card)
         self.assertEqual(boundary.display("\n".join(lines)), "\n".join(lines))
 
-    def test_coordinated_comparison_keeps_both_sides_in_display_only(self):
+    def test_coordinated_comparison_keeps_both_sides_on_wire_and_display(self):
         text = "평일 할인과 직원 추가 채용 중 어느 쪽이 유리한지 살펴보세요."
         boundary = privacy.ModelBoundary()
         self.assertEqual(boundary.display(text),text)
-        self.assertNotIn("할인과",boundary.responses({"input":text})["input"])
+        self.assertEqual(text,boundary.responses({"input":text})["input"])
         self.assertNotIn("김가상",boundary.display(text.replace("할인과","김가상")))
         boundary.minimize_text("직원 이름: 할인")
         boundary.pin_advice_people()
@@ -141,7 +146,7 @@ class JudgmentFlow(unittest.TestCase):
             text = "직원 이름: 김가상" + punctuation
             self.assertNotIn("김가상", privacy.ModelBoundary().display(text))
             self.assertNotIn("김가상", privacy.ModelBoundary().responses({"input":text})["input"])
-        self.assertNotIn("비교하면", b.responses({"input":"다른 상품과 비교하면 고객이 방문"})["input"])
+        self.assertIn("비교하면", b.responses({"input":"다른 상품과 비교하면 고객이 방문"})["input"])
 
     def test_mean_drives_economic_stages_evidence_and_report(self):
         from test_ai_decision_support import BASE, PILOT
@@ -227,7 +232,7 @@ class JudgmentFlow(unittest.TestCase):
         b.Decision(other,"세탁권을 올릴까?",[],[prior])
         self.assertEqual(other.menu_name,"세탁권")
 
-    def test_new_comparison_is_atomic_and_cannot_authorize_a_trial(self):
+    def test_new_comparison_is_independent_and_cannot_authorize_a_trial(self):
         out = evaluate("운영 방향 검토")
         original = list(out["alternatives_as_hypotheses"])
         row = {k:"운영 부담 변화" for k in b.REVIEW_FIELDS}
@@ -235,15 +240,35 @@ class JudgmentFlow(unittest.TestCase):
         boundary = privacy.ModelBoundary()
         for bad in (row, dict(row,action="비용 조정",trial_price="300원"),
                     dict(row,action="변경 완료"),dict(row,action="예약자 010-1234-5678")):
-            self.assertEqual(b.revise_options(out,[row,bad],boundary),0)
-            self.assertEqual(out["alternatives_as_hypotheses"],original)
-        index = b.revise_options(out,[row],boundary)
+            out = evaluate("운영 방향 검토")
+            index = b.revise_options(out,[row,bad],boundary)
+            self.assertEqual(out["alternatives_as_hypotheses"],original+[dict(row,scope="review")])
         self.assertEqual(index,len(original)+1)
         b.resolve_choice(out,index,"기본 서비스와 부가 혜택을 분리하세요.")
         card = b.choice_view(out)
         self.assertEqual(len(card["options"]),len(original)+1)
         self.assertEqual(card["recommendation"],row["action"])
         self.assertIsNone(card["experiment"])
+
+    def test_proposals_follow_evidence_and_keep_numeric_hypotheses(self):
+        from eatlog_api.domains.ai import harness
+        tool = next(t for t in harness.definitions("merchant",decision=True) if t["name"]==b.TOOL)
+        self.assertNotIn("alternatives",str(tool["parameters"]))
+        decision = b.Decision(b.DecisionPlan(goal="수요 검토",proposal="가격 변경"),"가격을 바꿀까?",[])
+        snapshot = decision.evaluate()
+        self.assertEqual(len(snapshot["economic_analysis"]),8)
+        self.assertFalse(snapshot["alternatives_as_hypotheses"])
+        self.assertIn("alternatives",b.appraisal_schema(snapshot)["format"]["schema"]["properties"])
+        boundary = privacy.ModelBoundary()
+        draft = dict(option=1,alternatives=[dict(action="2주간 구성 시험",scope="pilot",
+            benefit_hypothesis="구매 전환",cost_or_risk="운영 부담",measure="구매량",stop_condition="구매량 감소")])
+        out=b.simulate_options(decision,draft,snapshot,boundary)
+        self.assertEqual(out["alternatives_as_hypotheses"][0]["action"],"2주간 구성 시험")
+        self.assertEqual(len(out["economic_analysis"]),8)
+        self.assertIn("2주간 구성 시험",str(out["economic_analysis"]))
+        self.assertEqual(b.revise_options(out,[{"action":"변경 완료"},{"action":"3일간 시험"}],boundary),0)
+        self.assertEqual(out["alternatives_as_hypotheses"][-1]["action"],"3일간 시험")
+        self.assertIsNone(out["action_plan"])
 
     def test_reassess_after_data_is_read_only(self):
         out = evaluate("운영 방향 검토")
@@ -398,15 +423,27 @@ class JudgmentFlow(unittest.TestCase):
             self.assertIn(word,es.MENU_TERMS)
             self.assertTrue(ev.public_word(word,es.CONCEPTS),word)
 
+    def test_legacy_item_quantities_preserve_advice_without_cross_scope_reuse(self):
+        facts = {"pos_units_before_refunds":12, "item_record":{"orders":8}}
+        def display(line):
+            return presentation.price_appraisal(line, privacy.ModelBoundary(), facts=facts)
+        line = "최근 8건에서 12개만 팔려 인하를 검토하세요."
+        self.assertEqual(display(line), line)
+        self.assertFalse(display("전체 주문 8건에서 12개만 팔려 인하를 검토하세요."))
+        self.assertFalse(display("최근 12건에서 8개만 팔려 인하를 검토하세요."))
+        self.assertFalse(display("12개월 후 주문 8건을 예상합니다."))
+
     def test_discount_without_product_and_no_false_margin(self):
         from eatlog_api.domains.ai import external_search
-        out=evaluate("모든 강좌를 60% 할인하면?",menu_name=None)
+        for msg in ("작년 10% 할인 매출은?", "10% 할인 없이 유지", "매출을 10% 늘리자"):
+            self.assertNotIn("discount_test",evaluate(msg,menu_name=None)["verified_facts"])
+        out=evaluate("모든 강좌를 60% 할인하면?",discount="60%",menu_name=None)
         facts=out["verified_facts"]
         self.assertEqual(facts["discount_test"]["required_multiple"],2.5)
         self.assertEqual(out["validation"]["status_quo"]["cost_ceiling_exclusive_pct"],40)
         line="60% 할인 시 매출 유지를 위해 판매량이 2.5배 필요합니다."
         self.assertIn(line,external_search.unavailable_answer({},line,True,facts=facts))
-        self.assertIsNone(evaluate("100% 할인",menu_name=None)["verified_facts"]["discount_test"]["required_multiple"])
+        self.assertIsNone(evaluate("100% 할인",discount="100%",menu_name=None)["verified_facts"]["discount_test"]["required_multiple"])
         self.assertNotIn("discount_test",evaluate("10% 할인 또는 30% 할인",menu_name=None)["verified_facts"])
 
     def test_generated_role_connectives_and_identity(self):
@@ -414,22 +451,22 @@ class JudgmentFlow(unittest.TestCase):
         for line in ("가격 민감 고객의 주문 감소 가능성","수요 감소 또는 고객 이탈 가능성",
                      "가격을 낮추지 않아도 고객이 느끼는 가치","단가를 바꾸지 않더라도 고객이 선택"):
             self.assertEqual(boundary.display(line),line)
-        boundary.minimize_text("고객 이름은 김가상")
+        boundary.minimize_text("고객 이름: 김가상")
         self.assertNotIn("김가상",boundary.display("가격 김가상 고객의 주문"))
 
     def test_generated_advice_preserves_prose_only(self):
         for word in ("근거와","고르는","원가와","가격은","비교해","비용과","고려하는"):
             line = word + " 고객 반응을 살펴보세요."
             self.assertEqual(presentation.price_appraisal(line,privacy.ModelBoundary()),line)
-        for line in ("김가상 고객 확인", "고객 이름은 근거와", "원가와 고객님", "가상 010-1234-5678"):
+        for line in ("김가상 고객 확인", "고객 이름: 근거와", "고객명: 원가와", "가상 010-1234-5678"):
             self.assertFalse(presentation.price_appraisal(line,privacy.ModelBoundary()))
         boundary=privacy.ModelBoundary()
-        self.assertNotEqual(boundary.minimize_text("가격은 고객 반응"), "가격은 고객 반응")
-        self.assertFalse(presentation.price_appraisal("가격은 고객 반응",boundary))
+        self.assertEqual(boundary.minimize_text("가격은 고객 반응"), "가격은 고객 반응")
+        self.assertEqual(presentation.price_appraisal("가격은 고객 반응",boundary),"가격은 고객 반응")
 
     def test_display_does_not_inherit_tool_guesses(self):
         boundary = privacy.ModelBoundary()
-        boundary.minimize_text("직원 이름은 김가상")
+        boundary.minimize_text("직원 이름: 김가상")
         boundary.pin_advice_people()
         boundary.minimize_text("낮춰서 고객 이탈과 비용을 비교")
         card = {"action":"가격을 낮춰서 고객 반응을 확인",
@@ -437,7 +474,7 @@ class JudgmentFlow(unittest.TestCase):
         self.assertEqual(boundary.display(card),card)
         for secret in ("김가상", "010-9876-5432", "test@example.invalid"):
             self.assertNotIn(secret,boundary.display("측정 기준 " + secret))
-        self.assertNotIn("낮춰서",boundary.minimize_text("낮춰서 고객 이탈"))
+        self.assertEqual("낮춰서 고객 이탈",boundary.minimize_text("낮춰서 고객 이탈"))
 
     def test_decision_display_only_uses_verified_menu(self):
         boundary = privacy.ModelBoundary()
@@ -449,7 +486,7 @@ class JudgmentFlow(unittest.TestCase):
                          "방문 건수와 고객 반응을 비교하세요.", "기회가 생기면 고객 반응과 주문 수를 확인하세요."):
             boundary.minimize_text(sentence)
             self.assertEqual(presentation.decision_display(sentence,boundary,outcome),sentence)
-        boundary.minimize_text(f"고객 이름은 {label}")
+        boundary.minimize_text(f"고객 이름: {label}")
         self.assertNotIn(label, presentation.decision_display(text,boundary,outcome))
         self.assertNotIn("김민서",presentation.decision_display("예약을 김민서 고객에게 안내",boundary,outcome))
 
@@ -457,6 +494,18 @@ class JudgmentFlow(unittest.TestCase):
         line="시세를 떠나 다른 선택지로 옮길 위험이 있습니다."
         self.assertEqual(presentation.price_appraisal(line+" 경쟁점 가격은 낮습니다.",privacy.ModelBoundary()),line)
         self.assertFalse(presentation.price_appraisal("시세를 떠나 전국 최저가입니다.",privacy.ModelBoundary()))
+
+    def test_market_gap_does_not_remove_an_advisory_option(self):
+        from test_ai_decision_support import PILOT
+        proposal = {k:v for k,v in PILOT.items() if k != "scope"}
+        for market in ("internal", "local_offer"):
+            out = evaluate("구성 비교", market_basis=market, alternatives=[proposal])
+            self.assertEqual(b.selectable(out), [0,1])
+            b.resolve_choice(out,1,"운영 부담과 추가 수요를 비교하세요.")
+            self.assertIsNone(out["action_plan"])
+            self.assertEqual(b.choice_view(out)["recommendation"],proposal["action"])
+            self.assertFalse(b.valid_choice(out,True))
+            self.assertFalse(b.valid_choice(out,2))
 
     def test_reversible_advice_is_not_execution(self):
         outcome=evaluate("조건 검토",market_basis="local_offer",price_question="raise")
@@ -633,6 +682,18 @@ class JudgmentFlow(unittest.TestCase):
             self.assertEqual(int(state["price_scenario"]["required_units"]),9)
             self.assertNotIn("action_plan",state)
 
+    def test_bound_answer_is_not_prefixed_or_mined_for_a_card_reason(self):
+        outcome=evaluate("이 구성의 가치는?",market_basis="local_offer",price_question="assess")
+        views=[]
+        body="먼저 판매량을 봤습니다.\n\n가격을 낮추는 방향을 권합니다."
+        result=agent._finalize_decision(outcome,(2,"현재 가격을 유지하세요."),body,True,
+            SimpleNamespace(current={}),views,privacy.ModelBoundary(),bound=True,
+            assessment="가격을 높이세요.")
+        self.assertEqual(result,body)
+        self.assertEqual(views[0]["selected_index"],2)
+        self.assertEqual(views[0]["reason"],"")
+        self.assertEqual(outcome["validation"]["rationale"],"")
+
     def test_model_to_card_to_report(self):
         from eatlog_api.domains.ai import conversation_reports
         for question in ("인상 근거는?", "값을 내리면?", "다른 곳과 비교", "이 구성의 가치는?"):
@@ -656,11 +717,11 @@ class JudgmentFlow(unittest.TestCase):
         boundary=privacy.ModelBoundary()
         boundary.pin_advice_people()
         masked=boundary.minimize_text("원가와 고객 반응")
-        self.assertNotIn("원가와",masked)
+        self.assertEqual("원가와 고객 반응",masked)
         line="원가와 제공 가치를 먼저 확인하세요."
         self.assertEqual(presentation.price_appraisal(line,boundary),line)
-        self.assertNotIn("원가와",boundary.minimize_text(line))
-        boundary.minimize_text("직원 이름은 원가와")
+        self.assertEqual(line,boundary.minimize_text(line))
+        boundary.minimize_text("직원 이름: 원가와")
         self.assertFalse(presentation.price_appraisal(line,boundary))
 
     def test_only_published_area_can_satisfy_repeated_city(self):

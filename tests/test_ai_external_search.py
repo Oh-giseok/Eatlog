@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import agent, external_search as research, harness
 
 
@@ -102,6 +103,7 @@ class ExternalResearchTests(unittest.TestCase):
                 research.search(staff, store, research.PublicTopic.EVENTS)
             self.assertEqual(authorize.call_count, 4)
 
+    @openai_areas("decision")
     def test_agent_repeated_search_and_injected_write(self):
         calls = []
         def function(name, ident):
@@ -129,6 +131,7 @@ class ExternalResearchTests(unittest.TestCase):
             self.assertNotIn("prepare_write_preview", [tool["name"] for tool in payload["tools"]])
 
 
+    @openai_areas("decision","sales")
     def test_optional_lookup_after_internal_read_across_modes(self):
         for mode in ("auto",*agent.MODE_SETTINGS):
             with self.subTest(mode=mode):
@@ -159,6 +162,7 @@ class ExternalResearchTests(unittest.TestCase):
                 self.assertEqual(result["read_views"][-1]["data"][0]["url"],source)
                 self.assertNotIn(research.TOOL,[t["name"] for t in seen[-1]["tools"]])
 
+    @openai_areas("decision")
     def test_failed_search_does_not_publish_unverified_facts(self):
         outputs = iter([
             [{"type":"function_call","name":research.TOOL,"arguments":"{}","call_id":"a"}],
@@ -184,6 +188,7 @@ class ExternalResearchTests(unittest.TestCase):
         with self.assertRaises(ValueError), patch.dict(os.environ, TAVILY_API_KEY="fixture"):
             research.fetch_public_sources(research.PublicTopic.MENU_PRICES, terms=("민감한 고객 이름",))
 
+    @openai_areas("decision","crm")
     def test_reported_crm_questions_and_all_answer_modes(self):
         questions = ["요즘 카페에서 인기 있는 이벤트 알려줘.", "최신 외식 트렌드를 반영해서 우리 매장에 맞는 이벤트 추천해 줘.",
                      "수원역 주변 카페의 아메리카노 가격을 조사해 줘.", "현재 신청 가능한 소상공인 지원사업 알려줘."]

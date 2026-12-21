@@ -12,6 +12,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
+from merchant_planner import shadow_shortlist
 from eatlog_api.domains.ai import agent, harness, progress, read_views, sessions, tools
 from eatlog_api.domains.ai.merchant import catalog_reads, seat_reads
 
@@ -75,6 +76,7 @@ class MerchantCatalogReadTests(unittest.TestCase):
             self.assertNotIn("seat_layout", operations_reads.pos_tables(uuid4(), uuid4()))
         self.assertEqual(seat_reads.floor_snapshot({}, rows), {})
 
+    @shadow_shortlist
     def test_model_function_call_reaches_merchant_card_and_verified_progress(self):
         requests, events = [], []
         def provider(request):

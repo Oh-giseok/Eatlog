@@ -10,6 +10,7 @@ import httpx
 from docx import Document
 from pypdf import PdfReader
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import economic_analysis as economy
 
 
@@ -44,23 +45,24 @@ class PromotionTests(unittest.TestCase):
     def test_pilot_and_followup_scope(self):
         for text in ("평일 손님이 없는데 30% 할인하면 어떨까?", "주중 점심 판촉을 설계해 주세요",
                      "평일 매출 증대 전략을 분석해 줘"):
-            self.assertTrue(economy.pilot(text,[]))
+            self.assertEqual(economy.pilot("current",text,[]),text)
+            self.assertIsNone(economy.pilot(None,text,[]))
         for text in ("오늘 예약 몇 건이야?", "쿠폰 발급해 줘", "평일 프로모션을 등록해 줘",
                      "직원 두 명을 더 뽑으면 어떨까?", "순대국 가격을 올려도 될까?",
                      "평일 프로모션 보고서를 파일로 저장해 줘", "주변 경쟁사 가격을 따라야 할까?"):
-            self.assertFalse(economy.pilot(text,[]))
+            self.assertFalse(economy.pilot(None,text,[]))
         prior = [{"role":"user","content":"평일 고객 유치 전략을 추천해 줘"}]
-        self.assertTrue(economy.pilot("그럼 두 안 중 어느 쪽이 유리해?",prior))
-        self.assertFalse(economy.pilot("그럼 두 안 중 어느 쪽이 유리해?",[]))
+        self.assertTrue(economy.pilot("followup","그럼 두 안 중 어느 쪽이 유리해?",prior))
+        self.assertFalse(economy.pilot("followup","그럼 두 안 중 어느 쪽이 유리해?",[]))
 
     def test_evidence_and_limited_reanalysis(self):
-        analysis = economy.PromotionAnalysis("평일 전체 30% 할인. 예산 30만원")
-        self.assertEqual(analysis.missing_read({economy.DAILY}),economy.DAILY)
+        analysis = economy.PromotionAnalysis("평일 전체 30% 할인. 예산 30만원",dict(discounts=["30%"],budget="30만원"))
+        self.assertFalse(analysis.observations)
         analysis.observe(economy.DAILY, {"status":"ok","daily":[
             {"date":"2026-12-11","visitor_count":3,"visit_count":2},
             {"date":"2026-12-12","visitor_count":7,"visit_count":5}]})
-        self.assertIn(analysis.plan_followup(economy.MENU),economy.MENU)
-        self.assertIsNone(analysis.plan_followup(economy.MENU))
+        self.assertNotIn("menu",analysis.observations)
+        self.assertEqual(analysis.evaluate(),analysis.evaluate())
         result=analysis.evaluate()
         self.assertEqual(result["demand"]["weekday"]["guests"],3)
         self.assertEqual(result["budget_ceiling"],300000)
@@ -71,7 +73,8 @@ class PromotionTests(unittest.TestCase):
     def test_promotion_compares_every_threshold_without_ranking_strategies(self):
         text = ("평일 전체 고객 10% 할인 또는 20% 할인 또는 증정. 객단가 15000원, 고객당 변동비 6000원, "
                 "기존 고객 40명, 추가 고정비 0원, 증정 원가 1000원")
-        result = economy.PromotionAnalysis(text).evaluate()
+        result = economy.PromotionAnalysis(text,dict(discounts=["10%","20%"],gift_cost="1000원",
+            spend_per_guest="15000원",cost_per_guest="6000원",existing_guests="40명",fixed_cost="0원",all_guests_quote="전체 고객")).evaluate()
         rows = result["choice_and_behavior"]
         self.assertEqual([row["contribution_scenario"]["required"] for row in rows[1:]], [48,60,45])
         self.assertEqual([row["extra_customers_above_lowest_floor"] for row in rows[1:]], [3,15,0])
@@ -83,20 +86,34 @@ class PromotionTests(unittest.TestCase):
 
     def test_no_feasible_discount_is_flagged(self):
         analysis=economy.PromotionAnalysis("평일 전체 고객 30% 할인. 객단가 15000원, 고객당 변동비 6000원, "
-            "기존 고객 40명, 추가 고정비 0원, 행사 기간 수용 인원 60명")
+            "기존 고객 40명, 추가 고정비 0원, 행사 기간 수용 인원 60명",dict(discounts=["30%"],capacity="60명",
+            spend_per_guest="15000원",cost_per_guest="6000원",existing_guests="40명",fixed_cost="0원",all_guests_quote="전체 고객"))
         option=analysis.evaluate()["choice_and_behavior"][1]
         self.assertEqual(option["contribution_scenario"]["required"],80)
-        self.assertEqual(option["decision"],"보류")
+        self.assertEqual(option["constraint"],"capacity_exceeded")
+        self.assertIs(option["contribution_scenario"]["within_capacity"], False)
+        self.assertNotIn("decision",option)
+
+    def test_model_roles_and_exact_numeric_grounding(self):
+        text = "이전 20% 할인 대신 7%로 하고 매출은 30% 늘릴까? 한도 15만원"
+        analysis = economy.PromotionAnalysis(text, dict(discounts=["7%", "0%", "12%"], budget="5만원"))
+        self.assertEqual(analysis.rates, [Decimal("0.07")])
+        self.assertIsNone(analysis.budget)
+        self.assertEqual(economy.PromotionAnalysis(text).rates, [])
+        self.assertEqual(economy.PromotionAnalysis(text, dict(budget="15만원")).budget, 150000)
 
     def test_selective_exposure_and_budget_use_only_stated_assumptions(self):
         analysis=economy.PromotionAnalysis("평일 30% 할인 또는 증정. 객단가 15,000원, 고객당 변동비 6,000원,"
             " 기존 고객 40명, 기존 고객 적용률 50%, 추가 고객 적용률 0%, 추가 고정비 9000원,"
-            " 증정 원가 1,000원, 예산 3만원")
+            " 증정 원가 1,000원, 예산 3만원",dict(discounts=["30%"],spend_per_guest="15,000원",
+            cost_per_guest="6,000원",existing_guests="40명",existing_share="50%",new_share="0%",
+            fixed_cost="9000원",gift_cost="1,000원",budget="3만원"))
         result=analysis.evaluate()
         self.assertEqual(result["choice_and_behavior"][1]["contribution_scenario"]["required"],51)
         self.assertEqual(result["choice_and_behavior"][2]["max_gifts_under_budget"],21)
         self.assertEqual(result["user_assumptions"]["기준 고객"],40)
 
+    @openai_areas("decision")
     def test_authorized_chat_to_three_saved_files(self):
         from test_ai_sessions_db import AISessionDBTests
         fixture=AISessionDBTests()
@@ -128,7 +145,7 @@ class PromotionTests(unittest.TestCase):
                 self.assertIn(name,offered)
                 steps.append(name)
                 out={"type":"function_call","name":name,"call_id":name,
-                     "arguments":json.dumps({"period_days":30} if name==economy.DAILY else {})}
+                     "arguments":json.dumps({"period_days":30,"promotion_scope":"current","promotion_inputs":{"discounts":["30%"]}} if name==economy.DAILY else {})}
             else:
                 assessment=json.loads(body["input"][-1]["output"])["promotion_analysis"]
                 self.assertEqual(assessment["demand"]["weekday"]["guests"],7)

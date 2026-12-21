@@ -44,6 +44,43 @@ class AuthIntegrationTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["verification_ticket"]
 
+    def test_withdrawal_grace_cancel_and_expiry(self):
+        from eatlog_api import auth
+        client = TestClient(self.client.app)
+        path = "/auth/withdrawal"
+        self.assertEqual(client.put(path).status_code, 401)
+        key = uuid4().hex
+        credentials = dict(email=f"{key}@example.test", password="test-withdrawal-password")
+        signup = client.post("/auth/local/signup", json=dict(
+            **credentials, display_name="가상 회원", preferred_mode="store",
+            verification_ticket=self.ticket(key)))
+        self.assertEqual(signup.status_code, 201, signup.text)
+        account = signup.json()["account_id"]
+        self.assertIsNone(client.get(path).json()["withdrawal_due_at"])
+        due = client.put(path).json()["withdrawal_due_at"]
+        self.assertTrue(due)
+        self.assertEqual(client.put(path).json()["withdrawal_due_at"], due)
+        self.assertEqual(client.delete(path, headers={"Origin":"https://example.invalid"}).status_code, 403)
+        self.assertEqual(client.get(path).json()["withdrawal_due_at"], due)
+        self.assertEqual(client.get("/auth/me").status_code, 200)
+        self.assertIsNone(client.delete(path).json()["withdrawal_due_at"])
+        self.assertIsNone(client.get(path).json()["withdrawal_due_at"])
+        self.assertEqual(client.put(path).status_code, 200)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertTrue(conn.execute(
+                """SELECT abs(extract(epoch FROM ((withdrawal_due_at AT TIME ZONE 'Asia/Seoul') -
+                    ((now() AT TIME ZONE 'Asia/Seoul') + interval '1 month')))) < 60
+                    FROM accounts WHERE id=%s""", (account,)).fetchone()[0])
+            conn.execute("UPDATE accounts SET withdrawal_due_at=now() WHERE id=%s", (account,))
+        self.assertEqual(client.get("/auth/me").status_code, 401)
+        self.assertEqual(client.delete(path).status_code, 401)
+        self.assertEqual(client.post("/auth/local/login", json=credentials).status_code, 403)
+        auth.finalize_withdrawals()
+        auth.finalize_withdrawals()
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM accounts WHERE id=%s", (account,)).fetchone()[0], "disabled")
+            self.assertFalse(conn.execute("SELECT 1 FROM auth_sessions WHERE account_id=%s AND revoked_at IS NULL", (account,)).fetchone())
+
     def test_unseeded_person_cannot_issue_ticket(self):
         result = self.client.post("/auth/identity/mock", json={"proof_code": secrets.token_urlsafe(32)})
         self.assertEqual(result.status_code, 400)

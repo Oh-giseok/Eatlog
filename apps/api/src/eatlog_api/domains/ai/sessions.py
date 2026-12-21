@@ -233,14 +233,18 @@ def _crm_display(conn, account_id, session, messages):
         name = names.get(next(iter(refs)))
         if not name:
             continue
-        if view["kind"] == "store_customer" and view.get("selected"):
+        selected = view["kind"] == "store_customer" and view.get("selected")
+        exact = (view["kind"] == "store_customer_name_candidates" and view.get("total") == 1
+                 and "".join(name.split()).casefold() == "".join((view.get("page_query") or "").split()).casefold())
+        if (selected or exact) and message[field].count("해당 고객") == 1 and sum(
+            v.get("kind") in ("store_customer", "store_customer_name_candidates", "store_customers")
+            for v in views
+        ) == 1:
+            message[field] = message[field].replace("해당 고객", name + " 고객", 1)
+        elif selected:
             count = view["data"].get("visit_count")
             message[field] = (f"{name} 고객의 확인된 방문은 {count}회입니다."
                               if isinstance(count, int) else f"{name} 고객의 상세 정보와 방문 이력입니다.")
-        elif (view["kind"] == "store_customer_name_candidates" and view.get("total") == 1
-              and "".join(name.split()).casefold() == "".join((view.get("page_query") or "").split()).casefold()
-              and message[field].startswith("해당 고객")):
-            message[field] = name + " 고객" + message[field][len("해당 고객"):]
 
 
 def _report_turn(raw, used):
@@ -562,7 +566,7 @@ def send_message(session_id: UUID, data: NewMessage,
                FROM ai_messages m LEFT JOIN ai_turns t ON t.id=m.turn_id
                WHERE m.session_id=%s ORDER BY m.sequence DESC LIMIT 10""", (session_id,),
         ).fetchall()))
-        from . import local_ner
+        from . import contacts
         scan = None
         reservation_reference = None
         if session["mode"] == "merchant" and not data.form:
@@ -576,9 +580,9 @@ def send_message(session_id: UUID, data: NewMessage,
                 elif resolved := _waitlist_call_reference(conn, account["id"], session["store_id"],
                                                          data.message, previous_views, data.screen_context):
                     data = data.model_copy(update={"message":resolved[0], "screen_context":resolved[1]})
-            scan = local_ner.prepare(conn, account["id"], session["store_id"],
+            scan = contacts.prepare(conn, account["id"], session["store_id"],
                                      [data.message, *(row["content"] for row in history_rows)])
-            with local_ner.scope(scan):
+            with contacts.scope(scan):
                 check_merchant_input(data.message, previous_views=previous_views)
         # Capture the editable proposal before superseding it under the same session lock.
         if not file_command:
@@ -607,7 +611,7 @@ def send_message(session_id: UUID, data: NewMessage,
             (turn_id, session_id, data.request_key, digest),
         )
     try:
-        with local_ner.scope(scan), write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]) as captured:
+        with contacts.scope(scan), write_preview.preview_scope(session_id, account["id"], session["mode"], session["store_id"]) as captured:
             runner = respond
             if data.queue_list:
                 def runner(*args, **kwargs):

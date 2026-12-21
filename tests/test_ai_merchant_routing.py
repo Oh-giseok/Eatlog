@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas, shadow_shortlist
 from eatlog_api.domains.ai import agent, merchant_routing as routing
 
 
@@ -47,6 +48,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(cards([pos]), [])
         self.assertEqual(cards([entry]), [])
 
+    @openai_areas("queue", "operations")
     def test_partial_read_keeps_summary_and_model_explanation(self):
         from eatlog_api.domains.ai import presentation, audit
         from fastapi import HTTPException
@@ -116,16 +118,18 @@ class MerchantRoutingTests(unittest.TestCase):
                 log.tool(name, "completed", datetime.now(timezone.utc))
                 self.assertEqual(db.return_value.__enter__.return_value.execute.call_args.args[1][2], expected)
 
-    def capture(self, question, expand=False, history=None, read=None, mode="auto", context=None):
+    def capture(self, question, expand=False, history=None, read=None, mode="auto", context=None, answer="확인했습니다."):
         requests = []
 
         def handler(request):
             requests.append(json.loads(request.content))
-            output = {"type":"message","content":[{"type":"output_text","text":"확인했습니다."}]}
-            if requests[-1].get("text", {}).get("format", {}).get("name") == "merchant_turn":
+            output = {"type":"message","content":[{"type":"output_text","text":answer}]}
+            if requests[-1].get("text", {}).get("format", {}).get("name") == "clarify_task":
+                output["content"][0]["text"] = json.dumps({"question":answer})
+            elif requests[-1].get("text", {}).get("format", {}).get("name") == "merchant_turn":
                 output["content"][0]["text"] = json.dumps(
                     {"answer":"","request_quote":question,"areas":expand["areas"]} if expand else
-                    {"answer":"확인했습니다.","request_quote":"","areas":[]})
+                    {"answer":answer,"request_quote":"","areas":[]})
             elif expand and len(requests) == 1:
                 output = {"type":"function_call","name":routing.EXPAND,
                           "arguments":json.dumps(expand if isinstance(expand, dict) else {}),"call_id":"more"}
@@ -138,8 +142,222 @@ class MerchantRoutingTests(unittest.TestCase):
                 patch.object(agent.write_preview, "current_scope", return_value=None), \
                 patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
             result = agent.respond(question, [], "merchant", uuid4(), uuid4(), trusted_history=history or [], answer_mode=mode, screen_context=context)
-        self.assertEqual(result["answer"], "확인했습니다.")
+        self.assertEqual(result["answer"], answer)
+        if requests[0].get("text", {}).get("format", {}).get("name") == "clarify_task":
+            self.assertTrue(result["_slots"]["jev_clarify"])
+            self.assertFalse(result["tools_used"])
         return requests
+
+    def test_merchant_never_uses_customer_intent_to_gate_a_mixed_request(self):
+        from eatlog_api.domains.ai import workflow
+        from test_ai_jev import result
+        question = "할인이 어떨까? 발급하지 말고 효과를 분석하고 쿠폰 초안도 만들어줘"
+        terms = "쿠폰 초안"
+        for mode in ("active", "off"):
+            requests = []
+            def respond(request):
+                body = json.loads(request.content)
+                requests.append(body)
+                if mode == "off" and len(requests) == 1:
+                    self.assertEqual(body["tools"], [])
+                    turn = dict(areas=["decision","benefit"], request_quote=terms, answer="")
+                    output = dict(type="message",content=[dict(type="output_text",text=json.dumps(turn))])
+                elif len(requests) == 1 + int(mode == "off"):
+                    self.assertIn(workflow.FORM, {tool["name"] for tool in body["tools"]})
+                    self.assertEqual(body.get("tool_choice", "auto"), "auto")
+                    args = dict(operation="new", coupon=True, analyze=True, terms_quote=terms)
+                    output = dict(type="function_call", name=workflow.FORM, call_id="form", arguments=json.dumps(args))
+                else:
+                    self.assertFalse({workflow.FORM, agent.write_preview.TOOL_NAME} &
+                                     {tool["name"] for tool in body["tools"]})
+                    output = dict(type="message", content=[dict(type="output_text", text="할인 효과 분석")])
+                return httpx.Response(200, json=dict(status="completed", output=[output]))
+
+            client = httpx.Client
+            with self.subTest(mode=mode), patch.dict(os.environ, JEV_MODE=mode, OPENCODE_API_KEY="offline",
+                    OPENAI_API_KEY="offline", EATLOG_OPENAI_MODEL="gpt-6-luna"), patch.object(
+                    httpx.AsyncClient, "post", return_value=httpx.Response(200,json=result("analysis","benefit"))), patch.object(
+                    workflow, "intent", side_effect=AssertionError("merchant intent prefilter")), patch.object(
+                    agent.write_preview, "current_scope", return_value=True), patch.object(
+                    workflow, "context", return_value=dict(name="가상",timezone="Asia/Seoul")), patch.object(
+                    agent.auth, "connection") as db, patch.object(agent.write_preview, "prepare_preview") as preview, patch.object(
+                    httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(respond))):
+                db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"timezone":"Asia/Seoul"}
+                answer = agent.respond(question, [], "merchant", uuid4(), uuid4(), trusted_history=[])
+                self.assertEqual(len(requests), 2 + int(mode == "off"))
+                self.assertIn("할인 효과 분석", answer["answer"])
+                self.assertEqual(answer["read_views"][0]["kind"], "campaign_input")
+                self.assertFalse(answer["confirmations"])
+                preview.assert_not_called()
+
+    def test_explicit_abstention_requires_user_context_before_reverse(self):
+        from test_ai_jev import result
+        question = "매출과 입금액 중 어떤 금액을 말씀하시나요?"
+        with patch.dict(os.environ, JEV_MODE="active", OPENCODE_API_KEY="dummy"), patch.object(
+                httpx.AsyncClient, "post", side_effect=[httpx.Response(200, json=result("unclear")),
+                    httpx.Response(200, json=result("read", "sales"))]) as post, patch.object(
+                routing, "route", side_effect=AssertionError):
+            text = "이번 달에 얼마가 들어왔어?"
+            first, = self.capture(text, answer=question)
+            self.assertFalse(first["tools"])
+            post.assert_awaited_once()
+            request, = self.capture("매출이야", history=[{"role":"user","content":text},
+                {"role":"assistant","content":question,"_slots":{"jev_clarify":True}}])
+            self.assertIn("store_recorded_payments", {t["name"] for t in request["tools"]})
+            start, reverse = [call.kwargs["json"] for call in post.await_args_list]
+            self.assertEqual(json.loads(reverse["state"]),dict(original_request=text, question=question,
+                                                               current_request="매출이야"))
+            self.assertNotEqual(start["questions"], reverse["questions"])
+            self.assertEqual(start["model"], reverse["model"])
+
+    def test_unclear_turn_asks_then_routes_followup_without_keyword_decisions(self):
+        from test_ai_jev import result
+        question = "어느 기간의 매출을 확인할까요?"
+        with patch.dict(os.environ, JEV_MODE="active", OPENCODE_API_KEY="dummy"), patch.object(
+                httpx.AsyncClient, "post", side_effect=[httpx.Response(200, json=result("unclear")),
+                    httpx.Response(200, json=result("read", "sales"))]) as post, patch.object(
+                routing, "route", side_effect=AssertionError), patch.object(
+                routing, "reporting_dates", side_effect=AssertionError), patch.object(
+                routing, "sales_window", side_effect=AssertionError):
+            first, = self.capture("그거 매출", answer=question)
+            self.assertEqual(first["tools"], [])
+            second, = self.capture("이번 달", history=[{"role":"user","content":"그거 매출"},
+                                                     {"role":"assistant","content":question,"_slots":{"jev_clarify": True}}])
+            self.assertEqual(json.loads(post.call_args.kwargs["json"]["state"])["original_request"],"그거 매출")
+            self.assertIn("store_recorded_payments", {t["name"] for t in second["tools"]})
+            self.assertEqual(post.await_count, 2)
+
+    def test_off_openai_selects_scoped_groups_without_keyword_routing(self):
+        from eatlog_api.domains.ai import jev
+        with patch.dict(os.environ, JEV_MODE="off"), patch.object(
+                routing, "route", side_effect=AssertionError), patch.object(
+                jev, "classify", side_effect=AssertionError):
+            greeting, = self.capture("야", answer="네, 말씀하세요.")
+            selected = agent.harness.ScreenContext(page="dashboard", selected_booking_ref=uuid4(), selected_booking_kind="reservation")
+            followup, = self.capture("안녕", context=selected, answer="안녕하세요.")
+            self.assertIn(followup.get("tool_choice"), (None, "auto"))
+            self.assertIn(routing.EXPAND, {t["name"] for t in followup["tools"]})
+            self.assertNotIn("store_customers", {t["name"] for t in followup["tools"]})
+            self.assertEqual(greeting["tools"], [])
+            for question, area, tool in [
+                ("오늘 예약", "booking", "store_reservations"),
+                ("줄 선 손님들 보여줘", "queue", "store_active_waitlist"),
+                ("가게 수입은?", "sales", "store_recorded_payments"),
+                ("값을 조정하는 게 좋을까?", "decision", routing.business_decision.TOOL),
+            ]:
+                with self.subTest(area=area):
+                    plan, scoped = self.capture(question, expand={"areas": [area]})
+                    self.assertEqual(plan["tools"], [])
+                    # Responses defaults to auto with tools and no explicit choice.
+                    self.assertEqual(scoped.get("tool_choice", "auto"), "auto")
+                    names = {item["name"] for item in scoped["tools"]}
+                    self.assertIn(tool, names)
+                    self.assertNotIn("store_customers", names)
+
+    def test_jev_exclusive_routing_and_fallback(self):
+        from test_ai_jev import result
+        for mode, answer, expected in [
+            ("active", result("read", "sales"), 0),
+            ("active", result("unclear"), 0),
+            ("shadow", result("read", "sales"), 1),
+            ("off", result(), 0),
+        ]:
+            with self.subTest(mode=mode, expected=expected), patch.dict(
+                    os.environ, JEV_MODE=mode, OPENCODE_API_KEY="dummy"), patch.object(
+                    httpx.AsyncClient, "post", return_value=httpx.Response(200,json=answer)) as post, patch.object(
+                    routing, "route", wraps=routing.route) as fallback:
+                uncertain = mode == "active" and answer["answers"]["task"]["choice"] == "unclear"
+                requests = self.capture("오늘 매출 얼마야", expand={"areas":["sales"]} if mode == "off" else False, answer="어느 기간인가요?" if uncertain else "확인했습니다.")
+                if mode == "off":
+                    plan, first = requests
+                    self.assertEqual(plan["tools"], [])
+                    self.assertEqual(plan["text"]["format"]["name"], "merchant_turn")
+                    self.assertIn("store_recorded_payments", {t["name"] for t in first["tools"]})
+                elif uncertain:
+                    first, = requests
+                    self.assertEqual(first["tools"], [])
+                    self.assertEqual(first["text"]["format"]["name"], "clarify_task")
+                else:
+                    first, = requests
+                    self.assertIn("store_recorded_payments", {t["name"] for t in first["tools"]})
+                self.assertEqual(fallback.call_count, expected)
+                self.assertEqual(post.await_count, int(mode != "off"))
+                if not expected and not uncertain:
+                    self.assertIn("exact local date range", first["instructions"])
+
+    def test_jev_critique_is_only_an_offer(self):
+        from test_ai_jev import result
+        from test_ai_research_specialist import CONFIG
+        from eatlog_api.domains.ai import specialist
+        classification = result("analysis", "menu", "sales", "critique")
+        plan = {"goal":"수익", "proposal":"구성 조정", "market_basis":"internal",
+                "alternatives":[{"action":"구성 확인","scope":"review","benefit_hypothesis":"수요 파악",
+                                 "cost_or_risk":"시간","measure":"주문 수","stop_condition":"수요 감소"}]}
+        with patch.dict(os.environ, **CONFIG, JEV_MODE="active", OPENCODE_API_KEY="dummy"), patch.object(
+                httpx.AsyncClient, "post", return_value=httpx.Response(200,json=classification)) as post, patch.object(
+                specialist.Specialist, "review") as review:
+            requests = self.capture("메뉴 구성을 바꿀까?", read=(routing.business_decision.TOOL,plan))
+            self.assertIn("Optional second opinion suggested: economics", requests[0]["instructions"])
+            self.assertNotIn("Optional second opinion suggested", requests[-1]["instructions"])
+            post.assert_awaited_once()
+            review.assert_not_called()
+
+    def test_jev_reverse_tool_free_response_can_recover_benefit_group(self):
+        from test_ai_jev import result
+        first = result("chat", "benefit", "benefit")
+        reverse = result("chat", "none", "benefit")
+        for data, scores in [(first,(.58,.45,.64)), (reverse,(.93,.53,.28))]:
+            for row, score in zip(data["answers"].values(), scores):
+                row["confidence"] = score
+        with patch.dict(os.environ, JEV_MODE="active", OPENCODE_API_KEY="dummy"), patch.object(
+                httpx.AsyncClient, "post", side_effect=[httpx.Response(200,json=v) for v in (first,reverse)]) as post:
+            start, expanded = self.capture("다시 오는 손님한테 뭘 주면 좋을까?", expand={"areas":["benefit"]})
+        self.assertEqual(post.await_count, 2)
+        self.assertEqual(start["tools"], [])
+        self.assertEqual(start["text"]["format"]["name"], "merchant_turn")
+        names = {t["name"] for t in expanded["tools"]}
+        self.assertTrue({"store_coupon_totals", "store_coupon_history"} <= names)
+        self.assertTrue(names.isdisjoint({routing.FORM, agent.write_preview.TOOL_NAME}))
+        self.assertIn(expanded.get("tool_choice"), (None, "auto"))
+
+    def test_pos_period_is_only_context_for_model(self):
+        period = {"start_date":"2026-04-11", "end_date":"2026-04-12"}
+        history = [{"role":"user","content":"주문 조회"},
+                   {"role":"assistant","content":"주문입니다.",
+                    "read_views":[{"kind":"store_pos_report", "period":period}]}]
+        first = self.capture("미결제 주문 보여줘", history=history)[0]
+        self.assertIn("2026-04-11",first["input"][-1]["content"])
+        self.assertIn("2026-04-12",first["input"][-1]["content"])
+
+    def test_jev_initial_offer_not_forced_or_repeated(self):
+        from test_ai_jev import result
+        with patch.dict(os.environ, JEV_MODE="active", OPENCODE_API_KEY="dummy"):
+            for question, data, tool in [
+                ("잇로그야",result("chat","none"),None),
+                ("대기 고객 목록",result(),"store_active_waitlist"),
+                ("오늘 매출",result("read","sales"),"store_recorded_payments"),
+                ("가격 바꿀까?",result("analysis","menu","none","critique"),routing.business_decision.TOOL),
+            ]:
+                with patch.object(httpx.AsyncClient,"post",return_value=httpx.Response(200,json=data)) as post:
+                    first, = self.capture(question)
+                    post.assert_awaited_once()
+                    names = {t["name"] for t in first["tools"]}
+                    if tool:
+                        self.assertIn(tool,names)
+                        self.assertIn(routing.EXPAND,names)
+                        self.assertIn(first.get("tool_choice"), (None,"auto"))
+                    else:
+                        self.assertFalse(names)
+                    if tool=="store_active_waitlist":
+                        self.assertNotIn("store_customers",names)
+
+    def test_assistant_address_reaches_model_without_alias_or_tools(self):
+        for text in ("잇로그야", "잇로그야 안녕", "잇로그야!"):
+            first, = self.capture(text)
+            self.assertEqual(first["tools"], [])
+            self.assertIn("잇로그", first["instructions"])
+            self.assertIn(text, str(first["input"]))
+            self.assertNotIn("인물_", str(first["input"]))
 
     def test_unknown_opener_has_no_default_read_and_can_expand(self):
         for q in ("야", "저기요", "잠시만요"):
@@ -153,7 +371,8 @@ class MerchantRoutingTests(unittest.TestCase):
         first, second = self.capture("이쪽 좀 봐줘", expand={"areas":["booking","sales"]})
         self.assertEqual(first["tools"], [])
         self.assertTrue({"store_reservations","store_recorded_payments"} <= {t["name"] for t in second["tools"]})
-        direct, = self.capture("오늘 매장 현황 알려줘")
+        plan, direct = self.capture("오늘 매장 현황 알려줘", expand={"areas":["operations"]})
+        self.assertFalse(plan["tools"])
         self.assertIn("store_today_operations", {t["name"] for t in direct["tools"]})
 
     def test_follow_up_receives_verified_totals_not_just_prior_prose(self):
@@ -249,6 +468,7 @@ class MerchantRoutingTests(unittest.TestCase):
             self.assertTrue(names.isdisjoint({"store_staff_summary", "prepare_write_preview", routing.EXPAND}))
             dispatch.assert_not_called()
 
+    @shadow_shortlist
     def test_model_can_replace_mistaken_shortlist_without_granting_access(self):
         q = "예약 현황 보여줘"
         first, second = self.capture(q,expand={"mode":"replace","areas":["sales"]})
@@ -279,7 +499,8 @@ class MerchantRoutingTests(unittest.TestCase):
                 self.assertFalse(request["tools"])
             for q in ("메뉴 가격이 적당한지 알려줘", "지난달 매출이 왜 떨어졌는지 알려줘",
                       "매출을 25% 늘리려면 어떻게 해야 해?", "장비 렌탈이 경제적일까?"):
-                request, = self.capture(q, mode=mode)
+                plan, request = self.capture(q, mode=mode, expand={"areas":["decision"]})
+                self.assertFalse(plan["tools"])
                 names = {t["name"] for t in request["tools"]}
                 self.assertTrue({"evaluate_business_decision", "store_recorded_payments",
                                  "external_public_search", "store_menu_settings"} <= names, q)
@@ -299,6 +520,7 @@ class MerchantRoutingTests(unittest.TestCase):
         for text in ('{"areas":["unexpected"]}','{"areas":["menu"],"store_id":1}', '[]', 'bad'):
             self.assertIsNone(routing.expansion(text))
 
+    @shadow_shortlist
     def test_advice_uses_aggregates_without_order_or_visitor_details(self):
         first, second = self.capture("메뉴 가격이 합리적인지 분석해줘", {"areas":["visits","pos"]})
         names = {t["name"] for t in first["tools"]}
@@ -307,6 +529,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertFalse(names & detail)
         self.assertTrue(detail <= {t["name"] for t in second["tools"]})
 
+    @shadow_shortlist
     def test_expansion_for_partial_coverage_keeps_private_detail_out(self):
         first, second = self.capture("예약 현황 보여줘", {"areas":["decision"]})
         self.assertIn(routing.EXPAND, {t["name"] for t in first["tools"]})
@@ -323,9 +546,30 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertNotIn("store_current_visitor_people",plan.names)
         self.assertFalse(plan.sales_window)
         self.assertNotIsInstance(self.capture("주중 손님 유치에 전체 할인은 어떨까?")[0].get("tool_choice"), dict)
-        wire = self.capture("주중 할인과 직원 채용 중 어떤 선택이 유리할까?")[0]
+        wire = self.capture("주중 할인과 직원 채용 중 어떤 선택이 유리할까?",expand={"areas":["decision"]})[1]
         self.assertIn(routing.business_decision.TOOL,{tool["name"] for tool in wire["tools"]})
         self.assertNotIsInstance(wire.get("tool_choice"),dict)
+
+    def test_planned_search_cannot_displace_internal_read(self):
+        from types import SimpleNamespace
+        from eatlog_api.domains.ai import external_search
+        read = "store_today_operations"
+        search = external_search.TOOL
+        decision = SimpleNamespace(reads=lambda available: [read] if read in available else [], revisions=0)
+        payload = dict(tools=[{"name":n} for n in (read,search,"prepare_write_preview")])
+        budget = routing.harness.Budget()
+        agent._plan_evidence(payload,decision,False,True,0,4,budget)
+        self.assertEqual(payload["tool_choice"],"auto")
+        self.assertEqual([t["name"] for t in payload["tools"]],[read,search])
+        self.assertEqual(decision.revisions, 0)
+        agent._plan_evidence(payload,decision,True,True,1,4,budget)
+        self.assertEqual(payload["tool_choice"],"auto")
+        self.assertEqual(payload["tools"],[{"name":read}])
+        decision.revisions = 2
+        payload = dict(tools=[{"name":read},{"name":search}])
+        agent._plan_evidence(payload,decision,False,True,2,4,budget)
+        self.assertEqual(payload["tools"],[{"name":search}])
+        self.assertEqual(payload["tool_choice"], "auto")
 
     def test_remaining_evidence_choice_is_limited_to_outstanding_reads(self):
         from types import SimpleNamespace
@@ -335,20 +579,26 @@ class MerchantRoutingTests(unittest.TestCase):
         payload = dict(tools=[{"name":n} for n in [*pending,"store_customer","prepare_write_preview"]])
         budget = routing.harness.Budget()
         agent._plan_evidence(payload,decision,False,False,0,4,budget)
-        self.assertEqual(payload["tool_choice"],"required")
+        self.assertEqual(payload["tool_choice"],"auto")
         self.assertEqual([t["name"] for t in agent._decision_tools(payload)],pending)
+        decision.revisions = 1
         pending.pop()
         agent._plan_evidence(payload,decision,False,False,1,4,budget)
-        self.assertEqual(payload["tool_choice"]["name"],pending[0])
+        self.assertEqual(payload["tool_choice"],"auto")
+        self.assertEqual(payload["tools"],[{"name":pending[0]}])
+        decision.revisions = 2
         agent._plan_evidence(payload,decision,False,False,2,4,budget)
         self.assertEqual(payload["tool_choice"],"none")
 
+    @openai_areas("decision")
     def test_batched_evidence_reaches_final_request_without_another_selection(self):
         self._growth_turn(False)
 
+    @openai_areas("decision")
     def test_model_writes_advice_using_verified_store_fields(self):
         self._growth_turn(True)
 
+    @openai_areas("decision")
     def test_advice_and_card_anonymous_roles_in_final_turn(self):
         self._growth_turn(True, roles=True)
 
@@ -483,7 +733,43 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(facts["operations"]["store_refunds"]["totals"],reads["store_refunds"]["totals"])
         self.assertNotIn("PRIVATE_SENTINEL",str(facts))
 
+    def test_plan_repair_can_ask_for_missing_fact_without_executing(self):
+        from test_ai_jev import result
+        requests = []
+        question = "비교할 두 기간은 언제인가요?"
+        def respond(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                item = dict(type="function_call", name=routing.business_decision.TOOL, call_id="plan",
+                            arguments=json.dumps(dict(goal="매출 비교", proposal="추이", period_days=31)))
+            else:
+                item = dict(type="message", content=[dict(type="output_text",text=json.dumps(dict(question=question)))])
+            return httpx.Response(200,json=dict(status="completed",output=[item]))
+
+        client = httpx.Client
+        with (
+            patch.dict(os.environ, OPENAI_API_KEY="mock", EATLOG_OPENAI_MODEL="gpt-6-luna",
+                       JEV_MODE="active", OPENCODE_API_KEY="dummy", DEEPSEEK_ENABLED="false"),
+            patch.object(httpx.AsyncClient, "post", return_value=httpx.Response(200,json=result("analysis","sales"))),
+            patch.object(agent.auth, "connection") as db,
+            patch.object(agent.write_preview, "current_scope", return_value=None),
+            patch.object(agent.harness, "dispatch") as dispatch,
+            patch.object(httpx, "Client", side_effect=lambda **kw:client(transport=httpx.MockTransport(respond))),
+        ):
+            db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
+            reply = agent.respond("두 기간 매출을 비교 분석해 줘", [], "merchant", uuid4(),uuid4())
+        self.assertEqual(len(requests),2)
+        self.assertEqual(requests[1]["tool_choice"],"auto")
+        self.assertEqual(requests[1]["text"]["format"]["name"],"clarify_task")
+        self.assertEqual(reply["answer"],question)
+        self.assertTrue(reply["_slots"]["jev_clarify"])
+        self.assertFalse(reply["tools_used"])
+        dispatch.assert_not_called()
+
+    @shadow_shortlist
     def test_invalid_plan_correction_never_dispatches_invalid_inputs(self):
+        from eatlog_api.domains.ai import audit
+        from scripts import dev_langfuse
         from test_ai_decision_support import BASE, PILOT
         from unittest.mock import MagicMock
         from eatlog_api.domains.ai import harness
@@ -492,9 +778,12 @@ class MerchantRoutingTests(unittest.TestCase):
         def respond(req):
             wire=json.loads(req.content)
             requests.append(wire)
-            if len(requests)<=2:
+            if expand and len(requests)==1:
+                item = dict(type="function_call",name=routing.EXPAND,call_id="more",
+                            arguments=json.dumps({"areas":["decision"]}))
+            elif len(requests)-expand<=2:
                 plan=dict(goal="운영",proposal="판매 개선",alternatives=[BASE,PILOT])
-                if len(requests)==1 or invalid_again:
+                if len(requests)-expand==1 or invalid_again:
                     plan.update(period_days=31, PRIVATE_SENTINEL="hidden")
                 item=dict(type="function_call",name="evaluate_business_decision",
                           arguments=json.dumps(plan),call_id=f"plan{len(requests)}")
@@ -505,27 +794,33 @@ class MerchantRoutingTests(unittest.TestCase):
         client=httpx.Client
         db=MagicMock()
         db.__enter__.return_value.execute.return_value.fetchone.return_value=None
-        for invalid_again in (False,True):
+        for expand, invalid_again in ((False,False),(False,True),(True,False),(True,True)):
             requests.clear()
+            traces = []
             with patch.dict(os.environ,dict(OPENAI_API_KEY="mock",EATLOG_OPENAI_MODEL="gpt-6-luna",DEEPSEEK_ENABLED="false")), \
                     patch.object(agent.auth,"connection",return_value=db), \
                     patch.object(agent.write_preview,"current_scope",return_value=None), \
                     patch.object(harness,"dispatch") as dispatch, self.assertLogs("uvicorn.error") as logs, \
                     patch.object(httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(respond))):
                 def ask():
-                    return agent.respond("매출 개선 전략",[],"merchant",uuid4(),uuid4())
+                    with patch.object(audit,"ExecutionAudit"), dev_langfuse.instrument(None, lambda _, b: traces.extend(b)):
+                        return audit.run(agent.respond,"매출 개선 전략",[],"merchant",uuid4(),uuid4())
                 if invalid_again:
                     with self.assertRaises(HTTPException) as err:
                         ask()
                     self.assertEqual(err.exception.detail["code"],"AI_DECISION_PLAN_INVALID")
                 else:
                     self.assertTrue(ask()["answer"])
-                self.assertEqual(len(requests),2 if invalid_again else 3)
-                self.assertEqual([t["name"] for t in requests[1]["tools"]],["evaluate_business_decision"])
+                self.assertEqual(len(requests),expand+(2 if invalid_again else 3))
+                self.assertEqual([t["name"] for t in requests[1+expand]["tools"]],["evaluate_business_decision"])
+                self.assertEqual(sum(attr["value"] == {"boolValue":True} for span in traces
+                                     for attr in span["attributes"] if attr["key"].endswith(".plan_correction")),1)
+                self.assertNotIn("PRIVATE_SENTINEL",str(traces))
                 self.assertIn("period_days",str(logs.output))
-                self.assertNotIn("PRIVATE_SENTINEL",str(logs.output)+str(requests[1:]))
+                self.assertNotIn("PRIVATE_SENTINEL",str(logs.output)+str(requests[1+expand:]))
                 dispatch.assert_not_called()
 
+    @shadow_shortlist
     def test_sales_end_after_correct_period_including_empty(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -544,6 +839,7 @@ class MerchantRoutingTests(unittest.TestCase):
                 self.assertEqual(final["tools"], [])
                 self.assertEqual(final["input"][-1]["call_id"], "read")
 
+    @shadow_shortlist
     def test_report_dates_apply_before_dispatch(self):
         from datetime import date, datetime
         from zoneinfo import ZoneInfo
@@ -559,6 +855,7 @@ class MerchantRoutingTests(unittest.TestCase):
         span = routing.reporting_dates("지난달 매출 감소 원인 알려줘", None, today)
         self.assertEqual(span, {"start_date":"2024-02-01","end_date":"2024-02-29"})
         self.assertEqual(routing.report_args("store_pos_report",{},span),span)
+        self.assertEqual(routing.report_args("store_pos_report",{"period_days":30},span),{"period_days":30})
         self.assertEqual(routing.report_args("store_visit_comparison",{},span),{})
         self.assertFalse(routing.reporting_dates("지난달과 이번달 매출 비교",None,today))
 
@@ -572,6 +869,7 @@ class MerchantRoutingTests(unittest.TestCase):
             if question != "오늘 매출 알려줘":
                 self.assertFalse(plan.sales_window)
 
+    @shadow_shortlist
     def test_simple_read_keeps_model_and_excludes_unrelated_domains(self):
         request = self.capture("오늘 매출 얼마야?")[0]
         names = {t["name"] for t in request["tools"]}
@@ -588,6 +886,7 @@ class MerchantRoutingTests(unittest.TestCase):
         chosen = dict(start_date="2026-12-01",end_date="2026-12-16")
         self.assertEqual(routing.report_args("store_recorded_payments",chosen,dates),chosen)
 
+    @shadow_shortlist
     def test_expansion_restores_only_authorized_tools(self):
         first, second = self.capture("오늘 매출 얼마야?", {"areas":["feedback"],"mode":"add"})
         names = {t["name"] for t in second["tools"]}
@@ -600,6 +899,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertNotIn("prepare_write_preview", names)
         self.assertEqual(second["input"][-1]["call_id"], "more")
 
+    @openai_areas("booking", "queue", "decision")
     def test_booking_queue_and_price_advice(self):
         request = self.capture("예약과 웨이팅 현황 알려줘")[0]
         names = {t["name"] for t in request["tools"]}
@@ -614,6 +914,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(first["tools"], [])
         self.assertNotIsInstance(first.get("tool_choice"), dict)
 
+    @shadow_shortlist
     def test_shortlist_never_forces_a_first_read(self):
         for q, name, limit in (("오늘 예약 몇 건이야?", "store_reservations", 20),
                                ("오늘 매출 얼마야?", "store_recorded_payments", 13),
@@ -640,6 +941,7 @@ class MerchantRoutingTests(unittest.TestCase):
         self.assertEqual(plan.select(payload, can_expand=False), [preview])
         self.assertEqual(plan.select(dict(payload, tool_choice="none"), can_expand=True), [])
 
+    @openai_areas("sales", "report")
     def test_new_period_analysis_is_not_saved_as_previous_report(self):
         """M16 저장 버그 재현: 저장 기록이 있는 대화에서 '지난주 매출 분석해서 PDF로 저장해줘'를 보내면
         모델이 조회 없이 저장 도구만 불러도 이전 기간(11/17~12/16) 분석이 2차판으로 저장되면 안 된다."""
@@ -685,6 +987,7 @@ class MerchantRoutingTests(unittest.TestCase):
         # 가짜 모델이 끝내 조회하지 않았으므로 파일은 저장되지 않았다고 안내한다.
         self.assertIn("보고서를 저장하지 못했습니다", result["answer"])
 
+    @openai_areas("report")
     def test_saving_existing_analysis_still_skips_new_read(self):
         """반대 경우: '아까 분석한 거 저장'은 새 조회 없이 기존 분석 저장 요청으로 그대로 처리한다."""
         from eatlog_api.domains.ai import report_commands
@@ -694,9 +997,10 @@ class MerchantRoutingTests(unittest.TestCase):
              "report_context":{"kind":"saved","formats":["pdf"]}},
         ]
 
+        needs = {}
         def handler(request):
             output = {"type":"function_call","name":report_commands.TOOL,"call_id":"save",
-                      "arguments":json.dumps({"target":"current_analysis","selection":"explicit","formats":["docx"]})}
+                      "arguments":json.dumps({**needs,"target":"current_analysis","selection":"explicit","formats":["docx"]})}
             return httpx.Response(200, json={"status":"completed","output":[output]})
 
         client = httpx.Client
@@ -704,7 +1008,12 @@ class MerchantRoutingTests(unittest.TestCase):
                 patch.object(agent.write_preview, "current_scope", return_value=None), \
                 patch.object(httpx, "Client", side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))):
             result = agent.respond("아까 분석한 거 워드로도 저장해줘", [], "merchant", uuid4(), uuid4(), trusted_history=history)
+            needs["needs_analysis"] = False
+            with patch.object(agent, "requests_fresh_analysis", side_effect=AssertionError("reclassified")):
+                second = agent.respond("매출 요약을 워드로 내보내 줘", [], "merchant", uuid4(), uuid4(), trusted_history=history)
         self.assertEqual(result["report_request"]["formats"], ["docx"])
+        self.assertEqual(second["report_request"], result["report_request"])
+        self.assertNotIn("needs_analysis", second["report_request"])
 
     def test_requests_fresh_analysis_separates_new_analysis_from_saving_existing(self):
         fresh = ("지난주 매출 분석해서 PDF로 저장해줘", "이번 달 예약 현황 분석하고 워드로 저장해 줘",
@@ -732,6 +1041,17 @@ class MerchantRoutingTests(unittest.TestCase):
         cleaned = agent.SAVE_DENIAL.sub("", text)
         self.assertIn("13,000원", cleaned)
         self.assertNotIn("기능", cleaned)
+
+    def test_report_capability_filter_preserves_analysis_and_quoted_examples(self):
+        for line in ("마진을 우선하세요! PDF로 저장할 수 없습니다.",
+                     "원본 파일을 저장할 수 없습니다. 원가를 확인하세요.",
+                     "보고서를 저장할 수 없습니다만 분석은 유효합니다."):
+            self.assertEqual(agent.SAVE_DENIAL.sub("",line),line)
+        self.assertFalse(agent.explicit_save_request("‘PDF로 저장해줘’라는 요청을 분석해 주세요."))
+        message = "매출 분석해서 PDF 말고 워드로 저장해줘"
+        self.assertFalse(agent.explicit_save_request(message))
+        plan = dict(target="current_analysis", selection="explicit", formats=["docx"])
+        self.assertEqual(agent.fresh_report_args(plan, message), plan)
 
     def test_server_schedules_explicit_save_request(self):
         """앱 재현(12-17 10:29): 모델이 저장 도구를 부르지 않고 '워드 파일은 저장할 수 없습니다'라고 답했다."""

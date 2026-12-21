@@ -10,11 +10,17 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import agent, business_decision as b, external_search as search, privacy
 from test_ai_decision_support import evaluate
 
 
 class Advice(unittest.TestCase):
+    def setUp(self):
+        from eatlog_api.domains.ai import contacts
+        # Simulate the store-scoped lookup performed before a merchant turn.
+        self.enterContext(contacts.scope(contacts.Contacts(names="김가상 김민서".split())))
+
     def test_failure_keeps_scoped_catalog_without_authorizing_market_claims(self):
         facts=dict(catalog_reference=dict(stores=3,test_stores=3,mean=6000,own_to_mean=2),
                    reference_stress=dict(minimum_units=14,baseline_units=7))
@@ -46,7 +52,7 @@ class Advice(unittest.TestCase):
                      "새 주문을 받을 여유나 고객 반응을 확인하세요."):
             self.assertEqual(boundary.display(text), text)
         for person in ("김가상", "여유나"):
-            boundary.minimize_text("고객 이름은 "+person)
+            boundary.minimize_text("고객 이름: "+person)
             self.assertNotIn(person,boundary.display("주문을 받을 "+person+" 고객 반응을 확인하세요."))
 
     def test_scoped_measurements_reject_wrong_roles_and_sums(self):
@@ -147,10 +153,11 @@ class Advice(unittest.TestCase):
         for line in ("기본 가격 민감 고객을 유지하면서", "기본 가격에 고객을 유지하면서"):
             self.assertEqual(privacy.ModelBoundary().display(line),line)
         boundary=privacy.ModelBoundary()
-        boundary.minimize_text("고객 이름은 김가상")
+        boundary.minimize_text("고객 이름: 김가상")
         self.assertNotIn("김가상",boundary.display("기본 김가상 고객을 유지하면서"))
 
     @patch.dict(os.environ, DEEPSEEK_ENABLED="false", TAVILY_API_KEY="fixture", OPENAI_API_KEY="fixture")
+    @openai_areas("decision")
     def test_optional_search_failure_keeps_the_owner_decision(self):
         from eatlog_api.domains.ai import harness, market_comparison as market
         from test_ai_decision_support import BASE
@@ -257,7 +264,7 @@ class Advice(unittest.TestCase):
         boundary = privacy.ModelBoundary()
         for line in ("가격 민감 고객 이탈 위험", "필요하면 고객 반응을 살피세요.", "먼저 고객 가치를 검토하세요."):
             self.assertEqual(boundary.display(line),line)
-        boundary.minimize_text("고객 이름은 김민서")
+        boundary.minimize_text("고객 이름: 김민서")
         self.assertNotIn("김민서",boundary.display("김민서 고객 반응"))
 
     def test_untrusted_source_only_removes_its_own_claim(self):
@@ -269,8 +276,11 @@ class Advice(unittest.TestCase):
         self.assertEqual(search.retain_cited_lines(text, sources), local + "\n\n" + cited)
         self.assertNotIn("9만원", search.retain_cited_lines(bad, sources))
         self.assertEqual(search.retain_cited_lines(cited, sources), cited)
+        advice = "현재 가격도 다시 검토하세요！"
+        self.assertEqual(search.retain_cited_lines(advice + " " + bad, sources), advice)
 
     @patch.dict(os.environ, DEEPSEEK_ENABLED="false", TAVILY_API_KEY="fixture", OPENAI_API_KEY="fixture")
+    @openai_areas("decision")
     def test_merchant_transport_uses_one_narrative(self):
         from eatlog_api.domains.ai import harness, market_comparison
         from test_ai_decision_support import BASE
@@ -411,6 +421,8 @@ class Advice(unittest.TestCase):
             "판매 9개 · 메뉴 주문 5건입니다. 가상 표본 평균 4,000원의 1.3배입니다.")
         self.assertEqual(search.grounded_answer({"status":"empty"},"가짜 5,000원 https://example.org",citations_only=True),("",None))
         self.assertNotIn("4,000원",presentation.render_decision(text,{}))
+        self.assertNotIn("1.3배", presentation.render_decision("등록 매장 평균의 2배", values))
+        self.assertIn("1.3배", presentation.render_decision("가상 표본 평균의 2배", values))
 
     def test_public_measure_is_not_an_identity(self):
         from eatlog_api.domains.ai import harness, research_evidence as evidence
@@ -494,6 +506,9 @@ class Advice(unittest.TestCase):
         facts["item_comparison"] = b.item_comparison(facts)
         opinion = "일반적인 한 잔으로 보기에는 이례적입니다."
         limit = "외부 가격이 확인되지 않아 지역 시세 비교도 할 수 없습니다."
+        for cause in ("budget","not_run"):
+            self.assertEqual(search.unavailable_answer({"cause":cause},opinion+" "+limit,True,
+                facts=facts),opinion+" "+limit)
         text = "항목 금액은 48,000원이고 건당·개당 가격은 8,000원으로 나와, " + opinion + " " + limit
         result = search.unavailable_answer({"cause":"insufficient"}, text, True, [], facts=facts)
         self.assertIn(opinion, result)

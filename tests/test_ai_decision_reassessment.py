@@ -6,6 +6,45 @@ from eatlog_api.domains.ai import business_decision as b, economic_analysis as e
 
 
 class Reassessment(unittest.TestCase):
+    def setUp(self):
+        from eatlog_api.domains.ai import contacts
+        # Simulate the store-scoped lookup performed before a merchant turn.
+        self.enterContext(contacts.scope(contacts.Contacts(names="김가상".split())))
+
+    def test_distinct_controls_do_not_displace_model_selection(self):
+        result=evaluate("운영 조건 비교",alternatives=[BASE,dict(BASE,action="현행 영업일 유지"),PILOT])
+        self.assertEqual(b.selectable(result),[0,1,2,3])
+        self.assertEqual(b.reasoning_input(result)["economic_analysis"][-1]["result"]["baseline_options"],[1,2])
+        self.assertIsNone(result["validation"]["baseline"])
+        b.resolve_choice(result,3,"")
+        self.assertEqual(b.choice_view(result)["recommendation"],PILOT["action"])
+        self.assertEqual(result["action_plan"]["rollback"],PILOT["stop_condition"])
+
+    def test_menu_mention_does_not_select_unrequested_pos_reads(self):
+        def reads(**kwargs):
+            plan=b.DecisionPlan(goal="설명 개선",proposal="메뉴 설명",menu_name="가상제품",**kwargs)
+            decision=b.Decision(plan, "상품 소개", [])
+            return [n for n,_ in decision.menu_reads({b.MENU,b.POS})]
+        self.assertEqual(reads(),[])
+        self.assertEqual(reads(evidence_tools=[b.MENU]),[b.MENU])
+        self.assertEqual(reads(price_question="assess"),[b.MENU,b.POS])
+
+    def test_legacy_price_prose_binds_real_fields_without_losing_advice(self):
+        from eatlog_api.domains.ai import presentation, privacy
+        boundary = privacy.ModelBoundary()
+        facts = dict(registered_price=150000, pos_units_before_refunds=12, item_record={"orders":8},
+                     catalog_reference=dict(test_stores=4, stores=4, mean=10625, own_to_mean=14.12))
+        def render(text):
+            return presentation.price_appraisal(text, boundary, facts=facts)
+        advice = "가상 비교 표본 평균이 10,625원이므로 가격 인하를 권합니다."
+        for line in (advice, "판매 수량은 12개입니다.", "메뉴 주문 건수는 8건입니다.", "하지만 인상에 반대합니다."):
+            self.assertEqual(render(line),line)
+        for line in (advice.replace("10,625","11,000"),advice.replace("가상 ",""),
+                     "판매 수량은 8개입니다.","메뉴 주문 건수는 12건입니다.","전체 판매량은 12개입니다.",
+                     "전국 평균은 10,625원입니다.","판매 수량은 12건입니다."):
+            self.assertFalse(render(line),line)
+        self.assertEqual(render("판매 수량은 8개입니다. " + advice),advice)
+
     def test_price_grounding_preserves_qualitative_part_and_drops_orphan(self):
         from eatlog_api.domains.ai import presentation,privacy,external_search
         boundary=privacy.ModelBoundary()
@@ -52,7 +91,7 @@ class Reassessment(unittest.TestCase):
         for intent in ("lower","compare","assess"):
             prior=dict(menu_name="제품",price_question="raise",inputs=dict(proposed_price=210000,discount=10,unit_cost=80000))
             result=evaluate("다시 평가", [dict(role="assistant",_slots=dict(decision=prior))],
-                            price_question=intent,continuation=True)
+                            price_question=intent,continuation=True,reuse_inputs=["unit_cost"])
             self.assertIsNone(result["price_scenario"])
             self.assertIsNone(result["price_change"])
             self.assertEqual(result["inputs"]["unit_cost"],80000)
@@ -189,7 +228,8 @@ class Reassessment(unittest.TestCase):
         self.assertIn("40개",b.choice_view(out)["options"][1]["prerequisite"])
         from eatlog_api.domains.ai import workflow
         history = [dict(role="assistant",read_views=[b.choice_view(out)])]
-        self.assertFalse(workflow.campaign_draft("1안으로 쿠폰 만들어줘",history,None,None,"prepare")["read_views"])
+        self.assertFalse(workflow.campaign_draft("1안으로 쿠폰 만들어줘",history,None,None,
+            form=dict(operation="new",coupon=True,analyze=False,terms_quote="1안"))["read_views"])
         self.assertEqual(b.reasoning_input(out)["validation"]["conflicting_metrics"],["지표"])
         stages=[s["result"] for s in out["economic_analysis"]]
         self.assertTrue(stages[0]["market_uncertain"])
@@ -232,20 +272,22 @@ class Reassessment(unittest.TestCase):
             b.resolve_choice(out,0,"수요 근거 부족")
             self.assertIsNone(out["action_plan"])
 
-    def test_loss_is_not_selectable_but_its_calculation_survives(self):
+    def test_loss_warning_survives_model_selection(self):
         out=evaluate("900원 원가 1200원",unit_cost="1200원",
                      alternatives=[BASE,dict(PILOT,trial_price="900원")])
         self.assertEqual(b.metrics.answer_values(out)["trial_2.effective_price"],"900원")
-        self.assertNotIn(2,b.selectable(out))
-        with self.assertRaises(ValueError):
-            b.resolve_choice(out,2,"손실이 발생하는 시험")
+        self.assertIn(2,b.selectable(out))
+        b.resolve_choice(out,2,"손실이 발생하는 시험")
+        self.assertEqual(out["validation"]["selected_index"],2)
+        self.assertIn("공헌이익",out["validation"]["reconsidered"][PILOT["action"]])
 
     def test_payback_horizon(self):
         option=dict(PILOT,investment="120만원",periodic_cash="10만원",comparison_period="월")
         for months in (8,12):
             out=evaluate(f"120만원 10만원 {months}개월",alternatives=[dict(option,target_periods=months)])
             self.assertIsNone(out["action_plan"])
-            self.assertEqual(1 in b.selectable(out),months==12)
+            self.assertIn(1,b.selectable(out))
+            self.assertEqual("prerequisite" in out["alternatives_as_hypotheses"][0],months==8)
             if months==12:
                 b.resolve_choice(out,1,"한정 시험")
                 self.assertIsNotNone(out["action_plan"])
@@ -261,7 +303,9 @@ class Reassessment(unittest.TestCase):
     def test_fixed_cost_alone_is_not_promotion_spend(self):
         text="평일 전체 고객 10% 할인. 객단가 15000원 고객당 변동비 6000원 기존 고객 40명 추가 고정비 0원 예산 "
         for amount in (71999,72000):
-            out=economy.PromotionAnalysis(text+str(amount)+"원").evaluate()
+            out=economy.PromotionAnalysis(text+str(amount)+"원",dict(discounts=["10%"],budget=str(amount)+"원",
+                spend_per_guest="15000원",cost_per_guest="6000원",existing_guests="40명",fixed_cost="0원",all_guests_quote="전체 고객")).evaluate()
             option=out["choice_and_behavior"][1]
             self.assertEqual(option["contribution_scenario"]["expense_at_floor"],72000)
-            self.assertEqual("예산 초과" in option.get("decision",""),amount<72000)
+            self.assertNotIn("decision",option)
+            self.assertEqual(option.get("constraint"),"minimum_spend_exceeds_budget" if amount<72000 else None)

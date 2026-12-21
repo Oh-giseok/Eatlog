@@ -15,6 +15,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
+from merchant_planner import openai_areas
 from eatlog_api import auth
 from eatlog_api.domains.ai import customer_decisions, write_preview
 from eatlog_api.main import app
@@ -171,6 +172,7 @@ class CustomerDecisionsDB(TestCase):
     def test_merchant_call_and_admission(self):
         self.merchant_case(["admit_waitlist"])
 
+    @openai_areas("queue")
     def test_waitlist_card_name_call_approval(self):
         import json
         import httpx
@@ -350,6 +352,7 @@ class CustomerDecisionsDB(TestCase):
 
         return prepare,apply
 
+    @openai_areas("write", "menu")
     def test_representative_menu_changed_after_preview_requires_new_approval(self):
         prepare, apply = self.staff_owner()
         for index in range(3):
@@ -368,6 +371,7 @@ class CustomerDecisionsDB(TestCase):
             chosen = conn.execute("SELECT id FROM menu_items WHERE is_representative").fetchone()["id"]
         self.assertEqual(chosen, ids[1])
 
+    @openai_areas("write", "benefit")
     def test_campaign_and_membership_policy_approval(self):
         prepare, apply = self.staff_owner()
         apply(prepare("update_membership_earn_rate", changes={"earn_rate_bps": 275}))
@@ -394,6 +398,7 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM issued_coupons").fetchone()["n"],2)
             self.assertTrue(conn.execute("SELECT app_visible FROM store_campaigns").fetchone()["app_visible"])
 
+    @openai_areas("staff")
     def test_owner_staff_roster_display_only(self):
         import httpx, json
         from eatlog_api.domains.ai import harness, sessions
@@ -439,6 +444,7 @@ class CustomerDecisionsDB(TestCase):
         self.assertEqual(restored.status_code,200)
         self.assertNotIn("가상직원명",restored.text)
 
+    @openai_areas("staff", "write")
     def test_invitation_read_preview_and_revoke(self):
         from eatlog_api.domains.ai import harness
         from fastapi import HTTPException
@@ -464,6 +470,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT status FROM store_staff_invitations").fetchone()["status"], "revoked")
 
+    @openai_areas("decision", "benefit")
     def test_recommended_coupon_to_explicit_approval(self):
         import json
         import httpx
@@ -532,6 +539,7 @@ class CustomerDecisionsDB(TestCase):
             return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[out]})
         return patch.object(client_type,"post",choose)
 
+    @openai_areas("benefit", "sales")
     def test_campaign_terms_form_and_months(self):
         self.staff_owner()
         session=self.client.post("/ai/sessions",json={"mode":"merchant","store_id":str(self.store),"request_key":str(uuid4())}).json()["id"]
@@ -593,6 +601,7 @@ class CustomerDecisionsDB(TestCase):
         self.assertEqual(set(comparison["tools_used"]),{"store_operations_report","store_pos_segments","store_recorded_payments"})
         self.assertFalse(any(v.get("previous") for v in comparison["read_views"]))
 
+    @openai_areas("report", "benefit", "write")
     def test_agent_folder_and_campaign(self):
         from eatlog_api.domains.ai import harness
         prepare,apply=self.staff_owner()
@@ -614,6 +623,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM store_campaigns WHERE title='검증용 기획'").fetchone()["n"],1)
 
+    @openai_areas("pos", "write")
     def test_agent_pos_arrivals(self):
         from eatlog_api.domains.ai import harness
         prepare,apply=self.staff_owner()
@@ -628,6 +638,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             self.assertIsNotNone(conn.execute("SELECT visit_id FROM pos_arrivals WHERE id=%s",(ref,)).fetchone()["visit_id"])
 
+    @openai_areas("pos", "write")
     def test_agent_expire_pos(self):
         prepare,apply=self.staff_owner()
         apply(prepare("register_pos_arrival",party_size=2))
@@ -641,6 +652,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             self.assertIsNotNone(conn.execute("SELECT cancelled_at FROM pos_arrivals WHERE id=%s",(ref,)).fetchone()["cancelled_at"])
 
+    @openai_areas("pos", "write")
     def test_change_unpaid_line(self):
         from eatlog_api.domains.ai import harness
         prepare,apply=self.staff_owner()
@@ -660,6 +672,7 @@ class CustomerDecisionsDB(TestCase):
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT net_amount FROM sales_orders").fetchone()["net_amount"],14000)
 
+    @openai_areas("pos", "write")
     def test_staff_pos_and_walkin(self):
         prepare,apply=self.staff_owner()
         apply(prepare("seat_walk_in",table_id=str(self.table),party_size=2))
@@ -707,6 +720,7 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(conn.execute("SELECT status FROM sales_orders WHERE id=%s", (order,)).fetchone()["status"],"cancelled")
             self.assertIsNotNone(conn.execute("SELECT completed_at FROM visits").fetchone()["completed_at"])
 
+    @openai_areas("queue", "write")
     def test_staff_waiting_and_expirations(self):
         prepare,apply=self.staff_owner()
         with self.connect() as conn:
@@ -739,6 +753,7 @@ class CustomerDecisionsDB(TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM seat_allocations WHERE waitlist_entry_id=%s AND is_blocking",(entry,)).fetchone()["n"], 0)
             self.assertEqual(conn.execute("SELECT status FROM reservations").fetchone()["status"],"grace_expired")
 
+    @openai_areas("settings", "write")
     def test_staff_settings_against_settings_screen(self):
         from eatlog_api.domains import store_hours, store_layout, store_menu, store_policies, store_settings
         with self.connect() as conn:
@@ -789,6 +804,7 @@ class CustomerDecisionsDB(TestCase):
         apply(url,"changed")
         self.assertEqual(store_settings.get_settings(self.store,account)["address"],"다른 직원 변경")
 
+    @openai_areas("settings", "write")
     def test_weekly_edits_preserve_closures_and_weekends(self):
         prepare, apply = self.staff_owner()
         with self.connect() as conn:
@@ -1002,6 +1018,7 @@ with TestClient(app) as client:
         with self.connect() as conn:
             self.assertEqual(conn.execute("SELECT status FROM waitlist_entries").fetchone()["status"],"cancelled")
 
+    @openai_areas("feedback", "write")
     def test_inquiry_and_inbox(self):
         inquiry = self.prepare("submit_inquiry", store_id=str(self.store), subject="테스트 제목", body="확정한 내용")
         self.assertEqual(self.confirm(inquiry), "completed")
@@ -1107,6 +1124,7 @@ with TestClient(app) as client:
         self.assertEqual(harness.dispatch("my_review_receipts",{},uuid4(),"customer")["receipts"],[])
         self.assertEqual(self.client.get(f"/review-images/{assets[0]}/full").status_code,200)
 
+    @openai_areas("booking", "write")
     def test_phone_booking_from_form(self):
         from eatlog_api.domains.ai import harness
         from fastapi import HTTPException
@@ -1139,6 +1157,7 @@ with TestClient(app) as client:
         journey=harness.dispatch("store_reservation_journey",{"record_id":rows[0]["reservation_id"]},self.account,"merchant",self.store)
         self.assertIn("phone_reservation_created",[e["event"] for e in journey["events"]])
 
+    @openai_areas("feedback", "write")
     def test_owned_review_deletion(self):
         visit, customer, assets = self.review_evidence()
         result = self.client.post(f"/customer/me/visits/{visit}/review",json={"rating":4,"body":"시험","receipt_asset_id":assets[0],"photo_asset_ids":assets[1:],"request_key":str(uuid4())})

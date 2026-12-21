@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
+from merchant_planner import shadow_shortlist
 from eatlog_api.domains.ai import business_decision as business, economic_analysis, harness, read_views, report_fields
 from eatlog_api.domains.ai.customer import extra_reads
 from eatlog_api.domains.ai.merchant import operations_reads
@@ -55,6 +56,7 @@ class SyncTools(TestCase):
             metrics=list(report_fields.supplemental(name,read_views.project(name,data),"",str,{},{}))
             self.assertEqual([m[1] for m in metrics],[2,"3","40200.25","0"])
 
+    @shadow_shortlist
     def test_mocked_followup_uses_anonymous_aggregate(self):
         import json
         import os

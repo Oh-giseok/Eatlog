@@ -107,7 +107,12 @@ def callback(provider: str, code: str | None = None, state: str | None = None, e
             subject = provider_subject(provider, code, state)
             existing = conn.execute("SELECT account_id FROM auth_identities WHERE provider=%s AND provider_subject=%s", (provider, subject)).fetchone()
             if flow["purpose"] == "link":
-                logged_in = conn.execute("SELECT account_id FROM auth_sessions WHERE token_hash=%s AND revoked_at IS NULL AND expires_at>now()", (digest(session or ""),)).fetchone()
+                logged_in = conn.execute(
+                    """SELECT s.account_id FROM auth_sessions s JOIN accounts a ON a.id=s.account_id
+                       WHERE s.token_hash=%s AND s.revoked_at IS NULL AND s.expires_at>now()
+                         AND a.status='active' AND (a.withdrawal_due_at IS NULL OR a.withdrawal_due_at>now())""",
+                    (digest(session or ""),),
+                ).fetchone()
                 if not logged_in or logged_in["account_id"] != flow["account_id"]:
                     raise HTTPException(401, detail={"code": "AUTH_REQUIRED"})
                 if existing and existing["account_id"] != flow["account_id"]:

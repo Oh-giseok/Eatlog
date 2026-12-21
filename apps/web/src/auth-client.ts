@@ -66,6 +66,8 @@ export function authErrorMessage(code: string): string {
 }
 
 export const getCurrentUser = () => request<CurrentUser>('/auth/me');
+export const accountWithdrawal = (method: 'GET' | 'PUT' | 'DELETE') =>
+  request<{ withdrawal_due_at: string | null }>('/auth/withdrawal', { method, cache: 'no-store' });
 export const checkStoreAccess = (storeId: string) => request<{ store_id: string; role_code: string }>(`/auth/stores/${encodeURIComponent(storeId)}/access`);
 export const registerStore = (data: { name: string; address: string }, key: string) => request<{ store_id: string; name: string; role_code: 'owner' }>('/stores', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data) });
 export const loginLocal = (email: string, password: string) => request<{ account_id: string }>('/auth/local/login', { method: 'POST', body: JSON.stringify({ email, password }) });

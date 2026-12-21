@@ -24,6 +24,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.errors import LockNotAvailable
 
+from merchant_planner import openai_areas
 from eatlog_api import auth
 from eatlog_api.main import app
 from eatlog_api.domains.discovery import store_reads as discovery
@@ -357,6 +358,7 @@ class IsolatedStoreReads(unittest.TestCase):
         with self.assertRaises(ValueError):
             harness.dispatch('get_public_store_detail',{'store_id':str(self.public)},self.owner,'merchant',self.public)
 
+    @openai_areas("settings")
     def test_authenticated_ai_chat_merchant_tool_and_revocation(self):
         token='synthetic-ai4-session'
         self.conn.execute('INSERT INTO auth_sessions(token_hash,account_id,expires_at) VALUES (%s,%s,now()+interval \'1 hour\')',
@@ -510,6 +512,7 @@ class IsolatedStoreReads(unittest.TestCase):
                              'merchant', self.public)
         self.assertEqual(cm.exception.status_code, 403)
 
+    @openai_areas("booking")
     def test_ai5_single_record_function_call_uses_scoped_read(self):
         mine, _, _, _ = self.booking_fixtures()
         token = 'synthetic-single-booking-session'
@@ -895,6 +898,7 @@ class IsolatedStoreReads(unittest.TestCase):
                          [{'currency': 'KRW', 'amount': '1500.00'},
                           {'currency': 'USD', 'amount': '2.00'}])
 
+    @openai_areas("crm")
     def test_ai6_payment_tool_model_receives_only_attributed_totals(self):
         _, _, customer, _ = self.ai6_visit_fixtures()
         requests = []
@@ -966,6 +970,7 @@ class IsolatedStoreReads(unittest.TestCase):
             client.cookies.set(auth.COOKIE, token_a)
             self.assertEqual(client.post('/ai/chat', json={'mode': 'customer', 'message': '안녕'}).status_code, 401)
 
+    @openai_areas("visits", "crm")
     def test_ai8_multi_tool_sequence_and_fresh_reads(self):
         visit, _, customer, _ = self.ai6_visit_fixtures()
         requests = []

@@ -1,7 +1,9 @@
 """EatLog API entry point."""
 
+import asyncio
+import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import get_args
 
 from fastapi import FastAPI, HTTPException, Request
@@ -9,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .auth import router as auth_router
+from .auth import finalize_withdrawals, router as auth_router
 from .domains.ai.customer_decisions import router as customer_decisions_router
 from .domains.ai.router import router as ai_router
 from .domains.ai.specialist import check_catalog
@@ -50,11 +52,27 @@ from .domains.store_ai_conversation_categories import router as store_ai_convers
 from .domains.booking_expiry import booking_expiry_lifespan
 from .social import router as social_router
 
+async def poll_withdrawals():
+    while True:
+        try:
+            await asyncio.to_thread(finalize_withdrawals)
+        except Exception:
+            logging.getLogger(__name__).exception("Account withdrawal processing failed")
+        await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(app):
     async with booking_expiry_lifespan(app):
         await check_catalog()
-        yield
+        worker = asyncio.create_task(poll_withdrawals()) if os.getenv("DATABASE_URL") else None
+        try:
+            yield
+        finally:
+            if worker:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
 
 
 app = FastAPI(title="EatLog API", version="0.1.0", lifespan=lifespan)

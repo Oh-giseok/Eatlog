@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 import httpx
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import external_search as search, harness, research_loop as loop
 from eatlog_api.domains.ai import research_evidence as evidence
 import test_ai_research_activation as activation
@@ -205,6 +206,7 @@ class Scopes(unittest.TestCase):
         self.assertIn("최근 기준월 미확인", observed[0]["subject"])
         self.assertIn("원문", self.queries[1])
 
+    @openai_areas("decision")
     def test_agent_single_tool_multiple_requests(self):
         _, queries, inputs = activation.MerchantResearchActivation().chat(
             "외부 검색으로 에너지 절약 그리고 관광객 수요", dict(tasks=[task("에너지 절약"),task("관광객 수요")]),

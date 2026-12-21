@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi.testclient import TestClient
 
+from merchant_planner import openai_areas
 from eatlog_api import auth
 from eatlog_api.main import app
 from eatlog_api.domains.ai import agent, harness, tools
@@ -54,6 +55,7 @@ class AIChatTests(unittest.TestCase):
         self.assertEqual(facts['requested_available_table_count'], 0)
         self.assertEqual(len(result['slots']), 2)
 
+    @openai_areas("booking")
     def test_merchant_reservation_time_reaches_model_without_private_label(self):
         store = uuid4()
         payloads = []
@@ -89,7 +91,7 @@ class AIChatTests(unittest.TestCase):
                          '2026-12-09T19:06:00+09:00')
 
     def test_prior_booking_reference_reaches_request_without_card_identity(self):
-        from eatlog_api.domains.ai import sessions, local_ner
+        from eatlog_api.domains.ai import sessions, contacts
         store = uuid4()
         card = {"kind":"store_today_reservation_people","timezone":"Asia/Seoul","total":1,"date":"2026-12-18",
                 "reservations":[{"customer_label":"한가상","party_size":1,"status":"confirmed",
@@ -108,11 +110,12 @@ class AIChatTests(unittest.TestCase):
         client = httpx.Client
         with patch.dict(os.environ, OPENAI_API_KEY="fixture", EATLOG_OPENAI_MODEL="gpt-6-luna"), \
              patch.object(agent.httpx,"Client",side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))), \
-             patch.object(agent.auth,"connection",return_value=manager), local_ner.scope(local_ner.Scan()):
+             patch.object(agent.auth,"connection",return_value=manager), contacts.scope(contacts.Contacts()):
             agent.respond(message, [], "merchant", self.account_id, store, trusted_history=[previous])
         self.assertNotIn("한가상",json.dumps(sent,ensure_ascii=False))
         self.assertIn("오후 2시 50분",json.dumps(sent[0]["input"],ensure_ascii=False))
 
+    @openai_areas("queue")
     def test_missing_live_eta_does_not_distract_from_waiting_count(self):
         payloads = []
         def handler(request):

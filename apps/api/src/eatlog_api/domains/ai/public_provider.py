@@ -117,9 +117,9 @@ def _public_query(query):
         return False
     if canonical_text(query) != query or not query.isprintable():
         return False
-    from . import local_ner
-    scan = local_ner.current()
-    if contains_sensitive_scalar(query) or (scan and scan.spans(query)):
+    from . import contacts
+    scan = contacts.current() or contacts.Contacts()
+    if contains_sensitive_scalar(query) or scan.spans(query):
         return False
     # Reconstruct the allowed grammar independently of model and planner state.
     labels = " ".join([*(topic.value for topic in public.PublicTopic), *public.PURPOSES.values(),

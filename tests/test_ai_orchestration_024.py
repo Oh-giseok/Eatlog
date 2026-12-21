@@ -6,6 +6,7 @@ from unittest.mock import MagicMock,patch
 from uuid import uuid4
 
 import httpx
+from merchant_planner import shadow_shortlist
 from eatlog_api.domains.ai import agent, harness, external_search, research_evidence, business_decision
 from eatlog_api.domains.ai.merchant import operations_reads
 
@@ -58,9 +59,11 @@ class AgentFlow(unittest.TestCase):
         self.assertFalse(answer["confirmations"])
         return answer["answer"]
 
+    @shadow_shortlist
     def test_partial_timeout(self):
         self.assertIn("완료하지 못",self.run_chat("지금 홀의 테이블 배치를 확인해 줘","timeout"))
 
+    @shadow_shortlist
     def test_tool_envelopes(self):
         for message in ("포스에 잡힌 탁자 좀 볼래","홀 자리별 정원은","여럿이 앉을 만한 테이블은 있나",
                         "지금 접수 기준 빈 곳만 볼 수 있어","한 팀 받을 만한 자리가 남았나","홀에서 쓰는 테이블 번호가 궁금해",

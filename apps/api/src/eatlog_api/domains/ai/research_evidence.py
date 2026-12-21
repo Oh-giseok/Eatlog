@@ -1550,8 +1550,22 @@ def item_fields(facts):
             "건":record.get("orders"),"개":facts.get("pos_units_before_refunds")}
 
 
-def verified_item_statement(line, facts):
+def verified_item_statement(line, facts, *, legacy_advice=False):
     fields = item_fields(facts)
+    # A standalone menu KPI must match its own POS field, including the unit.
+    label = re.fullmatch(r"(?:메뉴\s*)?(판매\s*(?:수량|량)|주문\s*(?:건수|수))(?:은|는|이|가)?\s*(\d+(?:,\d{3})*)(개|건)(?:입니다|이에요|예요)?[.]?",line)
+    if label:
+        unit = "개" if label[1].startswith("판매") else "건"
+        return (label[3] == unit and fields[unit] is not None
+                and Decimal(label[2].replace(",","")) == Decimal(str(fields[unit])))
+    # A pair of observed order and unit counts can share a sentence with a recommendation.
+    # Check the units against their own fields, without parsing the direction of the advice.
+    if (legacy_advice and re.search(r"판매|팔[려렸린았]|주문", line)
+            and not re.search(r"전체|고객|방문|환불|취소|결제|매장|예상|목표|추가|건당|주문당|[%％]", line)):
+        counts = re.findall(r"(?<![\d.,+-])(\d+(?:,\d{3})*)\s*(건|개(?!월))", line)
+        if len(counts) == 2 and {unit for _, unit in counts} == {"건","개"} and len(re.findall(r"\d[\d,.]*",line)) == 2:
+            return all(fields[unit] is not None and Decimal(raw.replace(",","")) == Decimal(str(fields[unit]))
+                       for raw,unit in counts)
     if "POS" in line and fields["개"] is not None and fields["건"] is not None:
         # Bind quantities only to the selected item, never the store-wide order count.
         menu = (facts.get("item_scope") or {}).get("own_menu") or (

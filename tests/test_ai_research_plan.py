@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import agent, external_search as search, harness
 
 
@@ -36,6 +37,7 @@ class ResearchPlanTests(unittest.TestCase):
         answer,_ = search.grounded_answer(result,"업체 조사 15% https://example.org/a")
         self.assertIn("15%",answer)
 
+    @openai_areas("decision")
     def test_duplicate_read_reserves_last_answer(self):
         seen = []
         def reply(request):

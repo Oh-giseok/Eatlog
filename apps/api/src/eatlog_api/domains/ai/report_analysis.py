@@ -156,8 +156,18 @@ def enrich(report, material):
     if "고객" in topics and not any(m["field"] == "new_customers" for m in metrics):
         report["limitations"].append("집계 기간 내 한 번 방문한 고객만으로 생애 최초 방문 여부를 판정할 수 없습니다.")
 
+    # Retain the editor's narrative across chart enrichment and renderer upgrades.
+    authored = report.get("editor") == "manus"
+    summary = report["summary"]
+    original = list(report["analysis_sections"]) if authored else []
     build_findings(report, material, topics, overview)
     report_content.structure(report, turns, topics, overview, material)
+    if authored:
+        report["summary"] = summary
+        report["strategies"] = [p for p in report["strategies"] if not p.get("from_snapshot")]
+        for section in original:
+            if section["category"] == "분석 한계" and section["body"] not in report["limitations"]:
+                report["limitations"].append(section["body"])
 
 
 TITLES = {"결제":"매장 매출", "예약":"예약 운영", "웨이팅":"웨이팅 운영", "방문":"고객 방문",

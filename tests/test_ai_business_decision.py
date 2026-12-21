@@ -1,5 +1,6 @@
 from decimal import Decimal as D
 import unittest
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import business_decision as b
 
 
@@ -63,6 +64,7 @@ class DecisionMathTests(unittest.TestCase):
         self.assertIsNone(unverified["inputs"]["proposed_price"])
         self.assertIsNone(unverified["price_scenario"])
 
+    @openai_areas("decision")
     def test_scoped_plan_reads_and_report_evidence_without_extra_model_round(self):
         from test_ai_merchant_stage04 import MerchantStage04Reads
         from eatlog_api.domains.ai import agent, harness
@@ -120,7 +122,7 @@ class DecisionMathTests(unittest.TestCase):
         history=[dict(role="assistant",read_views=[dict(kind=b.POS,scenario_menu="A",
                  price_scenario={"proposed_price":"200000"})])]
         def check(menu,text,quote=None):
-            d=b.Decision(b.DecisionPlan(**base,menu_name=menu,proposed_price=quote),text,[],history)
+            d=b.Decision(b.DecisionPlan(**base,menu_name=menu,reuse_inputs=["proposed_price"],proposed_price=quote),text,[],history)
             d.observe(b.MENU,{"status":"ok","menus":[dict(name=menu,currency="KRW",is_active=True,price=150000)]})
             d.observe(b.POS,{"status":"ok","popular_menu":[dict(name=menu,currency="KRW",quantity=12)]})
             return d.evaluate()["price_scenario"]

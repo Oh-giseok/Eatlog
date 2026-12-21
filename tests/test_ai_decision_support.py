@@ -4,6 +4,7 @@ import unittest
 from decimal import Decimal as D
 from unittest.mock import patch
 
+from merchant_planner import openai_areas
 from eatlog_api.domains.ai import business_decision as b, decision_metrics as m, conversation_reports, workflow
 
 BASE=dict(scope="baseline",action="기존안 유지",benefit_hypothesis="비용 유지",cost_or_risk="기회 상실",measure="주문",stop_condition="감소")
@@ -166,7 +167,8 @@ class Support(unittest.TestCase):
     def test_cost_and_no_endorsement(self):
         result=evaluate("20만원이면 되겠지? 원가 21만원",proposed_price="20만원",unit_cost="21만원")
         self.assertFalse(result["action_plan"])
-        self.assertNotIn(2,b.selectable(result))
+        self.assertIn(2,b.selectable(result))
+        self.assertIn("공헌이익",result["alternatives_as_hypotheses"][1]["prerequisite"])
         self.assertFalse(result["validation"]["rationale"])
         self.assertIsNone(result["price_scenario"]["contribution_required_units"])
         row=b.price_scenario(100,20,120,old_cost=20,new_cost=60,fixed=100,volumes=[20])["scenarios"][0]
@@ -197,13 +199,13 @@ class Support(unittest.TestCase):
             self.assertIsNone(m.comparable_arc(x,{**y,k:v}))
 
     def test_meal_time_question_reads_hourly_segments(self):
-        """#3: '점심 매출' 상담은 모델이 차원을 비워도 시간대별(11~13시) POS를 읽는다."""
         def plan(**kw):
             return b.DecisionPlan(goal="점심 매출 회복",proposal="원인 진단",alternatives=[BASE,PILOT],**kw)
-        d=b.Decision(plan(),"요즘 점심 매출이 줄었는데 어떻게 하면 좋을까?",[])
+        self.assertIsNone(b.Decision(plan(),"점심 매출",[]).plan.pos_dimension)
+        d=b.Decision(plan(pos_dimension="hour",buckets=[11,12,13]),"요즘 점심 매출이 줄었는데 어떻게 하면 좋을까?",[])
         self.assertEqual((d.plan.pos_dimension,d.plan.buckets),("hour",[11,12,13]))
         self.assertEqual(dict(d.menu_reads({"store_pos_segments"}))["store_pos_segments"]["dimension"],"hour")
-        both=b.Decision(plan(),"점심이랑 저녁 중 어디에 집중할까?",[])
+        both=b.Decision(plan(pos_dimension="hour"),"점심이랑 저녁 중 어디에 집중할까?",[])
         self.assertEqual((both.plan.pos_dimension,both.plan.buckets),("hour",[]))
         chosen=b.Decision(plan(pos_dimension="weekday"),"점심 손님이 주말에 적어",[])
         self.assertEqual(chosen.plan.pos_dimension,"weekday")
@@ -212,7 +214,7 @@ class Support(unittest.TestCase):
         self.assertIsNone(b.Decision(plan(),"매출 늘리는 방법",[]).plan.pos_dimension)
 
     def test_segment_not_total(self):
-        d=b.Decision(b.DecisionPlan(goal="수익",proposal="시간 한정",menu_name="제품",discount="10%",pos_dimension="weekday",
+        d=b.Decision(b.DecisionPlan(goal="수익",proposal="시간 한정",menu_name="제품",discount="10%",pos_dimension="weekday",buckets=[1,2,3,4,5],
             alternatives=[BASE,PILOT]),"평일에만 10% 할인",[])
         d.observe(b.POS,dict(status="ok",period=PERIOD,popular_menu=[dict(name="제품",quantity=12,currency="KRW")]))
         d.observe(b.MENU,dict(status="ok",menus=[dict(name="제품",is_active=True,price="150000",currency="KRW")]))
@@ -228,9 +230,10 @@ class Support(unittest.TestCase):
     def test_continuation_and_scope(self):
         first=evaluate("20만원, 원가 8만원",proposed_price="20만원",unit_cost="8만원")
         history=[dict(role="assistant",content="요약",_slots=dict(decision=dict(menu_name="제품",inputs=first["inputs"],**first["scope"])))]
-        result=evaluate("그럼 25만원이면?",history,continuation=True,proposed_price="25만원")
+        result=evaluate("그럼 25만원이면?",history,continuation=True,reuse_inputs=["unit_cost"],proposed_price="25만원")
         self.assertEqual(result["price_scenario"]["new_unit_contribution"],170000)
-        result=evaluate("판매량이 아닌 손님만 절반이면?",history,continuation=True)
+        self.assertIsNone(evaluate("계속",history,continuation=True)["price_scenario"])
+        result=evaluate("판매량이 아닌 손님만 절반이면?",history,continuation=True,reuse_inputs=["proposed_price"])
         self.assertEqual(result["price_scenario"]["baseline_units"],12)
         self.assertIsNone(evaluate("다른 주제",history)["price_scenario"])
         self.assertIsNone(evaluate("다른 메뉴",history,menu_name="별개",continuation=True)["price_scenario"])
@@ -258,13 +261,16 @@ class Support(unittest.TestCase):
         view=dict(kind="decision_options",options=[BASE,dict(PILOT,action="재방문 쿠폰",coupon_amount=1000,coupon_minimum=8000)])
         history=[dict(role="assistant",read_views=[view])]
         with patch.object(workflow,"context",return_value=dict(name="가상",timezone="Asia/Seoul")):
-            r=workflow.campaign_draft("두 번째 안으로 쿠폰 만들어줘",history,None,None,"prepare")
+            form=dict(operation="new",coupon=True,analyze=False,terms_quote="두 번째 안")
+            r=workflow.campaign_draft("두 번째 안으로 쿠폰 만들어줘",history,None,None,form=form)
             self.assertEqual(r["read_views"][0]["fields"],dict(discount_amount=1000,minimum_payment_amount=8000))
             self.assertFalse(r["confirmations"])
             view["options"][1]["trial_discount"]="10%"
-            self.assertFalse(workflow.campaign_draft("2번으로 쿠폰 만들어줘",history,None,None,"prepare")["read_views"])
-            self.assertFalse(workflow.campaign_draft("두 번째는 어때?",history,None,None,"advice"))
+            self.assertFalse(workflow.campaign_draft("2번으로 쿠폰 만들어줘",history,None,None,
+                                                    form={**form,"terms_quote":"2번"})["read_views"])
+            self.assertFalse(workflow.campaign_draft("두 번째는 어때?",history,None,None))
 
+    @openai_areas("decision")
     def test_advisory_path(self):
         """Model stub chooses the plan. Assert exposure, dispatch, carry and synthesis, not intent accuracy."""
         import os

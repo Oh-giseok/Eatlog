@@ -11,6 +11,20 @@ from eatlog_api.domains.ai.router import HistoryItem
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_registered_cohort_does_not_seed_cross_field_alias(self):
+        from eatlog_api.domains.ai import privacy
+        text = "식별된 고객 예약 현황"
+        boundary = privacy.ModelBoundary()
+        self.assertEqual(boundary.responses({"input":[dict(role="user",content=text)]})["input"][0]["content"],text)
+        self.assertNotIn("식별된",boundary.minimize_text("고객명: 식별된"))
+        self.assertNotIn("식별된",boundary.minimize_text(text))
+
+
+    def setUp(self):
+        from eatlog_api.domains.ai import contacts
+        # Simulate the store-scoped lookup performed before a merchant turn.
+        self.enterContext(contacts.scope(contacts.Contacts(names="김가상 이가상 김민서 윤가상 한가상 신가상 강민이나 민정이나 정민이나 류이나 미래 사랑 정지우 손가람 나유리 김이나 박하나 유가상 박지연 한가이".split())))
+
     def test_generated_roles_do_not_authorize_names_or_other_fields(self):
         lines = ["둘 중에서 직원을 추가 고용하기보다", "평일 특정 시간대에 직원 추가 고용",
                  "공간 확보와 직원 업무 재배치 비용", "도입으로 직원 업무를 확인하세요.",
@@ -19,15 +33,14 @@ class PrivacyTests(unittest.TestCase):
         boundary = ModelBoundary()
         boundary.pin_advice_people()
         self.assertEqual(boundary.display(lines, authored=lines, sources=["인력 확보 비용을 분석해줘"]),lines)
-        # Processing the same text for an external model is still conservative.
-        self.assertNotIn("도입으로",boundary.minimize_text(lines[3]))
-        self.assertNotIn("도입으로",boundary.display("도입으로 직원 방문"))
+        self.assertEqual(boundary.minimize_text(lines[3]),lines[3])
+        self.assertEqual(boundary.display("도입으로 직원 방문"),"도입으로 직원 방문")
         for source in ("김가상", "김 가상", {"staff_name":"김가상"}, {"title":"김가상"}):
             line = "김가상 직원 업무를 검토하세요."
             b = ModelBoundary()
             b.pin_advice_people()
             self.assertNotIn("김가상",b.display(line, authored=[line], sources=[source]))
-            self.assertEqual(b.display_changes,{"role_proximity":1})
+            self.assertEqual(b.display_changes,{"identity":1})
         boundary.minimize_text("직원 이름: 차라리")
         self.assertNotIn("차라리",boundary.display(lines[4]))
 
@@ -80,9 +93,8 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn("추천",ModelBoundary().minimize_text("직원 추천의 방문",query=True))
 
     def test_ambiguous_contacts_require_edit_before_model_delivery(self):
-        from eatlog_api.domains.ai import local_ner
-        with local_ner.scope(None):
-            self._check_ambiguous_contacts()
+        from eatlog_api.domains.ai import contacts
+        self._check_ambiguous_contacts()
 
     def _check_ambiguous_contacts(self):
         from fastapi import HTTPException
@@ -97,8 +109,10 @@ class PrivacyTests(unittest.TestCase):
             ("재고나 고객 수", "고객 수와 재고를 알려줘"),
             ("환불이나 고객 문의", "고객 문의와 환불을 비교해 줘"),
         ):
+            check_merchant_input(original)
+            self.assertEqual(ModelBoundary().minimize_text(original, query=True),original)
             with self.assertRaises(HTTPException) as held:
-                check_merchant_input(original)
+                check_merchant_input("한가상 고객 예약")
             self.assertEqual(held.exception.detail, {"code":"AI_CONTACT_CLARIFICATION_REQUIRED"})
             check_merchant_input(text)
             boundary = ModelBoundary()
@@ -111,6 +125,8 @@ class PrivacyTests(unittest.TestCase):
             line = name + " 고객 반응을 확인하세요."
             self.assertNotIn(name, ModelBoundary().minimize_text(line,query=True))
             self.assertNotIn(name, ModelBoundary().display(line))
+        from eatlog_api.domains.ai import contacts
+        self.enterContext(contacts.scope(contacts.Contacts(names=["색상이나"])))
         for line in ("고객명: 색상이나", "색상이나 고객님", "색상이나 고객에게 안내", "색상이나 고객 연락처"):
             self.assertNotIn("색상이나", ModelBoundary().minimize_text(line, query=True))
             self.assertNotIn("색상이나", public_request(line))
@@ -125,6 +141,7 @@ class PrivacyTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as exc:
                 check_merchant_input("한가상", previous_views=[{"kind":kind}])
             self.assertEqual(exc.exception.status_code, 422)
+            check_merchant_input("고마워", previous_views=[{"kind":kind}])
             check_merchant_input("선택한 고객 상세 보여줘", previous_views=[{"kind":kind}])
         check_merchant_input("안녕하세요", previous_views=[{"kind":"store_menu_settings"}])
 

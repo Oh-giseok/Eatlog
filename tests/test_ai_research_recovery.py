@@ -1,7 +1,9 @@
 """Merchant public investigation: real validators, stub model and HTTP transport."""
+import os
 import unittest
 from unittest.mock import patch
 
+from merchant_planner import openai_areas
 import test_ai_research_activation as activation
 from eatlog_api.domains.ai import harness, market_comparison, research_evidence as ev
 from eatlog_api.domains.ai import external_search as search
@@ -12,6 +14,7 @@ def plan(message, fields, purpose="offer"):
     return ev.plan_request(message,request,search.public_terms(message),search.CONCEPTS)
 
 
+@patch.dict(os.environ, OPENAI_API_KEY="fixture", TAVILY_API_KEY="fixture", KAKAO_REST_API_KEY="")
 class Recovery(unittest.TestCase):
     def test_only_reverified_public_menu_continues(self):
         from types import SimpleNamespace
@@ -29,6 +32,7 @@ class Recovery(unittest.TestCase):
         state.observations.clear()
         self.assertEqual(subject("낮출까?"),"낮출까?")
 
+    @openai_areas("decision")
     def test_model_descriptions_are_not_queries(self):
         cases = [
             ("순대국을 20만원으로 올리면 수익이 더 좋아지지 않을까?", "offer",
@@ -53,6 +57,7 @@ class Recovery(unittest.TestCase):
                 if "렌탈" in message:
                     self.assertIn("월 임대료",queries[0])
 
+    @openai_areas("decision")
     def test_both_series_are_required(self):
         p=plan("최근 소비자심리지수와 외식 물가를 고려하면 가격을 올릴까?",
             ["최근 소비자심리지수","최근 외식 물가 상승률"],"statistics")
@@ -71,6 +76,7 @@ class Recovery(unittest.TestCase):
             self.assertTrue(plan("라떼 가격을 조사해줘",[field]).blocked,field)
         self.assertTrue(plan("라떼 가격을 조사해줘",["라떼","미확인상호"]).blocked)
 
+    @openai_areas("decision")
     def test_local_offer_resolves_profile_before_http(self):
         dispatch=harness.dispatch
         profiles=[]

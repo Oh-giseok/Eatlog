@@ -7,6 +7,55 @@ from eatlog_api.domains.ai import workflow, slots, agent, harness
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_option_binding_is_separate_from_campaign_terms(self):
+        history=[dict(role="assistant",read_views=[dict(kind="decision_options",options=[
+            dict(action="기존안",scope="pilot",coupon_amount=1000)])])]
+        form=dict(operation="new",coupon=True,analyze=True,terms_quote=None,option_quote=None)
+        with patch.object(workflow,"context",return_value=dict(name="가상",timezone="Asia/Seoul")):
+            draft=workflow.campaign_draft("1안은 빼고 새 쿠폰도 검토",history,None,None,form=form)
+            self.assertEqual(draft["read_views"][0]["fields"],{})
+            form["option_quote"]="1안"
+            draft=workflow.campaign_draft("1안으로 준비",history,None,None,form=form)
+            self.assertEqual(draft["read_views"][0]["fields"]["discount_amount"],1000)
+            self.assertFalse(draft["confirmations"])
+            with self.assertRaises(ValueError):
+                workflow.campaign_draft("2안으로 준비",history,None,None,form=form)
+
+    def test_mixed_form_uses_only_model_bound_terms(self):
+        message = "매출 30% 성장하려면 어떨까? 2만원 이상 3천원 할인 쿠폰도 준비해줘"
+        form = dict(operation="new", coupon=True, analyze=True, terms_quote="2만원 이상 3천원 할인")
+        with patch.object(workflow,"context",return_value=dict(name="가상",timezone="Asia/Seoul")), \
+                patch.object(workflow,"preview") as preview:
+            draft = workflow.campaign_draft(message, [], None, None, form=form)
+            self.assertEqual(draft["read_views"][0]["fields"],
+                             dict(minimum_payment_amount=20000,discount_amount=3000))
+            self.assertFalse(draft["confirmations"])
+            for quote in (None, "9천원 할인"):
+                draft = workflow.campaign_draft(message, [], None, None, form={**form,"terms_quote":quote})
+                self.assertEqual(draft["read_views"][0]["fields"], {})
+            preview.assert_not_called()
+
+    def test_campaign_amount_roles_follow_scoped_user_quotes(self):
+        terms = "기존 5천원 할인 대신 3천원으로 변경, 4만원 이상"
+        form = dict(operation="new", coupon=True, analyze=False, terms_quote=terms,
+                    option_quote=None, discount_quote="3천원", minimum_quote="4만원")
+        with patch.object(workflow, "context", return_value=dict(name="가상", timezone="Asia/Seoul")):
+            result = workflow.campaign_draft(terms, [], None, None, form=form)
+            self.assertEqual(result["read_views"][0]["fields"],
+                             dict(discount_amount=3000, minimum_payment_amount=40000))
+            self.assertFalse(result["confirmations"])
+            with self.assertRaises(ValueError):
+                workflow.campaign_draft(terms, [], None, None, form={**form,"discount_quote":"9천원"})
+
+    def test_only_structured_campaign_actions_start_drafts(self):
+        with patch.object(workflow, "context") as context:
+            self.assertIsNone(workflow.campaign_draft("쿠폰 만들어줘", [], None, None))
+            for args in (dict(request={"action":"issue_coupon"}), dict(form={"operation":"new"}),
+                         dict(form={},request={"action":"create_campaign"})):
+                with self.assertRaises(ValueError):
+                    workflow.campaign_draft("쿠폰", [], None, None, **args)
+            context.assert_not_called()
+
     def test_campaign_range_and_amounts(self):
         data=workflow.fields("다음 주 월요일부터 일주일 동안 3만원 이상 결제하면 5천원 할인하는 쿠폰을 만들고 싶어.",date(2026,12,14))
         self.assertEqual(data,dict(start_date="2026-12-21",end_date="2026-12-27",minimum_payment_amount=30000,discount_amount=5000))

@@ -55,13 +55,13 @@ class ChatResponse(BaseModel):
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(data: ChatRequest, account: Annotated[dict, Depends(auth.current_account)]):
-    from . import local_ner
+    from . import contacts
     scan = None
     if data.mode == "merchant":
         auth.store_access(data.store_id, account)
         with auth.connection() as conn:
-            scan = local_ner.prepare(conn, account["id"], data.store_id, [data.message])
-    with local_ner.scope(scan):
+            scan = contacts.prepare(conn, account["id"], data.store_id, [data.message])
+    with contacts.scope(scan):
         if data.mode == "merchant":
             from .privacy import check_merchant_input
             check_merchant_input(data.message)

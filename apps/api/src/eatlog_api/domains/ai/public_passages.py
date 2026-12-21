@@ -69,9 +69,8 @@ def project(row, goals, today):
     compact = re.sub(r"\s+", "", text)
     if (len(text) > 550 or ev.AD.search(compact) or ev.COMMAND.search(compact)
             or re.search(r"(?<!\d)\d{10,}", compact) or not row.get("link_available", True)
-            or _PRIVATE.search(compact) or privacy.ModelBoundary().minimize_text(text) != text
-            or any(p.search(text) for p in (privacy.CREDENTIAL, privacy.SECRET, privacy.EMAIL,
-                                             privacy.UUID_PATTERN, privacy.LANDLINE, privacy.PHONE))):
+            or _PRIVATE.search(compact) or privacy.contains_sensitive_scalar(text)
+            or privacy.public_request(text) != text):
         return {}
     active = [g for g in goals if ev.assess(g, row, today)[0] == "직접 근거"]
     if not active:

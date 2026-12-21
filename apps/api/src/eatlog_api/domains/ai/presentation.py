@@ -1,6 +1,7 @@
 """Select from server-produced cards without changing their contents or trusted turn history."""
 
 import json
+import re
 
 
 SEARCH_TOOLS = {"search_stores", "search_public_stores", "discover_public_stores",
@@ -95,18 +96,17 @@ def render_decision(text, values, *, facts=None):
     # An unrelated average (e.g. order volume) must not inherit that price.
     def comparison(match):
         from decimal import Decimal
-        expected = [v for k,v in values.items() if k in ("catalog.own_to_mean","virtual.own_to_mean")]
         if not match["basis"]:
-            return match[0] if expected else match[0].replace(match["multiple"], missing)
-        if match["basis"] == "가상 표본":
-            expected = [values["virtual.own_to_mean"]] if "virtual.own_to_mean" in values else []
-        if len(expected) != 1:
+            return match[0] if any(k in values for k in ("catalog.own_to_mean", "virtual.own_to_mean")) else match[0].replace(match["multiple"], missing)
+        key = "virtual.own_to_mean" if match["basis"] == "가상 표본" else "catalog.own_to_mean"
+        expected = values.get(key)
+        if not expected:
             return match[0].replace(match["multiple"], missing)
         raw = match["multiple"][:-1].strip()
         precision = len(raw.partition(".")[2])
-        if abs(Decimal(raw)-Decimal(expected[0][:-1].replace(",",""))) <= Decimal("0.5").scaleb(-precision):
+        if abs(Decimal(raw)-Decimal(expected[:-1].replace(",",""))) <= Decimal("0.5").scaleb(-precision):
             return match[0]
-        return match[0].replace(match["multiple"], expected[0])
+        return match[0].replace(match["multiple"], expected)
 
     text = re.sub(r"(?:(?P<basis>가상 표본|등록가 표본|등록 매장) |^)"
                   r"평균(?: 가격)?의 (?P<multiple>\d+(?:\.\d+)?[ \t]*배)", comparison, text)
@@ -136,27 +136,33 @@ def unpack(text, *, rejected=None):
     return value["answer"].strip(), set(cards)
 
 
-def price_appraisal(value, boundary, registered_price=None):
-    """Only a qualitative judgment may bypass external claim filtering."""
+def price_appraisal(value, boundary, registered_price=None, *, facts=None):
+    """Legacy split response only. Validate evidence against this decision."""
     import re
-    from .research_evidence import local_claim
-    if not isinstance(value,str) or not value.strip() or len(value)>240:
-        return ""
+    from .research_evidence import catalog_claim, local_claim, verified_item_statement, EXTERNAL
+    from .role_agents import legacy_price_lines
+    facts = facts or {"registered_price": registered_price}
+    registered_price = facts.get("registered_price")
     from .business_decision import quoted_amount, number
     def checked_price(match):
-        amount=quoted_amount(match[0],match[0])
-        return "등록 단가" if registered_price is not None and amount==number(registered_price) else match[0]
+        amount = quoted_amount(match[0], match[0])
+        return "등록 단가" if registered_price is not None and amount == number(registered_price) else match[0]
     kept=[]
-    for line in re.split(r"(?<=[.!?])\s+|\n+",value.strip()):
-        if not kept:
-            line = re.sub(r"^(?:다만|그러나|하지만|따라서)[, ]+", "", line)
-        if not line or boundary.display(line)!=line:
+    for line in legacy_price_lines(value):
+        if boundary.display(line) != line or re.search(r"https?://|www\.|인물_|〔출처",line):
             continue
-        claim=re.sub(r"(?<![\d.,+-])[\d,]+(?:\.\d+)?\s*(?:만|천)?\s*원",checked_price,line)
-        claim=re.sub(r"(?<![\d.,])1\s*(?=인분|그릇|잔|접시|인용)", "", claim)
+        if catalog_claim(line, facts):
+            kept.append(line)
+            continue
+        if (not EXTERNAL.search(line) and not re.search(r"전체|최저가|최고가|조사에 따르면|다른 매장보다|표본|평균|중앙값",line)
+                and verified_item_statement(line, facts, legacy_advice=True)):
+            kept.append(line)
+            continue
+        claim = re.sub(r"(?<![\d.,+-])[\d,]+(?:\.\d+)?\s*(?:만|천)?\s*원", checked_price, line)
+        claim = re.sub(r"(?<![\d.,])1\s*(?=인분|그릇|잔|접시|인용)", "", claim)
         if registered_price is not None:
             claim=claim.replace("등록가","현재 가격").replace("등록 가격","현재 가격")
-        if (re.search(r"\d|[%％]|https?://|www\.|인물_|〔출처|평균|최저가|최고가|조사에 따르면|다른 매장보다",claim)
+        if (re.search(r"\d|[%％]|평균|최저가|최고가|조사에 따르면|다른 매장보다",claim)
                 or not local_claim(claim,()).admissible):
             continue
         kept.append(line)
@@ -173,31 +179,39 @@ def clean_decision(value):
 
 def decision_display(value, boundary, outcome, *, authored=(), sources=()):
     """Validate the answer and card together before persistence."""
-    from . import report_fields
-    labels = {word for label in report_fields.STATUS.values() for word in label.split()}
-    if outcome["verified_facts"].get("registered_price") is not None:
-        labels.add(outcome["menu_name"])
-    return clean_decision(boundary.display(value, labels=labels, authored=authored, sources=sources))
+    return clean_decision(boundary.display(value, authored=authored, sources=sources))
+
+
+_PERSON_REF = re.compile(r"인물_[a-f0-9]{12}(?:\s*(고객|회원|직원|예약자))?", re.I)
 
 
 def decision_prose(text):
-    """Drop a redundant masked modifier in advice only. Never restore a person's name."""
-    import re
-    alias = r"인물_[a-f0-9]{12}"
-    text = re.sub(alias+r"\s*(?=고객|직원|회원|예약자)", "", text)
-    text = re.sub(r"(?<=[가-힣])\s+"+alias+r"(?=\s*(?:$|[.,;!?]))", "", text)
-    return re.sub(alias, "익명", text)
+    """Keep role labels and suppress dangling anonymous modifiers."""
+    text = re.sub(r"(?<=[가-힣])\s+인물_[a-f0-9]{12}(?=\s*(?:$|[.,;!?]))", "", text, flags=re.I)
+    return _PERSON_REF.sub(lambda m: m[1] or "익명", text)
+
+
+def public_answer(text, views):
+    """Opaque model references have no display authority, even without a card."""
+    if "인물_" not in text:
+        return text
+    crm = any(v.get("kind") in ("store_customer", "store_customers", "store_customer_name_candidates")
+              for v in views or ())
+
+    def label(match):
+        role = match[1] or ("고객" if crm else "분")
+        return "해당 " + role
+
+    return _PERSON_REF.sub(label, text)
 
 
 def visible(response):
     """Use identical selection on send, idempotent retry and history restore."""
     result = dict(response)
-    if any(v.get("kind") in ("store_customer", "store_customers", "store_customer_name_candidates")
-           for v in result.get("read_views") or []):
-        import re
-        for field in ("answer", "content"):
+    if result.get("role") != "user":
+        for field in ("answer", "content", "analysis_text"):
             if isinstance(result.get(field), str):
-                result[field] = re.sub(r"인물_[a-f0-9]{12}(?:\s*고객)?", "해당 고객", result[field])
+                result[field] = public_answer(result[field], result.get("read_views") or ())
     result.pop("_slots", None)
     result.pop("_customer_decision", None)
     names = result.pop("_display_tools", None)
