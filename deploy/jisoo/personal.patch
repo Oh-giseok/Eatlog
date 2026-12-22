@@ -1,0 +1,315 @@
+--- a/apps/api/src/eatlog_api/auth.py
++++ b/apps/api/src/eatlog_api/auth.py
+@@ -27,6 +27,23 @@
+ password_hash = PasswordHash.recommended()
+ COOKIE = "eatlog_session"
+ TICKET_LIFETIME = timedelta(minutes=10)
++
++
++from psycopg_pool import ConnectionPool
++
++# Only short authentication transactions use this pool.
++_auth_pool = ConnectionPool(
++    os.environ.get("DATABASE_URL", ""), kwargs={"row_factory": dict_row, "connect_timeout": 5},
++    min_size=0, max_size=4, max_idle=90, timeout=8, open=False,
++    check=ConnectionPool.check_connection,
++)
++
++
++def auth_connection():
++    if not os.environ.get("DATABASE_URL"):
++        raise HTTPException(503, detail={"code": "DATABASE_NOT_CONFIGURED"})
++    _auth_pool.open()
++    return _auth_pool.connection()
+
+
+ def connection():
+@@ -200,7 +217,7 @@
+ def current_account(session: Annotated[str | None, Cookie(alias=COOKIE)] = None):
+     if not session:
+         raise HTTPException(401, detail={"code": "AUTH_REQUIRED"})
+-    with connection() as conn:
++    with auth_connection() as conn:
+         account = conn.execute(
+             """SELECT a.id,a.display_name,a.status,a.preferred_mode
+                FROM auth_sessions s JOIN accounts a ON a.id=s.account_id
+@@ -233,7 +250,7 @@
+
+ @router.get("/me")
+ def me(account: Annotated[dict, Depends(current_account)]):
+-    with connection() as conn:
++    with auth_connection() as conn:
+         stores = conn.execute("SELECT s.id AS store_id,s.name,ss.role_code FROM store_staff ss JOIN stores s ON s.id=ss.store_id WHERE ss.account_id=%s AND ss.status='active' AND ss.ended_at IS NULL AND s.status='active' ORDER BY s.name", (account["id"],)).fetchall()
+     return {"account": account, "available_stores": stores}
+
+--- a/apps/api/src/eatlog_api/social.py
++++ b/apps/api/src/eatlog_api/social.py
+@@ -12,7 +12,7 @@
+ from fastapi.responses import RedirectResponse
+ from pydantic import BaseModel
+
+-from .auth import connection, create_account, current_account, digest, set_session
++from .auth import auth_connection as connection, current_account, digest, set_session
+
+ router = APIRouter(prefix="/auth", tags=["auth"])
+ PROVIDERS = {
+@@ -43,11 +43,18 @@
+
+ def begin(provider: str, purpose: str, account_id=None):
+     client_id, _, redirect_uri = credentials(provider)
+-    state = secrets.token_urlsafe(32)
++    state = "login_" + provider + "_" + secrets.token_urlsafe(32)
+     with connection() as conn:
+         conn.execute("INSERT INTO auth_oauth_flows(state_hash,provider,purpose,account_id,expires_at) VALUES (%s,%s,%s,%s,%s)",
+                      (digest(state), provider, purpose, account_id, datetime.now(timezone.utc) + timedelta(minutes=10)))
+     params = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "state": state}
++    # Require interaction at the provider even on a shared, signed-in browser.
++    if provider == "naver":
++        params["auth_type"] = "reauthenticate"
++    elif provider == "kakao":
++        params["prompt"] = "login"
++    elif provider == "google":
++        params["prompt"] = "select_account"
+     if PROVIDERS[provider][3]:
+         params["scope"] = PROVIDERS[provider][3]
+     response = RedirectResponse(f"{PROVIDERS[provider][0]}?{urlencode(params)}")
+@@ -89,12 +96,26 @@
+     return str(subject)
+
+
++def register_social(conn, provider, subject, name, mode):
++    account_id = uuid4()
++    conn.execute(
++        "INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active',%s,%s)",
++        (account_id, mode, name),
++    )
++    conn.execute("INSERT INTO account_profiles(id,account_id) VALUES (%s,%s)", (uuid4(), account_id))
++    conn.execute(
++        "INSERT INTO auth_identities(id,account_id,provider,provider_subject,verified_at) VALUES (%s,%s,%s,%s,now())",
++        (uuid4(), account_id, provider, subject),
++    )
++    return account_id
++
++
+ @router.get("/{provider}/callback")
+ def callback(provider: str, code: str | None = None, state: str | None = None, error: str | None = None,
+              oauth_state: str | None = Cookie(default=None, alias=STATE_COOKIE),
+              session: str | None = Cookie(default=None, alias="eatlog_session")):
+     credentials(provider)
+-    if not state or not oauth_state or not secrets.compare_digest(state, oauth_state):
++    if not state or not oauth_state or not secrets.compare_digest(state, oauth_state) or not state.startswith((f"join_{provider}_", f"login_{provider}_")):
+         raise HTTPException(400, detail={"code": "INVALID_OAUTH_STATE"})
+     with connection() as conn:
+         flow = conn.execute("SELECT purpose, account_id FROM auth_oauth_flows WHERE state_hash=%s AND provider=%s AND consumed_at IS NULL AND expires_at>now() FOR UPDATE", (digest(state), provider)).fetchone()
+@@ -126,11 +147,16 @@
+                     raise HTTPException(403, detail={"code": "ACCOUNT_INACTIVE"})
+                 response = RedirectResponse(web_url("authenticated"))
+                 set_session(conn, response, existing["account_id"])
++            elif flow["purpose"] == "login":
++                try:
++                    with conn.transaction():
++                        account_id = register_social(conn, provider, subject, "잇로그 회원 " + secrets.token_hex(3), "customer")
++                except psycopg.errors.UniqueViolation as exc:
++                    raise HTTPException(409, detail={"code": "IDENTITY_ALREADY_LINKED"}) from exc
++                response = RedirectResponse(web_url("authenticated"))
++                set_session(conn, response, account_id)
+             else:
+-                pending = secrets.token_urlsafe(32)
+-                conn.execute("INSERT INTO auth_pending_social(token_hash,provider,provider_subject,expires_at) VALUES (%s,%s,%s,%s)", (digest(pending), provider, subject, datetime.now(timezone.utc) + timedelta(minutes=10)))
+-                response = RedirectResponse(web_url("signup_required"))
+-                response.set_cookie(PENDING_COOKIE, pending, httponly=True, secure=os.environ.get("EATLOG_COOKIE_SECURE", "1") == "1", samesite="lax", max_age=600, path="/")
++                raise HTTPException(400, detail={"code": "INVALID_OAUTH_STATE"})
+     response.delete_cookie(STATE_COOKIE, path="/auth")
+     return response
+
+@@ -138,7 +164,7 @@
+ class SocialSignup(BaseModel):
+     display_name: str
+     preferred_mode: str
+-    verification_ticket: str
++
+
+
+ @router.post("/social/complete", status_code=201)
+@@ -153,13 +179,14 @@
+             row = conn.execute("SELECT provider,provider_subject FROM auth_pending_social WHERE token_hash=%s AND consumed_at IS NULL AND expires_at>now() FOR UPDATE", (digest(pending),)).fetchone()
+             if not row:
+                 raise HTTPException(400, detail={"code": "INVALID_SOCIAL_SIGNUP"})
+-            account_id = create_account(conn, ticket=data.verification_ticket, display_name=data.display_name,
+-                                        preferred_mode=data.preferred_mode, provider=row["provider"], subject=row["provider_subject"], credential_hash=None)
++            # Only the server-side OAuth callback supplies this identity.
++            if row["provider"] not in PROVIDERS or not row["provider_subject"].strip():
++                raise HTTPException(400, detail={"code": "INVALID_SOCIAL_SIGNUP"})
++            account_id = register_social(conn, row["provider"], row["provider_subject"], data.display_name.strip(), data.preferred_mode)
+             conn.execute("UPDATE auth_pending_social SET consumed_at=now() WHERE token_hash=%s", (digest(pending),))
+             set_session(conn, response, account_id)
+     except psycopg.errors.UniqueViolation as exc:
+-        constraint = exc.diag.constraint_name
+-        code = "PERSON_ALREADY_REGISTERED" if constraint in {"account_person_keys_key_scope_key_digest_key", "account_person_keys_mock_person_id_key"} else "IDENTITY_ALREADY_LINKED"
+-        raise HTTPException(409, detail={"code": code}) from exc
++        raise HTTPException(409, detail={"code": "IDENTITY_ALREADY_LINKED"}) from exc
+     response.delete_cookie(PENDING_COOKIE, path="/")
+     return {"account_id": account_id}
++
+--- a/apps/api/pyproject.toml
++++ b/apps/api/pyproject.toml
+@@ -15,6 +15,7 @@
+   "boto3>=1.36,<2",
+   "pydantic-ai-slim>=1.70,<2",
+   "pydantic-graph>=1.70,<2",
++  "psycopg-pool>=3.2,<4",
+ ]
+
+ [project.optional-dependencies]
+--- a/apps/api/uv.lock
++++ b/apps/api/uv.lock
+@@ -365,6 +365,7 @@
+     { name = "httpx" },
+     { name = "pillow" },
+     { name = "psycopg", extra = ["binary"] },
++    { name = "psycopg-pool" },
+     { name = "pwdlib", extra = ["argon2"] },
+     { name = "pydantic-ai-slim" },
+     { name = "pydantic-graph" },
+@@ -385,6 +386,7 @@
+     { name = "httpx", specifier = ">=0.28,<1" },
+     { name = "pillow", specifier = ">=11,<13" },
+     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
++    { name = "psycopg-pool", specifier = ">=3.2,<4" },
+     { name = "pwdlib", extras = ["argon2"], specifier = ">=0.3,<1" },
+     { name = "pydantic-ai-slim", specifier = ">=1.70,<2" },
+     { name = "pydantic-graph", specifier = ">=1.70,<2" },
+@@ -801,6 +803,18 @@
+ ]
+
+ [[package]]
++name = "psycopg-pool"
++version = "3.3.4"
++source = { registry = "https://pypi.org/simple" }
++dependencies = [
++    { name = "typing-extensions" },
++]
++sdist = { url = "https://files.pythonhosted.org/packages/ec/f4/bc762708d6dafd1038b15bd4c933cfa4ed9074af3fae9c79991db4858856/psycopg_pool-3.3.4.tar.gz", hash = "sha256:ef1db57fb80c10f7a9bd378fc076a528daf16c1bc6175ca2dedf938ccf05b01f", size = 33892, upload-time = "2026-12-08T10:27:08.997Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/f5/e4/1f7849571176e45c606c1ee06d9a47963a21ec32bf6e1d9e1bbddcb2fc29/psycopg_pool-3.3.4-py3-none-any.whl", hash = "sha256:be97c68ac0bf7c9eb95cd9640a5844e0eff3c5151df8805894d8873f30a8cecd", size = 42507, upload-time = "2026-12-08T10:27:04.944Z" },
++]
++
++[[package]]
+ name = "pwdlib"
+ version = "0.4.2"
+ source = { registry = "https://pypi.org/simple" }
+--- a/apps/web/src/auth-client.ts
++++ b/apps/web/src/auth-client.ts
+@@ -77,4 +77,5 @@
+ export const logout = logoutLocal;
+ export const startSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/start`); };
+ export const linkSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/link`); };
+-export const completeSocialSignup = (data: { display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/social/complete', { method: 'POST', body: JSON.stringify(data) });
++export const completeSocialSignup = (data: { display_name: string; preferred_mode: 'customer' | 'store' }) => request<{ account_id: string }>('/auth/social/complete', { method: 'POST', body: JSON.stringify(data) });
++
+--- a/apps/web/src/customer-pages.tsx
++++ b/apps/web/src/customer-pages.tsx
+@@ -32,7 +32,7 @@
+ import { openHeroEvent } from './customer-event-landing';
+ import { customerColors, customerHomeHeading } from './theme';
+ import { CustomerDiscoveryLocation } from './customer-booking-flow';
+-import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
++import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin } from './auth-client';
+ import { ChevronIcon } from './chevron-icon';
+
+ export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register' | 'event';
+@@ -748,16 +748,12 @@
+   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+     event.preventDefault();
+     const fields = new FormData(event.currentTarget);
+-    const proofCode = String(fields.get('proof_code') || '');
+-    if (!proofCode.trim()) { setMessage('가상 인물 확인 코드를 입력해 주세요.'); return; }
+     setBusy(true);
+     setMessage('');
+     try {
+-      const { verification_ticket } = await verifyMockPerson(proofCode.trim());
+       await completeSocialSignup({
+         display_name: String(fields.get('display_name') || '').trim(),
+         preferred_mode: mode === '고객' ? 'customer' : 'store',
+-        verification_ticket,
+       });
+       await onAuthenticated();
+     } catch (error) {
+@@ -775,7 +771,7 @@
+       <Box sx={{ maxWidth: 390, mx: 'auto', pt: 3.5 }}>
+         <Typography component="h1" variant="h4" textAlign="center" fontWeight={900} letterSpacing="-0.04em">회원가입</Typography>
+         <Typography variant="body2" color="text.secondary" textAlign="center" sx={{ mt: 0.75, mb: 2.5 }}>
+-          소셜 로그인을 확인했습니다. 가상 인물 코드로 첫 가입을 완료해 주세요.
++          소셜 로그인을 확인했습니다. 이름과 첫 이용 유형을 선택해 가입을 완료해 주세요.
+         </Typography>
+
+         <Box component="form" onSubmit={submit}>
+@@ -793,11 +789,7 @@
+               {mode === '매장 운영자' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>매장 모드는 서버에서 소속·역할을 확인한 뒤 이용할 수 있습니다.</Typography>}
+             </Box>
+
+-            <Box>
+-              <Typography variant="body2" fontWeight={800} sx={{ mb: 0.75 }}>가상 인물 확인</Typography>
+-              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>학원 프로젝트용 가상 인물 코드입니다. 실제 본인확인 서비스를 호출하지 않습니다.</Typography>
+-              <TextField fullWidth required name="proof_code" label="가상 인물 코드" autoComplete="off" inputProps={{ minLength: 24 }} />
+-            </Box>
++
+
+             <FormControlLabel control={<Checkbox required size="small" />} label={<Typography variant="caption">서비스 이용 및 개인정보 수집 안내에 동의합니다. (필수)</Typography>} sx={{ alignItems: 'flex-start', mr: 0 }} />
+
+@@ -807,7 +799,7 @@
+
+         {message && <Alert severity="warning" sx={{ mt: 1.5 }}>{message}</Alert>}
+         <Typography variant="caption" color="text.secondary" display="block" textAlign="center" sx={{ mt: 1.25 }}>
+-          이미 가입한 가상 인물이라면 새 계정을 만들지 않습니다. 기존 계정에 로그인해 소셜 수단을 연결하세요.
++          이미 계정이 있다면 기존 계정으로 로그인한 뒤 다른 소셜 계정을 연결하세요.
+         </Typography>
+         <Button fullWidth onClick={() => onPageChange('login')} sx={{ mt: 1.5, color: 'text.secondary' }}>이미 계정이 있나요? 로그인</Button>
+       </Box>
+@@ -867,3 +859,4 @@
+   );
+ }
+
++
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -110,6 +110,11 @@
+             // A signed-out preview remains read-only.
+           }
+           setSettingsPreview(true);
++          return;
++        }
++        if (oauthStatus === 'cancelled') {
++          setAuthNotice('소셜 로그인이 취소됐습니다. 다시 시도해 주세요.');
++          writeCustomerRoute('login', true);
+           return;
+         }
+         const current = await getCurrentUser();
+--- a/apps/web/vercel.json
++++ b/apps/web/vercel.json
+@@ -3,8 +3,23 @@
+     {
+       "source": "/assets/food-examples/:path*",
+       "headers": [
+-        { "key": "Cache-Control", "value": "public, max-age=2592000, immutable" }
++        {
++          "key": "Cache-Control",
++          "value": "public, max-age=2592000, immutable"
++        }
+       ]
+     }
+-  ]
++  ],
++  "rewrites": [
++    {
++      "destination": "https://eatlog-api-production-870b84c3.up.railway.app/:path*",
++      "source": "/api/:path*"
++    },
++    {
++      "destination": "https://eatlog-api-production-870b84c3.up.railway.app/auth/:provider/callback",
++      "source": "/auth/:provider/callback"
++    }
++  ],
++  "framework": "vite"
+ }
++
