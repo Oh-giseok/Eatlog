@@ -27,7 +27,8 @@
    - Volume 추가 → Mount path `/data/media`
    - Variables: 아래 표를 입력
    - Networking → Generate Domain으로 백엔드 HTTPS 주소를 만든다.
-4. **Vercel rewrite**: `giseok` 브랜치의 [`apps/web/vercel.json`](../../apps/web/vercel.json)에 Railway 주소로 `/api/:path*` → `/:path*`, `/auth/:provider/callback` → 같은 경로 rewrite를 추가한다. (Railway 주소 확정 후 작업, **미구현**)
+4. **Vercel rewrite**: `giseok` 브랜치의 [`apps/web/vercel.json`](../../apps/web/vercel.json)에 Railway 주소로 `/api/:path*` → `/:path*`, `/auth/:provider/callback` → 같은 경로 rewrite를 추가한다. 이 rewrite 대상은 개인 백엔드이므로 **`main`에 병합하지 않는다**(팀 발표 Vercel이 같은 파일을 사용).
+   - Railway는 콘솔의 Pre-deploy Command가 비어 있으면 `railway.json`의 값이 반영되지 않은 경우가 있었다(2026-12-22). 콘솔에 `python scripts/migrate_auth.py`를 직접 입력했다.
 5. **OAuth**: 시험할 제공자에 `https://<개인 Vercel 주소>/auth/{provider}/callback`을 등록한다.
 6. **데이터**: 스키마는 배포 전 마이그레이션으로 적용된다. 가상 매장·이미지 데이터는 사양서의 [이미지 준비 절차](individual-deployment-spec.md#개인-배포용-이미지-준비)에 따라 `media_assets.id`·`storage_key`를 보존해 옮긴다. (미검증)
 7. **검증**: 사양서의 [기능 확인](individual-deployment-spec.md#개인-배포-순서) 6단계를 따른다. `/health`만으로 완료 처리하지 않는다.
@@ -57,4 +58,6 @@
 | --- | --- | --- |
 | 2026-12-22 | 로컬 가상환경에서 Dockerfile과 같은 uvicorn 명령(`--proxy-headers`, `DATABASE_URL` 없음)으로 기동 후 `GET /health` | 200 `{"status":"ok"}` |
 | 2026-12-22 | `docker build -f apps/api/Dockerfile .` | 미실행 (로컬 Docker 데몬 꺼짐) |
-| — | Railway 배포, 배포 전 마이그레이션, Vercel rewrite, OAuth 왕복 | 미검증 |
+| 2026-12-22 | Railway `giseok` 배포 (Dockerfile 빌드, 변수 입력 후 배포 전 마이그레이션) | ACTIVE |
+| 2026-12-22 | Railway 주소로 `GET /health`, `GET /auth/me`, 존재하지 않는 매장의 `GET /customer/stores/{id}/booking-policy` | 200, 401 `AUTH_REQUIRED`, 404 (DB 조회 응답) |
+| — | Vercel rewrite 경유 호출, OAuth 왕복, 볼륨·지역 설정, 가상 데이터 이관 | 미검증 |

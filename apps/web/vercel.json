@@ -1,4 +1,14 @@
 {
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://eatlog-production.up.railway.app/:path*"
+    },
+    {
+      "source": "/auth/:provider/callback",
+      "destination": "https://eatlog-production.up.railway.app/auth/:provider/callback"
+    }
+  ],
   "headers": [
     {
       "source": "/assets/food-examples/:path*",
