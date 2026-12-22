@@ -89,6 +89,26 @@ class AISessionDBTests(unittest.TestCase):
                 self.assertEqual(bool(history and history[-1].get("_slots", {}).get("jev_clarify")), pending)
                 model.return_value = {"answer":"확인했습니다.", "tools_used":[]}
 
+    def test_unique_crm_name_binds_without_sending_name(self):
+        owner = self.client(self.owner)
+        sid = owner.post("/ai/sessions", json={"mode":"merchant","store_id":str(self.store),
+                         "request_key":str(uuid4())}).json()["id"]
+        ref = uuid4()
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("INSERT INTO store_customers(id,store_id,status,display_name,current_account_id) "
+                         "VALUES (%s,%s,'active','한가상',%s)", (ref,self.store,self.owner))
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={"answer":"확인했습니다.","tools_used":[]}) as model:
+            for suffix,query in [("", "한가상 고객 정보 알려줘"),("/stream","한가상 고객의 방문 이력을 분석해줘")]:
+                response = owner.post(f"/ai/sessions/{sid}/messages"+suffix,json={"message":query,"request_key":str(uuid4())})
+                self.assertEqual(response.status_code,200 if suffix else 201,response.text)
+                self.assertNotIn("AI_CONTACT_CLARIFICATION_REQUIRED",response.text)
+                self.assertEqual(model.call_args.args[0],query.replace("한가상","선택한"))
+                self.assertEqual(str(model.call_args.args[5].selected_customer_ref),str(ref))
+            self.assertEqual(model.call_count,2)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM ai_messages WHERE session_id=%s AND content LIKE %s",
+                                          (sid,"%한가상%")).fetchone())
+
     def test_contact_hold_precedes_model_and_persistence(self):
         self._check_contact_hold(("한가상 고객에게 쿠폰 발급", "한가상 고객 상세"))
 

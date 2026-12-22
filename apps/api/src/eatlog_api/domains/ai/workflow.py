@@ -21,15 +21,16 @@ class UnverifiedAmount(ValueError):
 
 FORM_TOOL = {
     "type":"function", "name":FORM, "strict":True,
-    "description":"Call alone to open or edit a private campaign form, or dismiss an unfinished form. Only when requested. For both advice and a form call this first with analyze=true. Never for advice alone, issuance, publication or cancellation of an existing campaign.",
+    "description":"Call alone to open or edit a private campaign form, or dismiss an unfinished form. Only when requested. For both advice and a form call this first with analyze=true. For preparing a previously recommended new coupon use operation=new and recommendation_ref. Never for advice alone, issuing an existing coupon, publication or cancellation of an existing campaign.",
     "parameters":{"type":"object","properties":{
         "operation":{"type":"string","enum":["new","edit","dismiss"]},
         "coupon":{"type":"boolean"}, "analyze":{"type":"boolean"},
         "discount_quote":{"type":["string","null"],"description":"Exact requested fixed coupon discount including 원. Exclude previous, rejected and minimum spend values."},
         "minimum_quote":{"type":["string","null"],"description":"Exact minimum purchase amount including 원, or null."},
+        "recommendation_ref":{"type":["string","null"],"description":"Verbatim current request referring to the last recommended coupon. Use only to prepare that proposal. If no card, copy discount_quote and minimum_quote from that single recommendation in the last assistant answer. Otherwise null."},
         "option_quote":{"type":["string","null"],"description":"Verbatim current option number reference only when choosing a displayed proposal. Otherwise null."},
         "terms_quote":{"type":["string","null"],"description":"Copy the current draft terms verbatim. Exclude analysis targets and rejected terms. Null if neither is given."}},
-        "required":["operation","coupon","analyze","terms_quote","option_quote","discount_quote","minimum_quote"], "additionalProperties":False}
+        "required":["recommendation_ref","operation","coupon","analyze","terms_quote","option_quote","discount_quote","minimum_quote"], "additionalProperties":False}
 }
 
 
@@ -156,7 +157,7 @@ def campaign_draft(message,history,account,store,*,form=None,request=None):
     terms = message
     quotes = None
     if form is not None:
-        if (not isinstance(form,dict) or set(form) - {"terms_quote","option_quote","discount_quote","minimum_quote"} != {"operation","coupon","analyze"}
+        if (not isinstance(form,dict) or set(form) - {"recommendation_ref","terms_quote","option_quote","discount_quote","minimum_quote"} != {"operation","coupon","analyze"}
                 or form["operation"] not in ("new","edit","dismiss")
                 or type(form["coupon"]) is not bool or type(form["analyze"]) is not bool):
             raise ValueError("Invalid campaign form")
@@ -180,7 +181,29 @@ def campaign_draft(message,history,account,store,*,form=None,request=None):
     else:
         follow = bool(prior)
         coupon = request.get("coupon") is not None
-    if form is not None and "option_quote" in form:
+    reference = form.get("recommendation_ref") if form else None
+    if reference is not None:
+        if (not isinstance(reference,str) or not reference.strip() or reference not in message
+                or not coupon or follow or form.get("option_quote")):
+            raise ValueError("Invalid recommendation reference")
+        from .business_decision import owner_options
+        selected = [row for chosen,row in owner_options(options or {}) if chosen]
+        if len(selected)==1 and selected[0].get("coupon_amount"):
+            offer = selected[0]
+        elif not selected and not options and quotes and quotes["discount_amount"] and not prior:
+            # Only copy the immediately preceding answer into an editable form.
+            # Never use assistant text as an issue request or recipient.
+            source = last.get("content") or ""
+            if re.search(r"\d\s*(%|퍼센트)|정률",source) or not source:
+                return result("정액 할인 금액과 최소 결제액을 확인해 주세요. 아직 발급하지 않았습니다.")
+            amounts = fields(source,date.today(),quotes=quotes)
+            offer = dict(action="직전 추천 쿠폰",coupon_amount=amounts["discount_amount"])
+            if "minimum_payment_amount" in amounts:
+                offer["coupon_minimum"] = amounts["minimum_payment_amount"]
+            quotes = {}
+        else:
+            return result("직전 추천에서 사용할 정액 쿠폰을 하나로 확인하지 못했어요. 할인 금액과 최소 결제액을 알려 주세요.")
+    elif form is not None and "option_quote" in form:
         quote = form["option_quote"]
         if quote is not None and (not isinstance(quote,str) or not quote.strip() or quote not in message):
             raise ValueError("Invalid option excerpt")
@@ -199,6 +222,10 @@ def campaign_draft(message,history,account,store,*,form=None,request=None):
             row=context(account,store)
             values={key:offer[k] for key,k in (("discount_amount","coupon_amount"),("minimum_payment_amount","coupon_minimum")) if k in offer}
             values=fields(terms,datetime.now(ZoneInfo(row["timezone"])).date(),values,quotes=quotes)
+            if reference:
+                label = f"{values['discount_amount']:,}원 할인 쿠폰"
+                values.setdefault("name",label)
+                values.setdefault("title",label)
             return result("선택한 제안 · "+offer["action"]+"\n금액과 적용 기간을 확인해 주세요. 아직 생성·발급되지 않았습니다.",
                 [dict(kind="campaign_input",store_name=row["name"],coupon=True,fields=values)])
     row=context(account,store)

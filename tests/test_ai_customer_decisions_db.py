@@ -534,10 +534,28 @@ class CustomerDecisionsDB(TestCase):
             body=kw["json"]
             self.assertIn(workflow.FORM,{t["name"] for t in body["tools"]})
             self.assertIn(body.get("tool_choice"),(None,"auto"))
-            args=dict(operation=next(choices),coupon=True,analyze=False)
+            choice=next(choices)
+            args=choice if isinstance(choice,dict) else dict(operation=choice,coupon=True,analyze=False)
             out=dict(type="function_call",call_id="draft",name=workflow.FORM,arguments=json.dumps(args))
             return httpx.Response(200,request=httpx.Request("POST",url),json={"status":"completed","output":[out]})
         return patch.object(client_type,"post",choose)
+
+    @openai_areas("benefit")
+    def test_prepare_previous_coupon_from_saved_answer(self):
+        self.staff_owner()
+        session=self.client.post("/ai/sessions",json=dict(mode="merchant",store_id=str(self.store),request_key=str(uuid4()))).json()["id"]
+        path=f"/ai/sessions/{session}/messages"
+        with patch("eatlog_api.domains.ai.sessions.respond",return_value={
+                "answer":"2만원 이상 결제 시 3천원 할인 쿠폰을 추천합니다.","tools_used":[]}):
+            first=self.client.post(path,json=dict(message="적합한 쿠폰을 추천해줘",request_key=str(uuid4())))
+            self.assertEqual(first.status_code,201,first.text)
+        with self.campaign_choices(dict(operation="new",coupon=True,analyze=False,terms_quote=None,
+                recommendation_ref="추천한 쿠폰",option_quote=None,discount_quote="3천원",minimum_quote="2만원")):
+            second=self.client.post(path,json=dict(message="추천한 쿠폰을 발급할 수 있게 준비해줘",request_key=str(uuid4())))
+        self.assertEqual(second.status_code,201,second.text)
+        self.assertFalse(second.json()["confirmations"])
+        draft=second.json()["read_views"][0]["fields"]
+        self.assertEqual((draft["discount_amount"],draft["minimum_payment_amount"]),(3000,20000))
 
     @openai_areas("benefit", "sales")
     def test_campaign_terms_form_and_months(self):

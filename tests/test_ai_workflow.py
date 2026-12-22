@@ -21,6 +21,28 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 workflow.campaign_draft("2안으로 준비",history,None,None,form=form)
 
+    @patch.object(workflow,"context",return_value=dict(name="가상",timezone="Asia/Seoul"))
+    def test_last_recommendation_only_prepares_form(self,context):
+        form=dict(operation="new",coupon=True,analyze=False,terms_quote=None,option_quote=None,
+                  recommendation_ref="추천한 쿠폰",discount_quote=None,minimum_quote=None)
+        def prepare(last,**kwargs):
+            return workflow.campaign_draft("추천한 쿠폰을 발급할 수 있게 준비해줘",
+                [dict(role="assistant",**last)],None,None,form={**form,**kwargs})
+        option=dict(action="재방문",coupon_amount=3000,coupon_minimum=20000)
+        card=dict(kind="decision_options",selected_index=2,options=[dict(action="다른 안"),option])
+        result=prepare(dict(read_views=[card]))
+        self.assertFalse(result["confirmations"])
+        fields=result["read_views"][0]["fields"]
+        self.assertEqual(fields["discount_amount"],3000)
+        self.assertEqual(fields["minimum_payment_amount"],20000)
+        option["blocked"]=True
+        self.assertFalse(prepare(dict(read_views=[card]))["read_views"])
+        last=dict(content="2만원 이상 3천원 할인 쿠폰을 추천합니다.")
+        self.assertEqual(prepare(last,discount_quote="3천원",minimum_quote="2만원")["read_views"][0]["fields"],fields)
+        with self.assertRaises(workflow.UnverifiedAmount):
+            prepare(last,discount_quote="9천원")
+        self.assertFalse(prepare(dict(content="30% 할인"))["read_views"])
+
     def test_mixed_form_uses_only_model_bound_terms(self):
         message = "매출 30% 성장하려면 어떨까? 2만원 이상 3천원 할인 쿠폰도 준비해줘"
         form = dict(operation="new", coupon=True, analyze=True, terms_quote="2만원 이상 3천원 할인")

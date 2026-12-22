@@ -146,37 +146,99 @@ def crm_display_names(conn, account_id, store_id, ids):
     return {str(row["id"]): (row["display_name"] or "").strip() for row in rows}
 
 
-def distinguish_names(conn, account_id, store_id, names):
-    """Authorized UI only. Retrieve just four digits for verified homonyms."""
-    from collections import Counter
+def display_phones(conn, account_id, store_id, messages):
+    """Enrich UI copies only, after persistence. Never match customers by name."""
     import psycopg
     from ...store_memberships import phone_key
-    labels = {k:"".join(v.split()).casefold() for k,v in names.items() if v}
-    counts = Counter(labels.values())
-    ids = [UUID(k) for k,v in labels.items() if counts[v] > 1]
-    if not ids:
-        return names
-    authorize(conn,account_id,store_id,"crm.customers.read")
+
+    fields = {
+        "store_customer": ("data", "customer_ref", "crm"),
+        "store_customers": ("data", "customer_ref", "crm"),
+        "store_customer_name_candidates": ("candidates", "customer_ref", "crm"),
+        "store_today_reservation_people": ("reservations", "reservation_id", "reservation"),
+        "store_reservations": ("data", "reservation_id", "reservation"),
+        "store_reservation": ("data", "reservation_id", "reservation"),
+        "store_active_waitlist": ("entries", "entry_id", "waitlist"),
+        "store_waitlist": ("data", "entry_id", "waitlist"),
+        "store_waitlist_entry": ("data", "entry_id", "waitlist"),
+        "store_field_customer_candidates": ("candidates", "record_id", None),
+        "store_booking_status_list": ("records", "record_id", None),
+    }
+    targets = {"crm": {}, "reservation": {}, "waitlist": {}}
+    for message in messages:
+        for index, view in enumerate(message.get("read_views") or []):
+            if view.get("kind") not in fields:
+                continue
+            field, key, source = fields[view["kind"]]
+            data = view.get(field)
+            if not isinstance(data, (dict, list)):
+                continue
+            rows = [dict(row) for row in data] if isinstance(data, list) else [dict(data)]
+            message["read_views"][index] = {**view, field: rows if isinstance(data, list) else rows[0]}
+            for row in rows:
+                row.pop("display_phone", None)
+                kind = source or row.get("kind") or view.get("booking_kind")
+                if not source and kind not in ("reservation", "waitlist"):
+                    continue
+                try:
+                    ref = UUID(str(row.get(key)))
+                except ValueError:
+                    continue
+                targets[kind].setdefault(ref, []).append(row)
+
+    def show(rows, number):
+        if number and re.fullmatch(r"[+0-9() .-]+", number) and 7 <= len(re.sub(r"\D", "", number)) <= 15:
+            for row in rows:
+                row["display_phone"] = number
+
+    crm = targets["crm"]
+    if targets["reservation"] or targets["waitlist"]:
+        authorize(conn, account_id, store_id, "reservations.manage")
+        records = conn.execute("""
+            SELECT 'reservation' AS kind,r.id,r.contact_phone_snapshot AS phone,
+                   r.store_customer_id AS customer_id,r.booked_by_account_id AS account_id
+              FROM reservations r WHERE r.store_id=%s AND r.id=ANY(%s)
+            UNION ALL
+            SELECT 'waitlist',w.id,NULL,w.store_customer_id,w.requested_by_account_id
+              FROM waitlist_entries w WHERE w.store_id=%s AND w.id=ANY(%s)
+        """, (store_id,list(targets["reservation"]),store_id,list(targets["waitlist"]))).fetchall()
+        by_account = {}
+        for record in records:
+            rows = targets[record["kind"]][record["id"]]
+            if (record["phone"] or "").strip():
+                show(rows,record["phone"].strip())
+            elif record["customer_id"]:
+                crm.setdefault(record["customer_id"], []).extend(rows)
+            elif record["account_id"]:
+                by_account.setdefault(record["account_id"], []).extend(rows)
+        if by_account:
+            matches = conn.execute("""SELECT current_account_id,(array_agg(id))[1] AS id
+                FROM store_customers WHERE store_id=%s AND current_account_id=ANY(%s)
+                  AND status='active' GROUP BY current_account_id HAVING count(*)=1""",
+                (store_id,list(by_account))).fetchall()
+            for match in matches:
+                crm.setdefault(match["id"], []).extend(by_account[match["current_account_id"]])
+    if not crm:
+        return
     try:
+        authorize(conn, account_id, store_id, "crm.customers.read")
         key = phone_key()
-    except HTTPException:
-        return names
+    except HTTPException as exc:
+        if exc.status_code not in (403,503):
+            raise
+        return
     try:
         with conn.transaction():
-            rows = conn.execute("""SELECT sc.id,right(pgp_sym_decrypt(sc.phone_cipher::bytea,%s),4) AS suffix
+            phones = conn.execute("""SELECT sc.id,pgp_sym_decrypt(sc.phone_cipher::bytea,%s) AS phone
                 FROM store_customers sc JOIN store_memberships sm
                 ON (sm.store_id,sm.store_customer_id)=(sc.store_id,sc.id)
                 WHERE sc.store_id=%s AND sc.id=ANY(%s) AND sc.phone_verified_at IS NOT NULL
                   AND sc.phone_cipher IS NOT NULL AND sc.status='active' AND sm.status='active'""",
-                (key,store_id,ids)).fetchall()
-    except psycopg.Error:
-        return names
-    result = dict(names)
-    for row in rows:
-        ref = str(row["id"])
-        if re.fullmatch("[0-9]{4}",row["suffix"] or ""):
-            result[ref] = f"{names[ref]} · 끝 {row['suffix']}"
-    return result
+                (key,store_id,list(crm))).fetchall()
+    except (psycopg.errors.ExternalRoutineInvocationException, psycopg.errors.ExternalRoutineException, psycopg.DataError):
+        return
+    for row in phones:
+        show(crm[row["id"]],row["phone"])
 
 
 def customer_card_labels(account_id, store_id, kind: str, record_ids: list[str]):
@@ -187,7 +249,6 @@ def customer_card_labels(account_id, store_id, kind: str, record_ids: list[str])
     with auth.connection() as conn, conn.transaction():
         if kind == "crm":
             labels = crm_display_names(conn, account_id, store_id, ids)
-            labels = distinguish_names(conn,account_id,store_id,labels)
             return {key: value or "익명 고객" for key, value in labels.items()}
         else:
             authorize(conn, account_id, store_id, "reservations.manage")

@@ -178,7 +178,8 @@ def list_sessions(account: Annotated[dict, Depends(auth.current_account)]):
 
 
 @router.get("/{session_id}/messages")
-def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)]):
+def list_messages(session_id: UUID, account: Annotated[dict, Depends(auth.current_account)], response: Response):
+    response.headers["Cache-Control"] = "no-store"
     with auth.connection() as conn, conn.transaction():
         return visible_history(conn, session_id, account)
 
@@ -187,7 +188,8 @@ def _crm_display(conn, account_id, session, messages):
     """Resolve current CRM labels only for the authorized display, never model or report input."""
     if session["mode"] != "merchant":
         return
-    from .merchant.extra_reads import crm_display_names
+    from .merchant.extra_reads import crm_display_names, display_phones
+    display_phones(conn, account_id, session["store_id"], messages)
 
     cards = []
     staff = None
@@ -225,9 +227,6 @@ def _crm_display(conn, account_id, session, messages):
     for message, index, refs in cards:
         views = message["read_views"]
         labels = {key: names[key] or "이름 미등록" for key in refs if key in names}
-        if views[index]["kind"] == "store_customer_name_candidates":
-            from .merchant.extra_reads import distinguish_names
-            labels = distinguish_names(conn,account_id,session["store_id"],labels)
         views[index] = {**views[index], "display_labels": labels}
         view = views[index]
         field = "answer" if "answer" in message else "content"
@@ -244,10 +243,8 @@ def _crm_display(conn, account_id, session, messages):
             for v in views
         ) == 1:
             message[field] = message[field].replace("해당 고객", name + " 고객", 1)
-        elif selected:
-            count = view["data"].get("visit_count")
-            message[field] = (f"{name} 고객의 확인된 방문은 {count}회입니다."
-                              if isinstance(count, int) else f"{name} 고객의 상세 정보와 방문 이력입니다.")
+        elif selected and sum(v.get("kind") == "store_customer" for v in views) == 1:
+            message[field] = f"{name} 고객\n\n{message[field]}"
 
 
 def _report_turn(raw, used):
@@ -372,7 +369,10 @@ def read_page(session_id: UUID, account: Annotated[dict, Depends(auth.current_ac
     if data.kind in ("store_menu_settings", "store_pos_menu") and data.query:
         view["page_query"] = data.query
     response.headers["Cache-Control"] = "no-store"
-    return read_views.attach_customer_labels(view, account["id"], session["store_id"])
+    page = {"read_views": [read_views.attach_customer_labels(view, account["id"], session["store_id"])]}
+    with auth.connection() as conn, conn.transaction():
+        _crm_display(conn, account["id"], session, [page])
+    return page["read_views"][0]
 
 
 @router.get("/{session_id}/phone-availability")
@@ -409,6 +409,34 @@ def request_digest(data: NewMessage) -> str:
     serialized = json.dumps(data.model_dump(mode="json", exclude=excluded),
                             sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _crm_reference(conn, account_id, store_id, message, screen, scan):
+    """Resolve only an explicit, unambiguous CRM name locally before redaction."""
+    from .privacy import canonical_text
+    from ..store_visit_writes import authorize
+    text = canonical_text(message)
+    hits = scan.spans(text)
+    if len(hits) != 1 or getattr(screen, "selected_booking_ref", None):
+        return None
+    start, end = hits[0]
+    role = re.match(r"\s*(?:고객|회원)님?", text[end:])
+    if not role or (start and text[start-1].isalnum()):
+        return None
+    authorize(conn, account_id, store_id, "crm.customers.read")
+    matches = conn.execute("""
+        SELECT sc.id FROM store_customers sc
+        WHERE sc.store_id=%s AND regexp_replace(sc.display_name,'\\s+','','g')=%s
+          AND (sc.current_account_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM store_memberships sm WHERE sm.store_id=sc.store_id
+              AND sm.store_customer_id=sc.id AND sm.status='active'))
+        LIMIT 2""", (store_id, "".join(text[start:end].split()))).fetchall()
+    if len(matches) != 1:
+        return None
+    ref = matches[0]["id"]
+    context = screen or ScreenContext(page="crm_customers")
+    return (text[:start] + "선택한 고객" + text[end + role.end():],
+            context.model_copy(update={"selected_customer_ref": ref}))
 
 
 def _waitlist_call_reference(conn, account_id, store_id, message, views, context):
@@ -487,7 +515,9 @@ def _reservation_reference(conn, account_id, store_id, message, views):
 
 @router.post("/{session_id}/messages", status_code=201)
 def send_message(session_id: UUID, data: NewMessage,
-                 account: Annotated[dict, Depends(auth.current_account)]):
+                 account: Annotated[dict, Depends(auth.current_account)], response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
     digest = request_digest(data)
     # Commit expiry before replay can raise an HTTP error. A late worker may
     # publish results only after rechecking its pending turn under lock.
@@ -588,6 +618,11 @@ def send_message(session_id: UUID, data: NewMessage,
                     data = data.model_copy(update={"message":resolved[0], "screen_context":resolved[1]})
             scan = contacts.prepare(conn, account["id"], session["store_id"],
                                      [data.message, *(row["content"] for row in history_rows)])
+            if not file_command and not reservation_reference:
+                resolved = _crm_reference(conn, account["id"], session["store_id"],
+                                          data.message, data.screen_context, scan)
+                if resolved:
+                    data = data.model_copy(update={"message": resolved[0], "screen_context": resolved[1]})
             with contacts.scope(scan):
                 check_merchant_input(data.message, previous_views=previous_views)
         # Capture the editable proposal before superseding it under the same session lock.

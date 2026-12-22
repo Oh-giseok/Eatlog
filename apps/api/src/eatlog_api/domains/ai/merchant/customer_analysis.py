@@ -99,6 +99,28 @@ def payment_menu_analysis(account_id: UUID, store_id: UUID, customer_id: UUID):
                                 AND o.status <> 'cancelled' AND i.status <> 'cancelled'
                               GROUP BY i.name_snapshot ORDER BY quantity DESC,i.name_snapshot LIMIT 10""",
                              (customer_id, store_id)).fetchall()
+        # A payment identifies the payer, not who ate each item. Only report
+        # whole, exclusively attributed orders as a separate fallback.
+        paid_menus = []
+        if payments and not menus:
+            paid_menus = conn.execute("""
+                WITH eligible AS (
+                    SELECT DISTINCT p.order_id, p.store_id
+                    FROM payments p
+                    JOIN sales_orders o ON (o.id,o.store_id)=(p.order_id,p.store_id)
+                    WHERE p.store_id=%s AND p.id=ANY(%s) AND o.status='paid'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM payments other
+                          WHERE (other.store_id,other.order_id)=(p.store_id,p.order_id)
+                            AND other.status='paid' AND NOT (other.id=ANY(%s)))
+                )
+                SELECT i.name_snapshot AS name, sum(i.quantity) AS quantity,
+                       count(DISTINCT i.order_id) AS order_count
+                FROM eligible e JOIN sales_order_items i USING (store_id,order_id)
+                WHERE i.status <> 'cancelled'
+                GROUP BY i.name_snapshot ORDER BY quantity DESC, name LIMIT 10
+            """, (store_id, [p["id"] for p in payments if p["amount"] > p["refund_amount"]],
+                  [p["id"] for p in payments])).fetchall()
     totals = defaultdict(lambda: {"gross": Decimal(0), "refund": Decimal(0), "visits": set(), "payments": 0})
     for row in payments:
         item = totals[row["currency"]]
@@ -121,8 +143,11 @@ def payment_menu_analysis(account_id: UUID, store_id: UUID, customer_id: UUID):
                                  "refund_amount": str(row["refund_amount"]),
                                  "remaining_amount": str(row["amount"] - row["refund_amount"]),
                                  "paid_at": row["paid_at"].isoformat()} for row in payments[:10]],
+            "paid_order_menus": [{"name": m["name"], "quantity": str(m["quantity"]),
+                                  "order_count": int(m["order_count"])} for m in paid_menus],
             "attributed_menus": [{"name": row["name_snapshot"], "quantity": str(row["quantity"]),
                                   "order_count": int(row["order_count"]),
                                   "last_ordered_at": row["last_ordered_at"].isoformat()}
                                  for row in menus],
-            "basis": "explicit_payment_and_item_attribution; no_team_spend_or_refund_menu_allocation"}
+            "basis": ("paid_order_menus_include_companions_not_personal_preferences; no_refund_menu_allocation"
+                      if paid_menus else "explicit_payment_and_item_attribution; no_team_spend_or_refund_menu_allocation")}

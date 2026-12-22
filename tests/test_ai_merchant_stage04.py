@@ -69,8 +69,29 @@ class MerchantStage04Reads(unittest.TestCase):
                     (id,store_id,store_customer_id,phone_lookup_hash,registered_by_account_id)
                     VALUES (%s,%s,%s,%s,%s)""",(uuid4(),self.store,uid,uuid4().hex*2,self.owner))
         with patch.dict(os.environ,EATLOG_PERSON_KEY_SECRET=key):
-            names = extra_reads.distinguish_names(self.conn,self.owner,self.store,{str(k):"Synthetic" for k in ids})
-            self.assertEqual(list(names.values()),["Synthetic · 끝 1230","Synthetic · 끝 1231","Synthetic"])
+            from eatlog_api.domains.ai import sessions
+            roster = dict(kind="store_customers", data=[dict(customer_ref=str(uid)) for uid in ids])
+            detail = dict(kind="store_customer",data=dict(customer_ref=str(ids[0])))
+            candidates = dict(kind="store_customer_name_candidates",candidates=[dict(customer_ref=str(ids[1]))])
+            message = dict(read_views=[roster,detail,candidates])
+            sessions._crm_display(self.conn,self.owner,dict(mode="merchant",store_id=self.store),[message])
+            visible, single, found = message["read_views"]
+            self.assertEqual([row.get("display_phone") for row in visible["data"]],["01000001230","01000001231",None])
+            self.assertEqual(single["data"]["display_phone"],"01000001230")
+            self.assertEqual(found["candidates"][0]["display_phone"],"01000001231")
+            self.assertNotIn("0100000",repr([roster,detail,candidates]))
+            self.assertNotIn("0100000",repr(ModelBoundary().minimize(visible)))
+            self.assertNotIn("display_labels",roster)
+            self.waitlist("waiting",1)
+            self.conn.execute("UPDATE waitlist_entries SET store_customer_id=%s WHERE store_id=%s",(ids[0],self.store))
+            entry=self.conn.execute("SELECT id FROM waitlist_entries WHERE store_id=%s",(self.store,)).fetchone()["id"]
+            queue=dict(kind="store_active_waitlist",entries=[dict(entry_id=str(entry))])
+            page=dict(read_views=[queue])
+            extra_reads.display_phones(self.conn,self.owner,self.store,[page])
+            self.assertEqual(page["read_views"][0]["entries"][0]["display_phone"],"01000001230")
+            self.assertNotIn("display_phone",repr(queue))
+            with self.assertRaises(HTTPException):
+                extra_reads.display_phones(self.conn,self.denied,self.store,[dict(read_views=[queue])])
         for i, uid in enumerate([*ids,None,ids[0],ids[1]]):
             vid = uuid4()
             at = self.at + timedelta(minutes=i,days=int(i==5))
@@ -262,6 +283,11 @@ class MerchantStage04Reads(unittest.TestCase):
         result = reservation_reads.today_reservation_people(self.owner, self.store, "not_admitted")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["reservations"][0]["customer_label"], "현장 손님")
+        self.conn.execute("UPDATE reservations SET contact_phone_snapshot='01000001234' WHERE store_id=%s",(self.store,))
+        page=dict(read_views=[dict(kind="store_today_reservation_people",reservations=result["reservations"])])
+        extra_reads.display_phones(self.conn,self.owner,self.store,[page])
+        self.assertEqual(page["read_views"][0]["reservations"][0]["display_phone"],"01000001234")
+        self.assertNotIn("display_phone",repr(result))
         self.assertNotIn("customer_label", repr(ModelBoundary().minimize(result)))
         with self.assertRaises(HTTPException):
             reservation_reads.today_reservation_people(self.denied, self.store, "all")
@@ -572,6 +598,9 @@ class MerchantStage04Reads(unittest.TestCase):
         self.conn.execute("""INSERT INTO payment_customer_attributions
             (payment_id,order_id,store_id,visit_id,visit_customer_id,confirmed_by_account_id,confirmed_at)
             VALUES (%s,%s,%s,%s,%s,%s,%s)""", (payment, order, self.store, visit, member, self.owner, self.at))
+        basket = customer_analysis.payment_menu_analysis(self.owner, self.store, customer)
+        self.assertEqual(basket["attributed_menus"], [])
+        self.assertEqual(basket["paid_order_menus"], [dict(name="국밥",quantity="2.000",order_count=1)])
         self.conn.execute("""INSERT INTO item_customer_attributions
             (id,store_id,visit_id,order_item_id,visit_customer_id,attributed_quantity,attribution_kind,confirmed_at)
             VALUES (%s,%s,%s,%s,%s,1,'personal',%s)""", (uuid4(), self.store, visit, item, member, self.at))
@@ -589,6 +618,7 @@ class MerchantStage04Reads(unittest.TestCase):
         self.assertIsNone(visits["average_interval_days"])
         self.assertEqual(bookings["reservation_count"], 0)
         self.assertEqual(money["payment_totals"][0]["remaining_amount"], "8000.00")
+        self.assertEqual(money["paid_order_menus"], [])
         self.assertEqual(money["attributed_menus"][0]["quantity"], "1.000")
         self.assertNotIn("Private reason", repr(money))
         with self.assertRaises(HTTPException):

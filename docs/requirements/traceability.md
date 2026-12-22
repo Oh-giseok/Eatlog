@@ -571,3 +571,7 @@ M16 매장 채팅 · agent.respond → jev.classify → merchant_routing.Plan. �
 **A03 안내 검증** 마이페이지에서 /auth/me의 available_stores 유무별 탈퇴 신청·취소 문구를 확인한다. accounts.withdrawal_due_at 처리에는 변경이 없다.
 
 **M16 경영 상담 및 쿠폰 미리보기** 매장 채팅에서 agent와 merchant_routing이 선택된 예약·CRM 참조에 맞는 도구를 제시하고 모델이 사용 여부를 결정한다. business_decision과 economic_analysis는 원문 수치와 손실·회수 조건을 검증하고 대안 카드에 비용 경고를 남긴다. workflow에서 미확인 금액으로 쿠폰을 준비하지 않는다. ai_turns, ai_messages 및 기존 승인·보고서 저장 구조를 유지한다. test_ai_merchant_routing, test_ai_decision_reassessment, test_ai_economic_analysis, test_ai_workflow, test_ai_customer_decisions_db에서 검증한다.
+
+**M16 고객별 상담** 매장 AI의 일반·스트리밍 메시지는 sessions에서 매장 내 등록 고객을 확인하고 동명이인은 목록 선택을 요구한다. customer_analysis는 payment_customer_attributions와 item_customer_attributions를 구분해 결제 주문의 메뉴와 개인 귀속 메뉴를 분리한다. workflow는 직전 추천을 편집 가능한 초안으로만 전달한다. test_ai_sessions_db, test_ai_merchant_stage04, test_ai_workflow에서 권한·귀속·발급 전 확인을 검증한다.
+
+**M16 매장 채팅 연락처** sessions와 merchant.extra_reads는 메시지 조회·응답·추가 페이지의 화면용 사본에서만 예약 접수 번호 또는 같은 매장에 연결된 활성 멤버십의 인증 번호를 표시한다. reservations, waitlist_entries, store_customers, store_memberships를 사용하며 test_ai_merchant_stage04에서 권한과 모델·저장 원본 분리를 확인한다.

@@ -284,7 +284,12 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
       if (result.session_id !== current.id || history.session.id !== current.id ||
         history.session.mode !== mode || history.session.store_id !== storeId) throw new AiApiError(403, 'AI_SESSION_SCOPE');
       const latest = history.messages[history.messages.length - 1]?.read_views ?? [];
-      if (latest.some(view => ['store_customers','store_customer_name_candidates'].includes(view.kind))) setSelectedCustomerRef(null);
+      if (mode === 'merchant') {
+        const selected = latest.find(view => ['store_customer','store_customer_visit_analysis',
+          'store_customer_booking_analysis','store_customer_payment_menu_analysis'].includes(view.kind) && customerSelection(view));
+        if (latest.some(view => ['store_customers','store_customer_name_candidates'].includes(view.kind))) setSelectedCustomerRef(null);
+        else if (selected) setSelectedCustomerRef(customerSelection(selected));
+      }
       setMessages(history.messages); setAttempt(null); setProgress([]); onTurnComplete?.();
       if (history.messages[history.messages.length-1]?.report_card?.kind === "saved") {
         window.dispatchEvent(new CustomEvent("eatlog:report-saved", {detail:current.id}));
@@ -418,7 +423,7 @@ export function AiChat({ mode, storeId = null, accountId, newChatRequest = 0, on
               ? '웨이팅은 자동으로 호출됩니다. 고객 이름 대신 대기번호로 상태를 확인해 주세요.'
               : messages.at(-1)?.read_views?.some(v => v.kind === 'store_today_reservation_people' || v.kind === 'store_reservations')
               ? '이름만으로 예약을 특정할 수 없어요. 위 목록에서 예약 시간과 인원을 확인하고 해당 예약을 선택해 주세요.'
-              : '개인정보 보호를 위해 전송을 보류했어요. 이름 대신 예약 목록이나 고객 목록에서 선택해 주세요.'}
+              : '이름만으로 고객을 확인할 수 없어요. 고객 목록에서 연락처나 최근 방문을 확인한 뒤 선택해 주세요.'}
           </div>
         </div>
       </div>}

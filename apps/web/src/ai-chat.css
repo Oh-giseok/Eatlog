@@ -120,13 +120,24 @@
     background: #fff;
 }
 
+.eatlog-ai-contact-phone {
+    font-size: 14px;
+    color: #526980;
+    font-variant-numeric: tabular-nums;
+    margin-block: 4px;
+}
+.eatlog-ai-contact-phone strong {
+    color: #112942;
+    white-space: nowrap;
+}
+
 .eatlog-ai-messages {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 22px 18px 18px;
-    scrollbar-width: thin;
+    scrollbar-width: auto;
     scrollbar-color: #c4d0dc transparent;
 }
 
@@ -140,7 +151,11 @@
 
 .eatlog-ai-messages::-webkit-scrollbar,
 .eatlog-ai-panel::-webkit-scrollbar {
-    width: 4px;
+    width: 7px;
+}
+
+.eatlog-ai-chat[data-ai-mode="merchant"] :is(.eatlog-ai-messages, .eatlog-ai-panel)::-webkit-scrollbar {
+    width: 9px;
 }
 
 .eatlog-ai-messages::-webkit-scrollbar-button,
@@ -152,8 +167,14 @@
 
 .eatlog-ai-messages::-webkit-scrollbar-thumb,
 .eatlog-ai-panel::-webkit-scrollbar-thumb {
-    background: #c4d0dc;
+    min-height: 44px;
+    background: #afbfce;
     border-radius: 8px;
+}
+
+.eatlog-ai-messages::-webkit-scrollbar-thumb:hover,
+.eatlog-ai-panel::-webkit-scrollbar-thumb:hover {
+    background: #768da5;
 }
 
 .eatlog-ai-row {
@@ -352,7 +373,7 @@
     background: #F7F9FB;
     max-height: min(44dvh, 320px);
     overflow-y: auto;
-    scrollbar-width: thin;
+    scrollbar-width: auto;
     scrollbar-color: #c4d0dc transparent;
 }
 

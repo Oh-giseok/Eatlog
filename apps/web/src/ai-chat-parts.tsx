@@ -114,7 +114,7 @@ const waitlistStatuses: Record<string, string> = {
   // placed: POS 주문이 들어왔지만 아직 결제 전인 상태
   open: '접수', resolved: '처리 완료', failed: '실패', paid: '결제 완료', placed: '주문 접수',
   refunded: '환불 완료', partially_refunded: '부분 환불',
-  waiting: '대기 중', admitted: '입장 완료',
+  waiting: '대기 중', admitted: '입장 완료', arrived: '입장',
   available: '가능', unavailable: '불가', used: '사용 완료',
   cancelled: '취소', no_show: '노쇼', call_expired: '호출 만료',
 };
@@ -502,7 +502,21 @@ function ExternalReferences({data}: Pick<AiReadView, 'data' | 'scope'>) {
 }
 
 export function MerchantResults({views,render}:{views:AiReadView[];render:(v:AiReadView,i:number,views:AiReadView[])=>React.ReactNode}) {
-  const unique=[...new Map(views.map(v=>[JSON.stringify(v),v])).values()];
+  const distinct = [...new Map(views.map(v => [JSON.stringify(v), v])).values()];
+  // Only fold the same customer's all-time analysis into their profile.
+  const folded = new Set<AiReadView>();
+  const unique = distinct.map(view => {
+    if (view.kind !== 'store_customer') return view;
+    const ref = (view.data as {customer_ref?: string} | undefined)?.customer_ref;
+    if (!ref) return view;
+    const analyses = distinct.filter(candidate => {
+      const row = candidate as Record<string, unknown>;
+      return candidate.kind === 'store_customer_visit_analysis' && row.customer_ref === ref && !row.period;
+    });
+    if (analyses.length !== 1) return view;
+    folded.add(analyses[0]);
+    return { ...view, visitAnalysis: analyses[0] };
+  }).filter(view => !folded.has(view));
   const main:React.ReactNode[]=[], more:React.ReactNode[]=[], payments:React.ReactNode[]=[];
   const decisions:React.ReactNode[]=[];
   const advisory=unique.some(v=>v.kind==='decision_options');
@@ -522,6 +536,19 @@ export function MerchantResults({views,render}:{views:AiReadView[];render:(v:AiR
     {main}
     {more.length>0 && <details className="eatlog-ai-more-result"><summary>{advisory?'매장 데이터 상세 보기':payments.length?'시간대별 주문 및 방문 비교':'추가 조회 결과'} · {more.length}건</summary>{more}</details>}
   </div>;
+}
+
+function VisitFacts({report}: {report: Record<string, unknown>}) {
+  return <><div className="eatlog-ai-facts">{report.cancelled_count != null && <><Fact label="실제 입장" value={String(report.attended_count)+'건'} /><Fact label="취소" value={String(report.cancelled_count)+'건'} /></>}<Fact label="방문 기록(취소 포함)" value={`${report.visit_count}건`} /><Fact label="최초 방문" value={displayDate(report.first_visit)} /><Fact label="최근 방문" value={displayDate(report.last_visit)} /><Fact label="평균 방문 간격" value={report.average_interval_days == null ? '계산 불가' : `${report.average_interval_days}일 (${report.interval_sample}간격)`} /><Fact label="기간 중 최근 30일 입장" value={`${report.visits_last_30_days}건`} /></div><small>주요 요일 {Array.isArray(report.weekday_names) ? report.weekday_names.join(', ') || '표본 없음' : Array.isArray(report.top_weekdays) ? report.top_weekdays.join(', ') : '표본 없음'} · 주요 시간 {Array.isArray(report.top_hours) ? report.top_hours.join(', ') : '표본 없음'}시 · {displayZone(report.timezone)}</small></>;
+}
+
+function ContactPhone({row}: {row: Record<string, unknown>}) {
+  const phone = typeof row.display_phone === 'string' ? row.display_phone.trim() : '';
+  const digits = phone.replace(/[^0-9]/g, '');
+  const display = /^0\d{8,10}$/.test(digits)
+    ? digits.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3')
+    : phone;
+  return <div className="eatlog-ai-contact-phone">연락처 <strong>{display || '미등록'}</strong></div>;
 }
 
 function CrmDisplayName({labels, customer}: {labels: unknown; customer: Record<string, unknown>}) {
@@ -654,6 +681,7 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
       loadPage={pageFor(view.kind, 'reservations', { scope: String(report.scope ?? 'all') })}
       renderItem={item => <div className="eatlog-ai-read-entry">
         <div className="eatlog-ai-person-result-foot"><strong>{String(item.customer_label ?? '익명 고객')}</strong><StatusBadge value={item.status} /></div>
+        <ContactPhone row={item} />
         <div className="eatlog-ai-person-result-foot"><span>{displayCompactDate(item.scheduled_start, String(report.timezone ?? 'Asia/Seoul'))} · {String(item.party_size)}명</span>
           {selectReservation(item.reservation_id)}</div>
       </div>} />
@@ -673,6 +701,7 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
       loadPage={pageFor(view.kind, 'entries', {status})}
       renderItem={item => <div className="eatlog-ai-queue-entry">
         <div className="eatlog-ai-queue-line"><strong>{String(item.queue_number ?? '—')}번 · {String(item.customer_label ?? '익명 고객')} · {String(item.party_size ?? '—')}명</strong><StatusBadge value={item.status} /></div>
+        <ContactPhone row={item} />
         <div className="eatlog-ai-queue-body">
           <dl>
             <div><dt>이용일</dt><dd>{calendarDate(item.service_date)}</dd></div>
@@ -703,6 +732,7 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
         loadPage={typeof report.page_query === 'string' ? pageFor(view.kind, 'candidates', { name: report.page_query }) : undefined}
         renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-person-result">
         <div className="eatlog-ai-person-result-head"><strong>{String(item.ui_label ?? '익명 고객')}</strong><StatusBadge value={item.status} /></div>
+        <ContactPhone row={item} />
         <div className="eatlog-ai-person-result-meta">{item.kind === 'reservation' ? '예약' : '웨이팅'} · {String(item.party_size ?? '—')}명</div>
         <div className="eatlog-ai-person-result-foot"><time>{displayCompactDate(item.event_at)}</time>{onSelectBooking && typeof item.record_id === 'string' && (item.kind === 'reservation' || item.kind === 'waitlist') && <button type="button" className="eatlog-ai-read-link eatlog-ai-select-button" onClick={() => onSelectBooking(item.kind as 'reservation' | 'waitlist', item.record_id as string)}>선택</button>}</div>
       </div>} />
@@ -762,9 +792,9 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
       {currentPeriod.timezone && String(currentPeriod.timezone).toLowerCase() !== 'asia/seoul' ? <small>{displayZone(currentPeriod.timezone)}</small> : null}
     </section>;
   }
-  if (view.kind === 'store_booking_status_list') return <section className="eatlog-ai-read-card"><strong>{report.kind === 'reservation' ? '예약' : '웨이팅'} 상태별 목록</strong><small>{periodLabel} · 상태: {report.status_filter ? displayStatus(report.status_filter) : '전체'}</small>{listRows(report.records).length === 0 && <p>해당 조건의 기록이 없어요.</p>}<PagedItems items={listRows(report.records)} identity={item => String(item.record_id)} total={Number(report.total ?? 0)} moreResults={report.more_results === true}
-    loadPage={pageFor(view.kind, 'records', { booking_kind: report.kind === 'reservation' ? 'reservation' : 'waitlist', status: typeof report.status_filter === 'string' ? report.status_filter : undefined, start_date: String(period.start_date ?? ''), end_date: String(period.end_date ?? '') })}
-    renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><StatusBadge value={item.status} /><span>{String(item.party_size)}명 · {displayCompactDate(item.event_at)}</span></div>} /></section>;
+  if (view.kind === 'store_booking_status_list') return <section className="eatlog-ai-read-card"><strong>{report.booking_kind === 'reservation' ? '예약' : '웨이팅'} 상태별 목록</strong><small>{periodLabel} · 상태: {report.status_filter ? displayStatus(report.status_filter) : '전체'}</small>{listRows(report.records).length === 0 && <p>해당 조건의 기록이 없어요.</p>}<PagedItems items={listRows(report.records)} identity={item => String(item.record_id)} total={Number(report.total ?? 0)} moreResults={report.more_results === true}
+    loadPage={pageFor(view.kind, 'records', { booking_kind: report.booking_kind === 'reservation' ? 'reservation' : 'waitlist', status: typeof report.status_filter === 'string' ? report.status_filter : undefined, start_date: String(period.start_date ?? ''), end_date: String(period.end_date ?? '') })}
+    renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><StatusBadge value={item.status} /><ContactPhone row={item} /><span>{String(item.party_size)}명 · {displayCompactDate(item.event_at)}</span></div>} /></section>;
   if (view.kind === 'store_booking_name_candidates') return <section className="eatlog-ai-read-card"><strong>{report.kind === 'reservation' ? '예약' : '웨이팅'} 검색 결과</strong>{listRows(report.candidates).length ? <PagedItems items={listRows(report.candidates)} identity={item => String(item.record_id ?? item.entry_id ?? item.reservation_id)} moreResults={report.more_results === true} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><StatusBadge value={item.status} /><span>{String(item.party_size)}명 · {displayCompactDate(item.event_at)}</span></div>} /> : <p>일치하는 기록이 없어요.</p>}</section>;
   if (view.kind === 'store_unsettled_orders') return <section className="eatlog-ai-read-card"><strong>결제 미완료 POS 주문</strong><Fact label="주문" value={`${String(report.unsettled_count)}건`} /><small>{report.start_date ? `${report.start_date} ~ ${report.end_date} 주문 기준` : '현재 전체 주문 기준'} · 부분 결제 포함</small></section>;
   if (view.kind === 'store_phone_groups' || view.kind === 'store_anonymous_visits') {
@@ -813,15 +843,21 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
         loadPage={typeof report.page_query === 'string' ? pageFor(view.kind, 'candidates', { name: report.page_query }) : undefined}
         renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-person-result">
           <div className="eatlog-ai-person-result-head"><strong>{String(item.ui_label ?? '고객')}</strong><StatusBadge value={item.status} /></div>
+          <ContactPhone row={item} />
           <div className="eatlog-ai-person-result-meta">{roster ? '방문' : '방문 기록(취소 포함)'} {String(item.visit_count ?? 0)}회</div>
           <div className="eatlog-ai-person-result-foot"><time>최근 {displayCompactDate(item.last_visited_at)}</time>{onSelectCustomer && typeof item.customer_ref === 'string' && <button type="button" className="eatlog-ai-read-link eatlog-ai-select-button" onClick={() => onSelectCustomer(item.customer_ref as string)}>선택</button>}</div>
         </div>} />
     </section>;
   }
   if (view.kind === 'store_review_report') return <section className="eatlog-ai-read-card"><strong>공개 리뷰·답변 현황</strong><small>{periodLabel}</small><div className="eatlog-ai-facts"><Fact label="공개 리뷰" value={`${report.review_count}건`} /><Fact label="답변 완료" value={`${report.replied_count}건`} /><Fact label="미답변" value={`${report.unanswered_count}건`} /><Fact label="평균 별점" value={report.average_rating == null ? '계산 불가' : String(report.average_rating)} /></div><PagedItems items={listRows(report.reviews)} identity={item => String(item.review_ref ?? item.review_id ?? item.created_at)} moreResults={report.source_may_be_truncated === true} limitedMessage="리뷰 목록은 서버 조회 범위까지 표시합니다. 나머지는 리뷰 관리 화면에서 확인해 주세요." renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>평점 {String(item.rating)} · {item.reply_published ? '답변 완료' : '미답변'}</strong><span>{displayCompactDate(item.created_at)}</span>{Boolean(item.reply_published && object(item.store_reply).body) && <span>공개 답변: {String(object(item.store_reply).body)}</span>}</div>} /></section>;
-  if (view.kind === 'store_customer_visit_analysis') return <section className="eatlog-ai-read-card"><strong>선택 고객 방문 분석</strong><small>{report.period ? periodLabel : '전체 기간'}</small><div className="eatlog-ai-facts">{report.cancelled_count != null && <><Fact label="실제 입장" value={String(report.attended_count)+'건'} /><Fact label="취소" value={String(report.cancelled_count)+'건'} /></>}<Fact label="방문 기록(취소 포함)" value={`${report.visit_count}건`} /><Fact label="최초 방문" value={displayDate(report.first_visit)} /><Fact label="최근 방문" value={displayDate(report.last_visit)} /><Fact label="평균 방문 간격" value={report.average_interval_days == null ? '계산 불가' : `${report.average_interval_days}일 (${report.interval_sample}간격)`} /><Fact label="기간 중 최근 30일 입장" value={`${report.visits_last_30_days}건`} /></div><small>주요 요일 {Array.isArray(report.weekday_names) ? report.weekday_names.join(', ') || '표본 없음' : Array.isArray(report.top_weekdays) ? report.top_weekdays.join(', ') : '표본 없음'} · 주요 시간 {Array.isArray(report.top_hours) ? report.top_hours.join(', ') : '표본 없음'}시 · {displayZone(report.timezone)}</small><PagedItems items={Array.isArray(report.recent_visits) ? report.recent_visits : []} identity={date => String(date)} renderItem={date => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry">{displayCompactDate(date)}</div>} /><small>방문 기록에는 취소가 포함됩니다. 날짜·간격·시간대는 실제 입장 기준입니다.</small></section>;
+  if (view.kind === 'store_customer_visit_analysis') return <section className="eatlog-ai-read-card"><strong>선택 고객 방문 분석</strong><small>{report.period ? periodLabel : '전체 기간'}</small><VisitFacts report={report} /><PagedItems items={Array.isArray(report.recent_visits) ? report.recent_visits : []} identity={date => String(date)} renderItem={date => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry">{displayCompactDate(date)}</div>} /><small>방문 기록에는 취소가 포함됩니다. 날짜·간격·시간대는 실제 입장 기준입니다.</small></section>;
   if (view.kind === 'store_customer_booking_analysis') return <section className="eatlog-ai-read-card"><strong>선택 고객 예약·웨이팅</strong><div className="eatlog-ai-facts"><Fact label="명시 귀속 예약" value={`${report.reservation_count}건`} /><Fact label="명시 귀속 웨이팅" value={`${report.waitlist_count}건`} /></div><small>예약: {Object.entries(object(report.reservation_by_status)).map(([k, v]) => `${displayStatus(k)} ${v}건`).join(' · ') || '기록 없음'}</small><small>웨이팅: {Object.entries(object(report.waitlist_by_status)).map(([k, v]) => `${displayStatus(k)} ${v}건`).join(' · ') || '기록 없음'}</small></section>;
-  if (view.kind === 'store_customer_payment_menu_analysis') return <section className="eatlog-ai-read-card"><strong>선택 고객 귀속 결제·환불·메뉴</strong>{listRows(report.payment_totals).length ? <PagedItems items={listRows(report.payment_totals)} identity={item => String(item.currency)} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(item.currency)} · 결제 {formatAmount(item.gross_amount)} / 환불 {formatAmount(item.refund_amount)}</strong><span>잔액 {formatAmount(item.remaining_amount)} · 결제 방문 {String(item.paid_visit_count)}건 · 방문당 평균 {formatAmount(item.average_per_paid_visit)}</span></div>} /> : <p>명시 귀속 결제 기록이 없습니다. 실제 지출 0원을 뜻하지 않습니다.</p>}{listRows(report.attributed_menus).length ? <PagedItems items={listRows(report.attributed_menus)} identity={item => String(item.menu_ref ?? item.name)} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(item.name)} · 개인 귀속 {String(item.quantity).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')}개</strong><span>주문 {String(item.order_count)}건</span></div>} /> : <small>개인 귀속 주문 항목이 없어 선호 메뉴를 계산할 수 없습니다.</small>}<small>결제별 환불 후 잔액입니다. 팀 전체 결제나 메뉴별 환불액을 배분하지 않았습니다.</small></section>;
+  if (view.kind === 'store_customer_payment_menu_analysis') return <section className="eatlog-ai-read-card"><strong>선택 고객 귀속 결제·환불·메뉴</strong>{listRows(report.payment_totals).length ? <PagedItems items={listRows(report.payment_totals)} identity={item => String(item.currency)} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(item.currency)} · 결제 {formatAmount(item.gross_amount)} / 환불 {formatAmount(item.refund_amount)}</strong><span>잔액 {formatAmount(item.remaining_amount)} · 결제 방문 {String(item.paid_visit_count)}건 · 방문당 평균 {formatAmount(item.average_per_paid_visit)}</span></div>} /> : <p>명시 귀속 결제 기록이 없습니다. 실제 지출 0원을 뜻하지 않습니다.</p>}{listRows(report.attributed_menus).length ? <PagedItems items={listRows(report.attributed_menus)} identity={item => String(item.menu_ref ?? item.name)} renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(item.name)} · 개인 귀속 {String(item.quantity).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')}개</strong><span>주문 {String(item.order_count)}건</span></div>} /> : listRows(report.paid_order_menus).length ? <>
+    <strong>이 고객이 결제한 주문의 메뉴 순위</strong>
+    <small>동행인 메뉴가 포함될 수 있어 개인 선호도와 구분합니다.</small>
+    <PagedItems items={listRows(report.paid_order_menus)} identity={item => String(item.name)} renderItem={item =>
+      <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{String(item.name)} · {Number(item.quantity)}개</strong><span>주문 {String(item.order_count)}건</span></div>} />
+    </> : <small>개인에게 연결된 메뉴나 단독 결제한 주문의 메뉴 기록이 없습니다.</small>}<small>결제별 환불 후 잔액입니다. 팀 전체 결제나 메뉴별 환불액을 배분하지 않았습니다.</small></section>;
   if (view.kind === 'store_reviews') return <section className="eatlog-ai-read-card"><strong>매장 리뷰</strong>{listRows(report.reviews).length ? <PagedItems items={listRows(report.reviews)} identity={item => String(item.review_ref ?? item.review_id ?? item.created_at)} moreResults={report.more_results === true || report.source_may_be_truncated === true} limitedMessage="추가 리뷰는 리뷰 관리 화면에서 확인해 주세요." renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>평점 {String(item.rating)} · {displayStatus(item.status)}</strong><span>{displayCompactDate(item.created_at)}</span></div>} /> : <p>조회된 리뷰가 없어요.</p>}</section>;
   if (view.kind === 'store_complaint_summary') return <section className="eatlog-ai-read-card"><strong>불편 접수 상태</strong><div className="eatlog-ai-facts">{listRows(report.complaint_counts).map((item, i) => <Fact key={i} label={String(item.status)} value={`${item.count}건`} />)}</div>{listRows(report.complaint_counts).length === 0 && <p>접수 기록이 없어요.</p>}</section>;
   if (view.kind === 'store_complaints' || view.kind === 'store_complaint') {
@@ -829,7 +865,26 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
     return <section className="eatlog-ai-read-card"><strong>불편 접수 {view.kind === 'store_complaint' ? '상세' : '목록'}</strong>{items.filter(item => item.status).length ? <PagedItems items={items} identity={item => String(item.complaint_ref ?? item.complaint_id ?? item.created_at)} moreResults={report.more_results === true || report.source_may_be_truncated === true} limitedMessage="추가 접수는 문의 관리 화면에서 확인해 주세요." renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{displayStatus(item.status)}</strong><span>{displayCompactDate(item.created_at)}</span></div>} /> : <p>조회된 접수가 없어요.</p>}</section>;
   }
   if (view.kind === 'store_customer_attributed_payments') return <section className="eatlog-ai-read-card"><strong>고객별 명시적 귀속 결제</strong><div className="eatlog-ai-facts"><Fact label="환불 차감 후 귀속액" value={money(report.personal_payment_totals_by_currency)} /></div><small>귀속 기록이 없으면 실제 지출이 0원이라는 뜻이 아닙니다.</small></section>;
-  if (view.kind === 'store_customer') { const customer = object(view.data); return <section className="eatlog-ai-read-card"><strong>매장 고객 방문 이력</strong><CrmDisplayName labels={report.display_labels} customer={customer} /><div className="eatlog-ai-facts"><Fact label="상태" value={displayStatus(customer.status)} /><Fact label="확인된 방문" value={`${String(customer.visit_count ?? 0)}건`} /></div><PagedItems items={listRows(report.visits)} identity={item => String(item.visit_id ?? item.arrived_at)} moreResults={customer.more_visits === true} limitedMessage="추가 방문 이력은 CRM 화면에서 확인해 주세요." renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{displayCompactDate(item.arrived_at)}</strong><span>{visitChannel(item.entry_channel)} · {displayStatus(item.status)}</span></div>} /></section>; }
+  if (view.kind === 'store_customer') {
+    const customer = object(view.data);
+    return <section className="eatlog-ai-read-card">
+      <strong>고객 정보</strong>
+      <CrmDisplayName labels={report.display_labels} customer={customer} />
+      <ContactPhone row={customer} />
+      <div className="eatlog-ai-facts">
+        <Fact label="상태" value={displayStatus(customer.status)} />
+        <Fact label="방문 기록" value={String(customer.visit_count ?? 0) + '건'} />
+      </div>
+      <details>
+        <summary>방문 이력 보기</summary>
+        <PagedItems items={listRows(report.visits)} identity={item => String(item.visit_id ?? item.arrived_at)} moreResults={customer.more_visits === true} limitedMessage="추가 방문 이력은 CRM 화면에서 확인해 주세요." renderItem={item => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry"><strong>{displayCompactDate(item.arrived_at)}</strong><span>{visitChannel(item.entry_channel)} · {displayStatus(item.status)}</span></div>} />
+      </details>
+      {Boolean(report.visitAnalysis) && <details>
+        <summary>방문 분석 보기</summary>
+        <VisitFacts report={object(report.visitAnalysis)} />
+      </details>}
+    </section>;
+  }
   if ((view.kind === 'store_menu_settings' || view.kind === 'store_pos_menu') && view.menus) {
     return <section className="eatlog-ai-read-card"><strong>매장 메뉴와 판매 가격</strong>
       <div className="eatlog-ai-facts"><Fact label="판매 중인 메뉴" value={`${view.active_count ?? 0}개`} />
@@ -947,6 +1002,7 @@ export function MerchantReadView({ onQueueList, answer, formMessage, view, onSel
       moreResults={view.more_results === true || view.source_may_be_truncated === true} limitedMessage="추가 기록은 해당 관리 화면에서 확인해 주세요."
       renderItem={(row) => <div className="eatlog-ai-read-entry eatlog-ai-compact-entry">
         {Object.entries(row).filter(([key]) => key in fieldLabels).map(([key, value]) => <div key={key}><span>{fieldLabels[key]}</span><strong>{key === 'status' ? <StatusBadge value={value} /> : key === 'entry_channel' ? visitChannel(value) : value == null ? (key === 'table_label' ? '미배정' : '—') : key.endsWith('_at') || key.startsWith('scheduled_') ? displayCompactDate(value) : key === 'party_size' ? `${value}명` : key === 'wait_minutes' ? `${value}분` : String(value)}</strong></div>)}
+        {(isWaitlist || view.kind === 'store_reservations' || view.kind === 'store_reservation') && <ContactPhone row={row} />}
         {view.kind === 'store_reservations' && selectReservation(row.reservation_id)}
       </div>} />
     {view.scope && <small>{view.scope === 'service_date_from_server_yesterday' ? '어제 이후 접수' : view.scope === 'scheduled_start_from_last_seven_days' ? '최근 7일 이후 예약' : '제한된 조회 목록'}</small>}

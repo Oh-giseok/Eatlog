@@ -136,7 +136,10 @@ def _project_card(name, result):
             "store_refunds": ("period", "totals", "total", "offset", "refunds", "more_results", "basis"),
             "store_review_report": ("period", "review_count", "replied_count", "unanswered_count", "average_rating", "reviews", "source_may_be_truncated", "basis"),
         }[name]
-        return {"kind": name, "status": result["status"], **{key: result[key] for key in allowed if key in result}}
+        content = {key: result[key] for key in allowed if key in result}
+        if name == "store_booking_status_list":
+            content["booking_kind"] = content.pop("kind", None)
+        return {"kind": name, "status": result["status"], **content}
     if name in ("store_menu_settings", "store_pos_menu") and result.get("status") in ("ok", "no_results"):
         return {"kind": name, **{key: result[key] for key in
                 ("scope", "registered_count", "active_count", "inactive_count", "matched_count",

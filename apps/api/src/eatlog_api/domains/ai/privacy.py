@@ -14,7 +14,7 @@ UUID_PATTERN = re.compile(r'(?i)(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}
 PRIVATE_KEYS = {'email','phone','contact_phone','phone_cipher','phone_lookup_hash','contact_snapshot',
                 'contact_name_snapshot','account_id','current_account_id','booked_by_account_id',
                 'requested_by_account_id','author_account_id','body','note','token','password','api_key',
-                'customer_label','customer_labels','display_labels'}
+                'customer_label','customer_labels','display_labels','display_phone'}
 
 
 PRIVATE_KEYS.update({
