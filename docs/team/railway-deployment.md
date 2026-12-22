@@ -61,4 +61,14 @@
 | 2026-12-22 | Railway `giseok` 배포 (Dockerfile 빌드, 변수 입력 후 배포 전 마이그레이션) | ACTIVE |
 | 2026-12-22 | Railway 주소로 `GET /health`, `GET /auth/me`, 존재하지 않는 매장의 `GET /customer/stores/{id}/booking-policy` | 200, 401 `AUTH_REQUIRED`, 404 (DB 조회 응답) |
 | 2026-12-22 | Vercel Production(`giseok` 커밋 Promote) 경유 `GET /api/health`, `/api/auth/me`, `/api/customer/stores/{없는 id}/booking-policy`, `/` | 200, 401, 404, 200 |
-| — | OAuth 왕복, 볼륨·지역 설정, 가상 데이터 이관 | 미검증 |
+| 2026-12-22 | 로컬 DB를 `pg_dump -Fc --no-owner --no-privileges`로 덤프(`auth_sessions`·`auth_oauth_flows`·`auth_pending_social`·`auth_verification_tickets` 데이터 제외) 후 개인 Neon(direct 연결)에 `pg_restore --clean --if-exists --single-transaction` | 성공. 계정 4·매장 113·메뉴 1,386·이미지 기록 1,478·마이그레이션 50건이 로컬과 일치, 세션 0 |
+| 2026-12-22 | `EATLOG_PERSON_KEY_SECRET`을 로컬과 같은 값으로 설정 (복사한 인물 키 해시와 맞추기 위함) | 값 비교로 일치 확인 |
+| 2026-12-22 | `var/media`(menu·review, 2,956파일)를 `tar | railway ssh -- tar -x`로 볼륨 `/data/media`에 복사 | 파일별 SHA-256 2,956건 일치, Vercel 경유 대표 이미지 200 `image/webp` |
+| 2026-12-22 | Google·Naver `/api/auth/{provider}/start` | 307로 제공자 인증 화면 이동. 제공자 콘솔의 콜백 URI 등록 전이라 `redirect_uri_mismatch`(Google)·설정 오류(Naver) |
+| — | OAuth 콜백 왕복과 세션 유지, Kakao | 미검증 |
+
+## 참고
+
+- Railway CLI 5.91 기준 `railway.json`(Config as Code)은 사용 중단 예정이며 2027-01-01까지 동작한다고 안내된다. 이번 배포에서 Dockerfile 경로는 반영됐지만 `preDeployCommand`는 콘솔에 반영되지 않아 직접 입력했다. 전환 여부는 미정.
+- `railway ssh`는 Railway 계정에 등록한 SSH 공개 키가 필요하다(`railway ssh keys add`).
+- 로그인은 로컬 DB에서 이미 소셜 연결된 가상 계정만 가능하다. 공개 배포는 개발용 mock 본인확인이 꺼져 있어 신규 소셜 가입을 완료할 수 없다.
