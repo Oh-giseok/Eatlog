@@ -60,4 +60,5 @@
 | 2026-12-22 | `docker build -f apps/api/Dockerfile .` | 미실행 (로컬 Docker 데몬 꺼짐) |
 | 2026-12-22 | Railway `giseok` 배포 (Dockerfile 빌드, 변수 입력 후 배포 전 마이그레이션) | ACTIVE |
 | 2026-12-22 | Railway 주소로 `GET /health`, `GET /auth/me`, 존재하지 않는 매장의 `GET /customer/stores/{id}/booking-policy` | 200, 401 `AUTH_REQUIRED`, 404 (DB 조회 응답) |
-| — | Vercel rewrite 경유 호출, OAuth 왕복, 볼륨·지역 설정, 가상 데이터 이관 | 미검증 |
+| 2026-12-22 | Vercel Production(`giseok` 커밋 Promote) 경유 `GET /api/health`, `/api/auth/me`, `/api/customer/stores/{없는 id}/booking-policy`, `/` | 200, 401, 404, 200 |
+| — | OAuth 왕복, 볼륨·지역 설정, 가상 데이터 이관 | 미검증 |
