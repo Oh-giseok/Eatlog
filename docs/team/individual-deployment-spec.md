@@ -54,5 +54,5 @@ python scripts/copy_catalog_media.py --bucket eatlog-personal-media --apply
 
 - 개인 배포에서 얻은 주소·키·DB 암호는 Git, 카톡, 공개 문서에 넣지 않는다. 저장소에는 변수 이름과 예시값만 남긴다.
 - 개인 배포 문제는 사용한 코드 커밋, 환경 종류, 실패 단계와 **비밀값을 제거한** 오류 코드로 공유한다. 발표 환경의 설정 변경은 김동규·오기석의 담당 범위에 따른다.
-- 현재 저장소에서 Vercel rewrite 설정, 배포용 FastAPI Dockerfile, 개인·발표 환경의 실제 OAuth 왕복과 세션 유지 검증은 완료되지 않았다.
+- 현재 저장소에서 Vercel rewrite 설정, 개인·발표 환경의 실제 OAuth 왕복과 세션 유지 검증은 완료되지 않았다. 오기석 개인 배포용 Dockerfile·Railway 설정은 `giseok` 브랜치에 있으며 [Railway 개인 배포 절차](railway-deployment.md)를 따른다(배포 미검증).
 - 공개 배포에서 개발용 mock 본인확인을 켜지 않는다. 실제 본인확인 수단 없이 신규 소셜 가입을 시연하는 방법은 별도 결정이 필요하며, 위 기능 확인은 이미 연결된 가상 계정 로그인 기준이다.
