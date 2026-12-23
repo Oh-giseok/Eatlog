@@ -12,7 +12,7 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from .auth import connection, create_account, current_account, digest, set_session
+from .auth import connection, current_account, digest, set_session
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 PROVIDERS = {
@@ -138,7 +138,17 @@ def callback(provider: str, code: str | None = None, state: str | None = None, e
 class SocialSignup(BaseModel):
     display_name: str
     preferred_mode: str
-    verification_ticket: str
+
+
+def create_social_account(conn, *, display_name: str, preferred_mode: str, provider: str, subject: str):
+    """Create an account for a provider identity already verified by OAuth callback."""
+    account_id = uuid4()
+    conn.execute("INSERT INTO accounts(id,status,preferred_mode,display_name) VALUES (%s,'active',%s,%s)",
+                 (account_id, preferred_mode, display_name.strip()))
+    conn.execute("INSERT INTO account_profiles(id,account_id) VALUES (%s,%s)", (uuid4(), account_id))
+    conn.execute("INSERT INTO auth_identities(id,account_id,provider,provider_subject,verified_at) VALUES (%s,%s,%s,%s,now())",
+                 (uuid4(), account_id, provider, subject))
+    return account_id
 
 
 @router.post("/social/complete", status_code=201)
@@ -153,13 +163,11 @@ def social_complete(data: SocialSignup, response: Response,
             row = conn.execute("SELECT provider,provider_subject FROM auth_pending_social WHERE token_hash=%s AND consumed_at IS NULL AND expires_at>now() FOR UPDATE", (digest(pending),)).fetchone()
             if not row:
                 raise HTTPException(400, detail={"code": "INVALID_SOCIAL_SIGNUP"})
-            account_id = create_account(conn, ticket=data.verification_ticket, display_name=data.display_name,
-                                        preferred_mode=data.preferred_mode, provider=row["provider"], subject=row["provider_subject"], credential_hash=None)
+            account_id = create_social_account(conn, display_name=data.display_name,
+                                               preferred_mode=data.preferred_mode, provider=row["provider"], subject=row["provider_subject"])
             conn.execute("UPDATE auth_pending_social SET consumed_at=now() WHERE token_hash=%s", (digest(pending),))
             set_session(conn, response, account_id)
     except psycopg.errors.UniqueViolation as exc:
-        constraint = exc.diag.constraint_name
-        code = "PERSON_ALREADY_REGISTERED" if constraint in {"account_person_keys_key_scope_key_digest_key", "account_person_keys_mock_person_id_key"} else "IDENTITY_ALREADY_LINKED"
-        raise HTTPException(409, detail={"code": code}) from exc
+        raise HTTPException(409, detail={"code": "IDENTITY_ALREADY_LINKED"}) from exc
     response.delete_cookie(PENDING_COOKIE, path="/")
     return {"account_id": account_id}

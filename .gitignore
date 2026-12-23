@@ -27,3 +27,6 @@ eatlog_backup*
 *.sql
 !database/migrations/*.sql
 *.log
+
+.neon
+.vercel/

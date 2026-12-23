@@ -1,9 +1,10 @@
+import { PurposeChoices } from './visit-purposes';
 import { CrmNoticeBanner } from './crm-notice-banner';
 import React from 'react';
 import { MessageDialog } from './site-message';
 import { loadFloorElements, type FloorElement } from './floor-plan-elements';
 import { CrmEmptyState, CrmPageHeading, crmPagePadding, crmSearchAdornment } from './crm-page-ui';
-import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Paper, Stack, Switch, Tab, Tabs, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { settingsColors, settingsFont, settingsTheme } from './crm-settings-theme';
 import type { StoreAccess } from './auth-client';
@@ -24,7 +25,7 @@ const stepInfo: { id: Step; title: string; summary: string }[] = [
   { id: '1C', title: '메뉴·가격', summary: '이미지 · 판매 상태' },
   { id: '1D', title: '영업시간·예외', summary: '주간 영업 · 날짜 예외' },
   { id: '1E', title: '예약·웨이팅 정책', summary: '사용 여부 · 간격 · 유예시간' },
-  { id: '1F', title: '공개 준비', summary: '필수 설정 확인' },
+  { id: '1F', title: '매장 공개', summary: '필수 설정 확인 → 미리보기 → 매장 공개' },
 ];
 const readinessLabels: Record<string, string> = {
   basic_info: '매장명·주소·시간대', food_category: '음식 카테고리', active_tables: '활성 테이블',
@@ -177,6 +178,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const [exceptionSelection, setExceptionSelection] = React.useState<string | null>(null);
   const [publication, setPublication] = React.useState<'check' | 'preview' | 'complete'>('check');
   const [readyDialog, setReadyDialog] = React.useState(false);
+  const previousReadiness = React.useRef<StorePublicationReadiness | null>(null);
   const [feedback, setFeedback] = React.useState<Feedback | null>(null);
   const [leave, setLeave] = React.useState<(() => void) | null>(null);
   const editSnapshot = React.useRef<{ value: string; tables: DraftTable[]; elements: FloorElement[]; restore: () => void } | null>(null);
@@ -184,6 +186,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const [name, setName] = React.useState(store?.name ?? '');
   const [address, setAddress] = React.useState('');
   const [timezone, setTimezone] = React.useState('Asia/Seoul');
+  const [purposes, setPurposes] = React.useState<string[]>([]);
   const [foodCategory, setFoodCategory] = React.useState('');
   const [tables, setTables] = React.useState<DraftTable[]>([]);
   const [elements, setElements] = React.useState<FloorElement[]>([]);
@@ -208,12 +211,12 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const base = store ? `/stores/${encodeURIComponent(store.store_id)}` : '';
   const policyTimezone = settings?.timezone || 'Asia/Seoul';
   const editorValue = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) =>
-    JSON.stringify([name, address, timezone, foodCategory, tables, menuRows, week, exceptionRows, policyValue, elements]);
+    JSON.stringify([name, address, timezone, foodCategory, purposes, tables, menuRows, week, exceptionRows, policyValue, elements]);
   const dirty = editSnapshot.current !== null && editSnapshot.current.value !== editorValue();
   const beginEditing = () => startEditor();
   const startEditor = (policyValue = policy, menuRows = menus, exceptionRows = exceptions) => {
     editSnapshot.current = { value: editorValue(policyValue, menuRows, exceptionRows), tables, elements, restore: () => {
-      setName(name); setAddress(address); setTimezone(timezone); setFoodCategory(foodCategory); setTables(tables);
+      setName(name); setAddress(address); setTimezone(timezone); setFoodCategory(foodCategory); setPurposes(purposes); setTables(tables);
       setMenus(menus); setWeek(week); setExceptions(exceptions); setPolicy(policy); setElements(elements);
     } };
     setPolicy(policyValue); setMenus(menuRows); setExceptions(exceptionRows);
@@ -270,8 +273,12 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     const legacyElements = savedElements == null ? loadFloorElements(store.store_id) : [];
     setElements(savedElements ?? legacyElements);
     legacyElementsPending.current = savedElements == null && legacyElements.length > 0;
-    setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone); setFoodCategory(info.food_category ?? '');
+    setSettings(info); setName(info.name); setAddress(info.address); setTimezone(info.timezone); setFoodCategory(info.food_category ?? ''); setPurposes(info.visit_purposes ?? []);
     setPolicyState(policies); setReadiness(publication);
+    const previous = previousReadiness.current;
+    previousReadiness.current = publication;
+    setReadyDialog(previous?.store_id === store.store_id && !previous.ready &&
+      publication.ready && !publication.is_published && info.role_code === 'owner');
     onStoreNameChange?.(info.name);
     setPlan(currentPlan); setCanvasWidth(currentPlan?.canvas_width ?? 800); setCanvasHeight(currentPlan?.canvas_height ?? 500);
     setTables(resources.map((item, index) => {
@@ -322,7 +329,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
 
   const saveBasic = () => void perform(async () => {
     if (!name.trim() || !address.trim() || !timezone.trim() || !foodCategory) throw new Error('매장명·주소·시간대·음식 카테고리를 입력해 주세요.');
-    await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone, food_category: foodCategory }) });
+    await settingsRequest(`${base}/settings`, { method: 'PATCH', body: JSON.stringify({ name: name.trim(), address: address.trim(), timezone, food_category: foodCategory, visit_purposes: purposes }) });
   }, '기본 정보를 저장했습니다.');
 
   const saveRepresentativeImage = (file?: File) => {
@@ -530,8 +537,14 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
   const selectedMenu = menus.find((item) => item.localId === menuSelection);
   const title = active === '1F' && publication !== 'check' ? (publication === 'complete' ? '매장 공개 완료' : '매장 공개')
     : active === '1C' && selectedMenu ? `1C. 메뉴 ${selectedMenu.menu_item_id ? '수정' : '추가'}`
-    : `${active}. ${active === '1F' ? '초기 운영 준비' : heading}${active === '1F' || active === '1C' ? '' : editing && exceptionSelection === null ? ' 수정' : ' 조회'}`;
+    : `${active}. ${heading}${active === '1F' || active === '1C' ? '' : editing && exceptionSelection === null ? ' 수정' : ' 조회'}`;
   const canWrite = !busy && !loading && !previewOnly && Boolean(store);
+  const unpublishedOwner = settings?.role_code === 'owner' && readiness?.store_id === store?.store_id && readiness?.is_published === false;
+  const previewStore = () => {
+    setReadyDialog(false);
+    setActive('1F');
+    setPublication('preview');
+  };
   const cancel = () => requestLeave(() => {});
   const selectStep = (step: Step) => {
     if (step !== active) requestLeave(() => { setActive(step); setPublication('check'); });
@@ -556,6 +569,11 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
     <CrmPageHeading title={title} description={stage.summary}>
       {!editing && <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
         {readiness?.is_published && <Chip size="small" label="고객 공개 중" />}
+        {unpublishedOwner && <Chip size="small" label="고객 비공개" />}
+        {unpublishedOwner && active !== '1F' && <Button variant="contained" disabled={!canWrite}
+          onClick={() => readiness.ready ? previewStore() : selectStep('1F')}>
+          {readiness.ready ? '매장 공개 미리보기' : '공개 조건 확인'}
+        </Button>}
         <Button variant="outlined" disabled={!canWrite} onClick={() => void reload().catch((cause) => setError(String(cause)))}>서버에서 다시 조회</Button>
       </Stack>}
     </CrmPageHeading>
@@ -574,7 +592,7 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         '& .MuiTab-root.Mui-selected': { color: '#fff', bgcolor: settingsColors.navy, '&:hover': { bgcolor: settingsColors.navy } },
       }}>
       {stepInfo.filter((step) => step.id !== '1F' || !readiness?.is_published || active === '1F').map((step) =>
-        <Tab key={step.id} value={step.id} label={`${step.id} ${step.id === '1F' ? '초기 운영 준비' : step.title}`} />)}
+        <Tab key={step.id} value={step.id} label={`${step.id} ${step.title}`} />)}
     </Tabs>
 
     {active === '1A' && <><Card><CardContent><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 2.7fr)' }, gap: 3 }}>
@@ -602,10 +620,11 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         <MenuItem value="" disabled>카테고리를 선택해 주세요</MenuItem>
         {['한식', '중식', '일식', '양식', '분식'].map((category) => <MenuItem key={category} value={category}>{category}</MenuItem>)}
       </TextField>
+      <PurposeChoices store value={purposes} onChange={setPurposes} disabled={!canWrite} />
       </> : <>
         <Button variant="outlined" sx={{ alignSelf: 'flex-end' }} onClick={beginEditing} disabled={loading}>수정하기</Button>
         <Stack component="dl" spacing={1.5} sx={{ m: 0 }}>
-          {([['매장명', settings?.name], ['주소', settings?.address], ['시간대', settings?.timezone], ['음식 카테고리', settings?.food_category]]).map(([label, value]) =>
+          {([['매장명', settings?.name], ['주소', settings?.address], ['시간대', settings?.timezone], ['음식 카테고리', settings?.food_category], ['방문 목적 (선택 사항)', settings?.visit_purposes?.join(' · ') || '미설정']]).map(([label, value]) =>
             <Box key={label} sx={{ pb: 1.5, borderBottom: '1px solid', borderColor: 'divider', overflowWrap: 'anywhere' }}><Typography component="dt" variant="body2" color="text.secondary">{label}</Typography><Typography component="dd" sx={{ m: 0 }}>{value || '—'}</Typography></Box>)}
         </Stack>
       </>}
@@ -797,7 +816,11 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         <DialogContent><Stack spacing={1.25} sx={{ pt: 2 }}>
           <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#fbfcfb' }}><Typography variant="body2" fontWeight={700}>예약 {policy.reservation_enabled === 'enabled' ? `사용 · 간격 ${policy.slot_minutes}분 · 체류 ${policy.occupancy_minutes}분 · 입장 유예 ${policy.no_show_grace_minutes}분` : '사용 안 함'}</Typography><Typography variant="body2" fontWeight={700} sx={{ mt: 1 }}>웨이팅 {policy.waitlist_enabled === 'enabled' ? `사용 · 호출 유예 ${policy.waitlist_call_grace_minutes}분` : '사용 안 함'}</Typography><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>적용 시각 · {policy.activation === 'now' ? '발행 즉시' : `${policy.effective_from.replace('T', ' ')} (${policyTimezone})`}</Typography></Paper>
           <Alert severity="info" sx={{ borderRadius: 2 }}>확인 후 새 정책 버전을 서버에 발행합니다. 기존 예약·웨이팅의 정책은 유지됩니다.</Alert>
-          <Button variant={policyConfirmed ? 'contained' : 'outlined'} onClick={() => setPolicyConfirmed((value) => !value)} sx={{ justifyContent: 'flex-start', borderRadius: 2 }}>{policyConfirmed ? '✓ 기존 예약 정책 보존을 확인했습니다' : '기존 예약은 기존 정책으로 유지됨을 확인'}</Button>
+          <FormControlLabel
+            control={<Checkbox checked={policyConfirmed} onChange={(_, checked) => setPolicyConfirmed(checked)} required />}
+            label="기존 예약에는 기존 정책이 유지됨을 확인했습니다."
+            sx={{ m: 0, p: 0.5, borderRadius: 2, border: '1px solid', borderColor: policyConfirmed ? 'primary.main' : 'divider' }}
+          />
         </Stack></DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}><Button onClick={() => setPolicyReviewOpen(false)}>닫기</Button><Button variant="contained" disabled={!policyConfirmed || busy || previewOnly || !store || Boolean(policyState?.pending_policy)} onClick={() => void publishPolicy()}>정책 발행</Button></DialogActions>
       </Dialog></>}
@@ -841,14 +864,14 @@ export function CrmStoreSettings({ store, previewOnly = false, initialStep = '1A
         {settings?.role_code !== 'owner' && <Typography variant="caption" color="text.secondary">매장 공개는 점주 계정만 할 수 있습니다.</Typography>}
         <Stack direction="row" justifyContent="flex-end" gap={1}>
           <Button variant="outlined" onClick={() => selectStep('1A')}>취소</Button>
-          <Button variant="contained" disabled={!canWrite || !readiness.ready || readiness.is_published || settings?.role_code !== 'owner'} onClick={() => setReadyDialog(true)}>다음 단계</Button>
+          <Button variant="contained" disabled={!canWrite || !readiness.ready || !unpublishedOwner} onClick={previewStore}>매장 공개 미리보기</Button>
         </Stack>
       </> : <CrmNoticeBanner noticeId="settings-no-readiness" severity="info">공개 준비 상태가 없습니다.</CrmNoticeBanner>}
     </Stack></CardContent></Card>)}
-    <MessageDialog open={readyDialog} onClose={() => setReadyDialog(false)} tone="success"
-      title="운영 준비가 완료되었습니다." description="매장 공개 단계로 이동할 수 있습니다.">
-      <Button variant="outlined" onClick={() => setReadyDialog(false)}>취소</Button>
-      <Button autoFocus variant="contained" onClick={() => { setReadyDialog(false); setPublication('preview'); }}>다음 단계</Button>
+    <MessageDialog open={readyDialog && unpublishedOwner && canWrite && !editing && !feedback} onClose={() => setReadyDialog(false)} tone="success"
+      title="매장 공개 준비가 끝났습니다" description="아직 고객 검색에는 표시되지 않습니다. 매장 정보를 미리 보고 ‘매장 공개’를 눌러 주세요.">
+      <Button variant="outlined" onClick={() => setReadyDialog(false)}>나중에</Button>
+      <Button autoFocus variant="contained" onClick={previewStore}>매장 공개 미리보기</Button>
     </MessageDialog>
     <MessageDialog open={Boolean(leave || feedback)} onClose={() => { feedback?.onDismiss?.(); setLeave(null); setFeedback(null); }}
       tone={leave ? 'notice' : feedback?.retry ? 'error' : 'success'}
@@ -881,18 +904,42 @@ function PolicyDetails({ title, rows }: { title: string; rows: [string, string][
 }
 const minutesText = (value: number | null | undefined) => value == null ? '—' : `${value}분`;
 
+const openingHours = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0'));
+const openingMinutes = ['00', '30'];
+
 function SettingsTimeField({ label, value, disabled, onChange }: { label: string; value: string; disabled?: boolean; onChange: (value: string) => void }) {
   const [open, setOpen] = React.useState(false);
-  const [draft, setDraft] = React.useState('');
+  const [hour, setHour] = React.useState('');
+  const [minute, setMinute] = React.useState('');
+  const canApply = openingHours.includes(hour) && openingMinutes.includes(minute);
   const dialogLabel = React.useId();
   return <>
-    <Button size="small" variant="outlined" fullWidth aria-label={label} aria-haspopup="dialog" disabled={disabled} onClick={() => { setDraft(value); setOpen(true); }} sx={{ minWidth: 76, whiteSpace: 'nowrap' }}>{value || '시간 선택'}</Button>
+    <Button size="small" variant="outlined" fullWidth aria-label={label} aria-haspopup="dialog" disabled={disabled} onClick={() => {
+      const [h, m = '00'] = value.split(':');
+      setHour(h);
+      setMinute(openingMinutes.includes(m) ? m : '');
+      setOpen(true);
+    }} sx={{ minWidth: 76, whiteSpace: 'nowrap' }}>{value || '시간 선택'}</Button>
     <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs" aria-labelledby={dialogLabel}>
       <DialogTitle id={dialogLabel}>시간 선택</DialogTitle>
       <DialogContent><Stack spacing={2} sx={{ pt: 1 }}><Typography variant="body2" color="text.secondary">{label}</Typography>
-        <TextField label="시각" size="small" type="time" value={draft} onChange={(event) => setDraft(event.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
+        <Stack direction="row" spacing={1.5} alignItems="center">
+          <TextField select label="시" size="small" fullWidth value={hour} onChange={event => setHour(event.target.value)}
+            SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 300 } } } }}>
+            {openingHours.map(h => <MenuItem key={h} value={h}>{h}시</MenuItem>)}
+          </TextField>
+          <Typography aria-hidden="true">:</Typography>
+          <TextField select label="분" size="small" fullWidth value={minute} onChange={event => setMinute(event.target.value)}>
+            {openingMinutes.map(m => <MenuItem key={m} value={m}>{m}분</MenuItem>)}
+          </TextField>
+        </Stack>
+        {value && !minute && <Typography variant="body2">기존 시각은 {value}입니다. 변경하려면 분을 선택해 주세요.</Typography>}
       </Stack></DialogContent>
-      <DialogActions sx={{ px: 3, pb: 3 }}><Button variant="outlined" onClick={() => setOpen(false)}>취소</Button><Button variant="contained" onClick={() => { onChange(draft); setOpen(false); }}>확인</Button></DialogActions>
+      <DialogActions sx={{ px: 3, pb: 3 }}>
+        {value && <Button sx={{ mr: 'auto' }} onClick={() => { onChange(''); setOpen(false); }}>지우기</Button>}
+        <Button variant="outlined" onClick={() => setOpen(false)}>취소</Button>
+        <Button variant="contained" disabled={!canApply} onClick={() => { onChange(`${hour}:${minute}`); setOpen(false); }}>확인</Button>
+      </DialogActions>
     </Dialog>
   </>;
 }

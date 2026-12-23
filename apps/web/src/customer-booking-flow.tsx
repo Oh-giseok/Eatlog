@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Box, Button, ButtonBase, CircularProgress, IconButton, Paper, Stack, Tab, Tabs, TextField, Typography, type SxProps, type Theme } from '@mui/material';
+import { customerPurposes } from './visit-purposes';
+import { Alert, Box, Button, ButtonBase, CircularProgress, IconButton, MenuItem, Select, Paper, Stack, Tab, Tabs, TextField, Typography, type SxProps, type Theme } from '@mui/material';
 import { MessageDialog } from './site-message';
 import { TrashIcon } from './customer-notifications';
 import { CustomerBottomNav, CustomerMainHeader } from './customer-bottom-nav';
@@ -11,7 +12,7 @@ import { RecentStores } from './customer-recent-stores';
 import { CustomerStoreDetail, type CustomerStoreDetailData } from './customer-store-detail';
 
 type Store = { id: string; name: string; address: string };
-type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null; thumbnail_url?: string | null };
+type Place = Store & { source: 'eatlog' | 'kakao'; category: string | null; place_url: string | null; thumbnail_url?: string | null; visit_purposes?: string[] };
 type PlaceSearchResponse = { items: Place[]; next_page: number | null; external_error: string | null };
 type StoreDetail = CustomerStoreDetailData;
 // 예약 상태 코드(confirmed·grace_expired·admitted·cancelled·no_show)를 고객용 한국어 라벨과 색으로 바꾼다.
@@ -37,7 +38,13 @@ import { ReservationFloorPlan, type Plan } from './reservation-floor-plan';
 import { ReservationSchedulePicker } from './customer-reservation-picker';
 import { CustomerCallAlert } from './customer-home-upcoming';
 import { ChevronIcon } from './chevron-icon';
-type ReservationSlots = { timezone: string; slots: { scheduled_start: string; available_table_count: number }[] };
+const slotNotices = {
+  closed: '선택하신 날짜는 휴무일이에요. 다른 날짜를 골라 주세요.',
+  outside_hours: '선택하신 날짜의 영업이 끝났어요. 다른 날짜를 골라 주세요.',
+  no_slots: '선택하신 날짜에 남은 예약 시간이 없어요. 다른 날짜를 골라 주세요.',
+  no_tables: '선택하신 인원으로 예약할 수 있는 자리가 없어요. 날짜나 인원을 바꿔 보세요.',
+};
+type ReservationSlots = { timezone: string; unavailable_reason?: keyof typeof slotNotices | null; slots: { scheduled_start: string; available_table_count: number }[] };
 const reservationPath = (demo?: boolean) => demo ? '/customer/me/demo-reservations' : '/customer/me/reservations';
 type Reservation = { is_demo?: boolean; id: string; store_id: string; store_name: string; scheduled_start: string; party_size: number; status: string; can_dismiss?: boolean; table_label?: string | null; contact_name?: string | null; contact_phone?: string | null };
 type WaitlistStatus = { id: string; status: string; position: number | null; waiting_team_count: number };
@@ -69,6 +76,85 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const sortLabels = {
+  recommended: '추천순', rating: '평점순', popular: '인기순', newest: '신규 등록순',
+};
+type StoreSort = keyof typeof sortLabels;
+
+function StoreResults({ places, onOpen }: {
+  places: Place[]; onOpen: (place: Place) => void;
+}) {
+  const [sort, setSort] = React.useState<StoreSort>('recommended');
+  const [order, setOrder] = React.useState<string[] | null>(null);
+  const [pending, setPending] = React.useState(false);
+  const [notice, setNotice] = React.useState('');
+  const active = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => active.current?.abort(), []);
+  const [preferences, setPreferences] = React.useState<string[]>([]);
+  const [purpose, setPurpose] = React.useState('');
+  const own = new Map(places.filter(p => p.source === 'eatlog').map(p => [p.id, p]));
+  const available = [...new Set([...own.values()].flatMap(p => p.visit_purposes ?? []))];
+  const hasPurposes = available.length > 0;
+  React.useEffect(() => {
+    if (!hasPurposes) return;
+    const controller = new AbortController();
+    customerPurposes(undefined, controller.signal)
+      .then(values => { if (!controller.signal.aborted) setPreferences(values); })
+      .catch(() => {}); // Preferences are optional. Keep the original order on failure.
+    return () => controller.abort();
+  }, [hasPurposes]);
+  const match = (place: Place) => Number(place.visit_purposes?.some(p => preferences.includes(p)) ?? false);
+  const ordered = order ? order.flatMap(id => own.get(id) ?? [])
+    : [...own.values()].sort((a, b) => match(b) - match(a));
+  const matching = purpose ? ordered.filter(p => p.visit_purposes?.includes(purpose)) : ordered;
+  const results = [...matching, ...places.filter(p => p.source === 'kakao')];
+
+  const changeOrder = async (next: StoreSort) => {
+    setNotice('');
+    if (next === 'recommended') { setOrder(null); setSort(next); return; }
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    try {
+      const ids = await call<string[]>('/customer/discovery/store-order', {
+        method: 'POST', signal: controller.signal,
+        body: JSON.stringify({ store_ids: [...own.keys()], sort: next }),
+      });
+      if (!controller.signal.aborted) { setOrder(ids); setSort(next); }
+    } catch {
+      if (!controller.signal.aborted) setNotice('정렬하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      if (!controller.signal.aborted) setPending(false);
+    }
+  };
+
+  return <>
+    {hasPurposes && <Stack direction="row" flexWrap="wrap" gap={.75} role="group" aria-label="잇로그 매장 방문 목적 필터" sx={{ mb: 1.5 }}>
+      {['', ...available].map(label => <Button key={label} size="small" aria-pressed={purpose === label}
+        onClick={() => setPurpose(label)} sx={{ borderRadius: 99, px: 1.5, minWidth: 48,
+          bgcolor: purpose === label ? customerColors.selected : customerColors.secondaryBackground,
+          color: customerColors.navy, fontWeight: purpose === label ? 800 : 500 }}>{label || '전체'}</Button>)}
+    </Stack>}
+    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+      <Typography variant="body2" fontWeight={700}>{purpose ? `잇로그 매장 ${matching.length}곳` : `검색 결과 ${results.length}곳`}</Typography>
+      {own.size > 0 && <Select size="small" value={sort} disabled={pending}
+        inputProps={{ 'aria-label': '잇로그 매장 정렬' }}
+        onChange={event => void changeOrder(event.target.value as StoreSort)}
+        sx={{ borderRadius: 2.5, fontSize: 13, fontWeight: 700, color: customerColors.navy, minWidth: 116 }}>
+        {Object.entries(sortLabels).map(([key, label]) => <MenuItem key={key} value={key}>{label}</MenuItem>)}
+      </Select>}
+    </Stack>
+    {pending && <Typography role="status" variant="caption">정렬 중…</Typography>}
+    {notice && <Alert severity="info">{notice}</Alert>}
+    <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>
+      {results.map((place, index) => <React.Fragment key={`${place.source}:${place.id}`}>
+        {purpose && index === matching.length && <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>카카오맵 검색 결과 · 방문 목적 필터 제외</Typography>}
+        <SearchPlaceCard place={place} onOpen={() => onOpen(place)} />
+      </React.Fragment>)}
+    </Box>
+  </>;
+}
+
 // 예약·웨이팅 오류를 고객용 문구로 바꾼다. 백엔드에 코드가 생기면 같은 표에 코드도 추가한다.
 const bookingErrorMessages: Record<string, string> = {
   AUTH_REQUIRED: '로그인 후 이용할 수 있어요.',
@@ -77,7 +163,7 @@ const bookingErrorMessages: Record<string, string> = {
   'Waitlist entry is not eligible': '지금은 웨이팅을 신청할 수 없어요. 영업시간이 아니거나 바로 앉을 수 있는 자리가 있어요.',
   'Active waitlist entry already exists': '이 매장에 이미 웨이팅 중이에요. 내역에서 확인해 주세요.',
   'Waitlist entry cannot be cancelled': '이미 입장했거나 종료된 웨이팅이라 취소할 수 없어요.',
-  'Reservations unavailable': '지금은 예약을 받지 않는 매장이에요.',
+  'Reservations unavailable': '예약 설정을 확인할 수 없어요. 매장에 문의해 주세요.',
   'Reservation time unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
   'Reservation interval unavailable': '선택한 시간에는 예약할 수 없어요. 다른 시간을 골라 주세요.',
   'Reservation time has passed': '이미 지난 시간이에요. 다른 시간을 골라 주세요.',
@@ -99,6 +185,8 @@ const bookingErrorText = (cause: unknown, fallback: string) => {
 
 export function CustomerBookingFlow({ page, go, initialSearchQuery = '', location, onChooseRegion, onStoreOpen, customerName }: { page: string; go: (page: string) => void; initialSearchQuery?: string; location: CustomerDiscoveryLocation | null; onChooseRegion: () => void; onStoreOpen?: (storeId: string) => void; customerName?: string }) {
   const [query, setQuery] = React.useState(initialSearchQuery);
+  const submittedQuery = React.useRef('');
+  const region = location && 'region' in location ? location.region : '';
   const recent = useRecentSearches();
   const addRecent = recent.add;
   const [places, setPlaces] = React.useState<Place[]>([]);
@@ -114,6 +202,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   });
   const [slots, setSlots] = React.useState<ReservationSlots['slots']>([]);
   const [slotsLoading, setSlotsLoading] = React.useState(false);
+  const [slotsNotice, setSlotsNotice] = React.useState('');
   const [slotsError, setSlotsError] = React.useState('');
   const [party, setParty] = React.useState(2);
   const [plan, setPlan] = React.useState<Plan | null>(null);
@@ -188,10 +277,19 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   React.useEffect(() => {
     if (page !== 'reservation' || !store || !serviceDate || party < 1) return;
     const controller = new AbortController();
-    setSlotsLoading(true); setSlotsError(''); setSlots([]); setStart(''); setPlan(null); setTableId('');
+    setSlotsLoading(true); setSlotsError(''); setSlotsNotice(''); setSlots([]); setStart(''); setPlan(null); setTableId('');
     void call<ReservationSlots>(`/customer/stores/${encodeURIComponent(store.id)}/reservation-slots?service_date=${encodeURIComponent(serviceDate)}&party_size=${party}`, { signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setSlots(result.slots); })
-      .catch((cause) => { if (!controller.signal.aborted) setSlotsError(bookingErrorText(cause, '예약 가능한 시간을 불러오지 못했어요. 다시 선택해 주세요.')); })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setSlots(result.slots);
+        if (result.unavailable_reason) setSlotsNotice(slotNotices[result.unavailable_reason]);
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        if (cause instanceof Error && cause.message === 'RESERVATIONS_DISABLED') {
+          setSlotsNotice('예약 없이 방문할 수 있어요. 방문 전 영업시간을 확인해 주세요.');
+        } else setSlotsError(bookingErrorText(cause, '예약 가능한 시간을 불러오지 못했어요. 다시 선택해 주세요.'));
+      })
       .finally(() => { if (!controller.signal.aborted) setSlotsLoading(false); });
     return () => controller.abort();
   }, [page, store?.id, serviceDate, party]);
@@ -205,18 +303,27 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       return;
     }
     const sequence = ++searchSequence.current;
-    if (pageNumber === 1) { setQuery(normalized); addRecent(normalized); }
+    if (pageNumber === 1) { submittedQuery.current = normalized; setQuery(normalized); addRecent(normalized); }
     setError('');
     if (pageNumber === 1) {
       setPlaces([]); setNextPage(null); setExternalError(null); setSearchCompleted(false);
     }
     setBusy(true);
     try {
-      const result = await call<PlaceSearchResponse>(`/customer/places/search?q=${encodeURIComponent(normalized)}&page=${pageNumber}&size=10`);
+      const params = new URLSearchParams({ q: normalized, page: String(pageNumber), size: '10' });
+      if (region && region !== '전국') params.set('region', region);
+      const result = await call<PlaceSearchResponse>(`/customer/places/search?${params}`);
       if (sequence !== searchSequence.current) return;
-      setPlaces(previous => pageNumber === 1 ? result.items : [
+      // Shuffle each Kakao page once. Changing the EatLog order must not reshuffle it.
+      const external = result.items.filter(place => place.source === 'kakao');
+      for (let i = external.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [external[i], external[j]] = [external[j], external[i]];
+      }
+      const items = [...result.items.filter(place => place.source === 'eatlog'), ...external];
+      setPlaces(previous => pageNumber === 1 ? items : [
         ...previous,
-        ...result.items.filter(item => !previous.some(loaded => loaded.source === item.source && loaded.id === item.id)),
+        ...items.filter(item => !previous.some(loaded => loaded.source === item.source && loaded.id === item.id)),
       ]);
       setNextPage(result.next_page);
       setExternalError(result.external_error);
@@ -226,7 +333,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     } finally {
       if (sequence === searchSequence.current) setBusy(false);
     }
-  }, [addRecent]);
+  }, [addRecent, region]);
 
   const runDiscovery = React.useCallback(async (selectedLocation: CustomerDiscoveryLocation) => {
     const sequence = ++searchSequence.current;
@@ -251,8 +358,9 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
   }, []);
 
   React.useEffect(() => {
-    if (page !== 'search') return;
-    if (initialSearchQuery.trim()) void runSearch(initialSearchQuery);
+    if (page !== 'search') { submittedQuery.current = ''; return; }
+    const keyword = submittedQuery.current || initialSearchQuery.trim();
+    if (keyword) void runSearch(keyword);
     else if (location) void runDiscovery(location);
     else { setPlaces([]); setNextPage(null); setExternalError(null); setSearchCompleted(false); setError(''); }
     return () => { searchSequence.current += 1; };
@@ -525,7 +633,7 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
     </> : page === 'reservation' ? <ReservationSchedulePicker
       storeName={store?.name ?? null} timeZone={detail?.timezone || 'Asia/Seoul'}
       serviceDate={serviceDate} onServiceDateChange={setServiceDate} party={party} onPartyChange={setParty}
-      slots={slots} slotsLoading={slotsLoading} slotsError={slotsError} start={start} onStartChange={setStart}
+      slots={slots} slotsLoading={slotsLoading} slotsError={slotsError} slotsNotice={slotsNotice} start={start} onStartChange={setStart}
       busy={busy} onNext={() => void availability()} onFindStore={() => go('search')}
       changeFrom={changing} />
     : page === 'detail' && !store && error ? <Stack spacing={1.5} sx={{ pt: 1 }}>
@@ -554,9 +662,11 @@ export function CustomerBookingFlow({ page, go, initialSearchQuery = '', locatio
       {externalError && <Alert severity="warning" sx={{ mb: 2 }}>{externalError === 'KAKAO_LOCAL_NOT_CONFIGURED' ? '카카오 매장 검색 설정이 필요합니다. EatLog 매장은 계속 검색할 수 있습니다.' : '카카오 매장 검색을 잠시 사용할 수 없습니다. EatLog 매장은 계속 검색할 수 있습니다.'}</Alert>}
       {!busy && !error && searchCompleted && places.length === 0 && <Alert severity="info">{query.trim() ? '검색 결과가 없어요. 매장명이나 메뉴를 바꿔 검색해 보세요.' : '이 지역에 공개된 매장이 아직 없습니다.'}</Alert>}
       {!busy && !error && !searchCompleted && <Stack spacing={1} sx={{ py: 1.5 }}><Typography variant="body2" color="text.secondary">매장명이나 메뉴를 검색해 보세요.</Typography><Button variant="outlined" onClick={onChooseRegion} sx={{ alignSelf: 'flex-start' }}>지역을 선택해 매장 목록 보기</Button></Stack>}
-      {!busy && !error && searchCompleted && places.length > 0 && !query.trim() && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>선택한 위치의 공개 매장 {places.length}곳</Typography>}
-      {places.length > 0 && <Box sx={{ borderTop: `1px solid ${customerColors.border}` }}>{places.map(place => <SearchPlaceCard key={`${place.source}:${place.id}`} place={place} onOpen={() => { setStore(place); if (onStoreOpen) onStoreOpen(place.id); else go('detail'); }} />)}</Box>}
-      {nextPage && <Button fullWidth variant="outlined" disabled={busy} onClick={() => void runSearch(query, nextPage)} sx={{ mt: 1 }}>더 보기</Button>}
+      {places.length > 0 && <StoreResults places={places} onOpen={place => {
+        setStore(place);
+        if (onStoreOpen) onStoreOpen(place.id); else go('detail');
+      }} />}
+      {nextPage && <Button fullWidth variant="outlined" disabled={busy} onClick={() => void runSearch(submittedQuery.current, nextPage)} sx={{ mt: 1 }}>더 보기</Button>}
     </>}
     </Box>
     <CustomerBottomNav page={page} onNavigate={go} />

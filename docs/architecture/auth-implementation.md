@@ -1,5 +1,9 @@
 # A01~A02 인증 구현 현황과 프론트 연동
 
+## 2026-12-18 소셜 첫 가입 계약 변경
+
+Google·Naver·Kakao OAuth 콜백이 처음 확인한 제공자 ID는 `auth_pending_social`의 짧은 가입 대기로 저장한다. 회원가입 화면(`apps/web/src/customer-pages.tsx`)은 이름·첫 이용 유형·필수 동의만 받고, 상단에 기존 EatLog 로고를 표시한다. `POST /auth/social/complete`(`apps/api/src/eatlog_api/social.py`)는 대기 쿠키를 재검증해 `accounts`, `account_profiles`, `auth_identities`, `auth_sessions`를 한 트랜잭션으로 생성한다. mock 코드와 검증 티켓은 이 경로에서 사용하지 않으며 새 마이그레이션은 필요 없다. 기존 계정의 명시적 제공자 연결은 유지한다. 같은 제공자의 ID는 DB 유일 제약으로 중복 가입할 수 없으나, 서로 다른 제공자 ID가 동일인인지 확인할 수 없어 자동 병합·중복 차단은 **미구현**이다. 아래 2026-12-04 설명과 mock 테스트 절차는 당시 구현 기록이다. [검증 V01](../requirements/verification-scenarios.md).
+
 ## 2026-12-04 소셜 전환 진행 상황
 
 - **A01 화면/흐름:** 공통 시작 화면의 Google·Naver·Kakao 버튼을 `GET /auth/{provider}/start`에 연결했다. 콜백의 `authenticated`, `signup_required`, `linked`, `cancelled` 상태를 고객 화면에 반영했다. 첫 가입은 mock 코드로 `POST /auth/identity/mock`의 티켓을 받은 뒤 `POST /auth/social/complete`로 계정과 세션을 만든다. 기존 계정은 로그인 후 계정 화면에서 `GET /auth/{provider}/link`를 선택한다.

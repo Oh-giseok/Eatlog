@@ -3,7 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class StoreSearchResult(BaseModel):
@@ -12,6 +12,7 @@ class StoreSearchResult(BaseModel):
     address: str
     category: str | None = None
     thumbnail_url: str | None = None
+    visit_purposes: list[str] = Field(default_factory=list)
 
 
 type StoreSearch = Callable[[str], list[StoreSearchResult]]

@@ -19,6 +19,8 @@ class StoreMembershipTests(unittest.TestCase):
             "name": name, "phone": phone, "customer_confirmed": True,
         })
         self.assertEqual(result.status_code, 201, result.text)
+        self.assertNotIn("welcome_coupon_id", result.json())
+        self.assertEqual(result.json()["available_coupons"], 0)
         return result.json()
 
     def order(self, customer_id, price, key):
@@ -52,15 +54,22 @@ class StoreMembershipTests(unittest.TestCase):
         self.assertEqual(self.client.post(url, json=body).json()["payment_id"], result.json()["payment_id"])
         return result.json()["payment_id"]
 
-    def campaign_coupon(self, member_id, key=None):
+    def campaign_coupon(self, member_id, key=None, discount=2500, minimum=15000):
         path = f"/stores/{self.store}/campaigns"
         body = {"request_key": key or str(uuid4()), "title": "단골 감사 행사",
                 "description": "매장 멤버십 전용", "starts_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
                 "ends_at": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
-                "coupon": {"name": "단골 감사", "discount_amount": 2500, "minimum_payment_amount": 15000},
+                "coupon": {"name": "단골 감사", "discount_amount": discount, "minimum_payment_amount": minimum},
                 "member_ids": [member_id]}
         result = self.client.post(path, json=body)
         return path, body, result
+
+    def issue_discount(self, member_id):
+        _, _, issued = self.campaign_coupon(member_id, discount=1000, minimum=10000)
+        self.assertEqual(issued.status_code, 201, issued.text)
+        return str(self.conn.execute(
+            "SELECT id FROM issued_coupons WHERE campaign_id=%s", (issued.json()["id"],),
+        ).fetchone()["id"])
 
     def test_phone_unique_per_store_and_name_not_unique(self):
         member = self.register()
@@ -78,7 +87,7 @@ class StoreMembershipTests(unittest.TestCase):
         self.assertNotIn("01012345678", cipher)
         self.assertEqual(self.conn.execute(
             "SELECT count(*) AS n FROM issued_coupons WHERE store_id=%s", (self.store,),
-        ).fetchone()["n"], 2)
+        ).fetchone()["n"], 0)
         denied = self.client.get(f"/stores/{self.other_store}/memberships/{member['membership_id']}")
         self.assertEqual(denied.status_code, 403)
         updated = self.client.patch(f"/stores/{self.store}/memberships/{member['membership_id']}", json={
@@ -111,6 +120,7 @@ class StoreMembershipTests(unittest.TestCase):
 
     def test_coupon_overview_uses_issued_and_paid_records(self):
         member = self.register("010-1234-9999")
+        coupon_id = self.issue_discount(member["membership_id"])
         url = f"/stores/{self.store}/memberships/coupons"
         before = self.client.get(url)
         self.assertEqual(before.status_code, 200, before.text)
@@ -120,7 +130,7 @@ class StoreMembershipTests(unittest.TestCase):
         self.assertEqual(before.json()["coupons"][0]["display_status"], "available")
         visit, order, participant = self.order(member["store_customer_id"], 10000, "campaign-coupon")
         self.pay(visit, order, participant, "9000", "campaign-coupon-pay",
-                 coupon_id=member["welcome_coupon_id"])
+                 coupon_id=coupon_id)
         after = self.client.get(url)
         self.assertEqual(after.status_code, 200, after.text)
         self.assertEqual(after.json()["issued_total"], 1)
@@ -227,7 +237,7 @@ class StoreMembershipTests(unittest.TestCase):
             "SELECT status FROM issued_coupons WHERE id=%s", (coupon_id,),
         ).fetchone()["status"], "revoked")
         listing = self.client.get(f"/stores/{self.store}/memberships/coupons").json()
-        self.assertEqual(listing["issued_total"], 1)  # welcome coupon remains
+        self.assertEqual(listing["issued_total"], 0)
         self.assertFalse(any(row["coupon_id"] == coupon_id for row in listing["coupons"]))
         self.assertFalse(any(row["coupon_id"] == coupon_id for row in self.client.get(
             f"/stores/{self.store}/memberships/{member['membership_id']}",
@@ -322,9 +332,10 @@ class StoreMembershipTests(unittest.TestCase):
 
     def test_coupon_payment_partial_then_full_refund(self):
         member = self.register()
+        coupon_id = self.issue_discount(member["membership_id"])
         visit, order, participant = self.order(member["store_customer_id"], 20000, "coupon")
         payment = self.pay(visit, order, participant, "19000", "coupon-pay",
-                           coupon_id=member["welcome_coupon_id"])
+                           coupon_id=coupon_id)
         self.assertEqual(self.conn.execute(
             "SELECT net_amount FROM sales_orders WHERE id=%s", (order,),
         ).fetchone()["net_amount"], 19000)
@@ -334,14 +345,14 @@ class StoreMembershipTests(unittest.TestCase):
         })
         self.assertEqual(partial.status_code, 201, partial.text)
         self.assertEqual(self.conn.execute(
-            "SELECT status FROM issued_coupons WHERE id=%s", (member["welcome_coupon_id"],),
+            "SELECT status FROM issued_coupons WHERE id=%s", (coupon_id,),
         ).fetchone()["status"], "used")
         full = self.client.post(refund_url, json={
             "source_key": "coupon-refund-2", "amount": "14000", "reason": "잔액 취소",
         })
         self.assertEqual(full.status_code, 201, full.text)
         self.assertEqual(self.conn.execute(
-            "SELECT status FROM issued_coupons WHERE id=%s", (member["welcome_coupon_id"],),
+            "SELECT status FROM issued_coupons WHERE id=%s", (coupon_id,),
         ).fetchone()["status"], "available")
         self.assertEqual(self.client.get(
             f"/stores/{self.store}/memberships/{member['membership_id']}",
@@ -374,6 +385,7 @@ class StoreMembershipTests(unittest.TestCase):
 
     def test_coupon_and_points_stack_at_configured_earn_rate(self):
         member = self.register()
+        coupon_id = self.issue_discount(member["membership_id"])
         settings = f"/stores/{self.store}/memberships/settings"
         self.assertEqual(self.client.get(settings).json()["earn_rate_bps"], 100)
         self.assertEqual(self.client.patch(settings, json={"earn_rate_bps": 125}).status_code, 200)
@@ -382,7 +394,7 @@ class StoreMembershipTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"/stores/{self.store}/visits/{visit}/depart").status_code, 200)
         visit, order, participant = self.order(member["store_customer_id"], 20000, "stack-spend")
         payment = self.pay(visit, order, participant, "18500", "stack-spend-payment",
-                           points_to_use=500, coupon_id=member["welcome_coupon_id"])
+                           points_to_use=500, coupon_id=coupon_id)
         benefit = self.conn.execute(
             """SELECT coupon_discount,points_spent,points_earned,earn_rate_bps
                FROM payment_benefits WHERE payment_id=%s""", (payment,),
@@ -404,6 +416,7 @@ class StoreMembershipTests(unittest.TestCase):
 
     def test_multi_order_checkout_records_benefits_on_the_selected_order_once(self):
         member = self.register()
+        coupon_id = self.issue_discount(member["membership_id"])
         earned_visit, earned_order, payer = self.order(member["store_customer_id"], 200000, "checkout-earn")
         self.pay(earned_visit, earned_order, payer, "200000", "checkout-earn-pay")
         self.assertEqual(self.client.post(f"/stores/{self.store}/visits/{earned_visit}/depart").status_code, 200)
@@ -415,7 +428,7 @@ class StoreMembershipTests(unittest.TestCase):
         })
         self.assertEqual(additional.status_code, 201, additional.text)
         body = {"source_key": "checkout-benefits", "mode": "full", "method_code": "card",
-                "visit_customer_id": payer, "points_to_use": 2000, "coupon_id": member["welcome_coupon_id"],
+                "visit_customer_id": payer, "points_to_use": 2000, "coupon_id": coupon_id,
                 "benefit_order_id": selected_order}
         result = self.client.post(base + "/checkout", json=body)
         self.assertEqual(result.status_code, 201, result.text)
@@ -432,10 +445,11 @@ class StoreMembershipTests(unittest.TestCase):
 
     def test_split_payment_rejects_second_benefit_and_retry_changes(self):
         member = self.register()
+        coupon_id = self.issue_discount(member["membership_id"])
         visit, order, participant = self.order(member["store_customer_id"], 20000, "split")
         url = f"/stores/{self.store}/visits/{visit}/orders/{order}/payments"
         first = {"source_key": "split-first", "amount": "10000", "method_code": "cash",
-                 "visit_customer_id": participant, "coupon_id": member["welcome_coupon_id"]}
+                 "visit_customer_id": participant, "coupon_id": coupon_id}
         paid = self.client.post(url, json=first)
         self.assertEqual(paid.status_code, 201, paid.text)
         self.assertEqual(paid.json()["remaining_amount"], "9000.00")

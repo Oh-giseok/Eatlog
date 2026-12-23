@@ -41,6 +41,7 @@ type Props = {
   slots: ReservationSlot[];
   slotsLoading: boolean;
   slotsError: string;
+  slotsNotice?: string;
   start: string;
   onStartChange: (value: string) => void;
   busy: boolean;
@@ -120,8 +121,9 @@ export function ReservationSchedulePicker(props: Props) {
       {Array.from({ length: 8 }, (_, i) => <Box key={i} sx={{ height: 40, borderRadius: '10px', bgcolor: customerColors.secondaryBackground }} />)}
     </Box>}
     {!slotsLoading && slotsError && <Alert severity="error">{slotsError}</Alert>}
-    {storeName && !slotsLoading && !slotsError && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없어요. 다른 날짜를 골라 주세요.</Alert>}
-    {!slotsLoading && !slotsError && allFull && <Alert severity="info" sx={{ mb: 1.5 }}>이 날짜는 모든 시간이 마감됐어요. 날짜나 인원을 바꿔 보세요.</Alert>}
+    {!slotsLoading && !slotsError && props.slotsNotice && <Alert severity="info" sx={{ mb: 1.5 }}>{props.slotsNotice}</Alert>}
+    {storeName && !slotsLoading && !slotsError && !props.slotsNotice && slots.length === 0 && <Alert severity="info">이 날짜에는 예약 가능한 시간이 없어요. 다른 날짜를 골라 주세요.</Alert>}
+    {!slotsLoading && !slotsError && !props.slotsNotice && allFull && <Alert severity="info" sx={{ mb: 1.5 }}>이 날짜는 모든 시간이 마감됐어요. 날짜나 인원을 바꿔 보세요.</Alert>}
     {!slotsLoading && !slotsError && groups.map(group => <Box key={group.key} sx={{ mb: 2 }}>
       <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>{group.label}</Typography>
       <Box role="radiogroup" aria-label={`${group.label} 예약 시간`} sx={{ display: 'grid', gridTemplateColumns: embedded ? 'repeat(auto-fit,minmax(max(76px, 23%),1fr))' : 'repeat(4, minmax(0, 1fr))', gap: 0.75 }}>

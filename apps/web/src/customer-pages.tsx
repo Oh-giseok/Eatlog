@@ -1,3 +1,4 @@
+import { CustomerPurposeSettings } from './visit-purposes';
 import React from 'react';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import type { Swiper as SwiperInstance } from 'swiper';
@@ -32,7 +33,7 @@ import { HomeReviewPrompt } from './customer-home-review';
 import { openHeroEvent } from './customer-event-landing';
 import { customerColors, customerHomeHeading } from './theme';
 import { CustomerDiscoveryLocation } from './customer-booking-flow';
-import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin, verifyMockPerson } from './auth-client';
+import { AuthApiError, CurrentUser, SocialProvider, StoreAccess, completeSocialSignup, loginLocal, startSocialLogin } from './auth-client';
 import { ChevronIcon } from './chevron-icon';
 
 export type CustomerPage = 'home' | 'login' | 'signup' | 'search' | 'detail' | 'reservation' | 'reservation-form' | 'reservation-done' | 'waiting' | 'waiting-done' | 'booking-list' | 'history' | 'notifications' | 'coupons' | 'membership' | 'preferences' | 'support' | 'ai' | 'account' | 'store-select' | 'store-register' | 'event';
@@ -742,41 +743,37 @@ function LoginPage({ onAuthenticated }: { onAuthenticated: () => Promise<void> }
   );
 }
 function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: CustomerPage) => void; onAuthenticated: () => Promise<void> }) {
+  const [registered, setRegistered] = React.useState(false);
   const [mode, setMode] = React.useState<'고객' | '매장 운영자'>('고객');
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState('');
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const proofCode = String(fields.get('proof_code') || '');
-    if (!proofCode.trim()) { setMessage('가상 인물 확인 코드를 입력해 주세요.'); return; }
     setBusy(true);
     setMessage('');
     try {
-      const { verification_ticket } = await verifyMockPerson(proofCode.trim());
       await completeSocialSignup({
         display_name: String(fields.get('display_name') || '').trim(),
         preferred_mode: mode === '고객' ? 'customer' : 'store',
-        verification_ticket,
       });
-      await onAuthenticated();
+      if (mode === '고객') { window.scrollTo(0, 0); setRegistered(true); }
+      else await onAuthenticated();
     } catch (error) {
       setMessage(error instanceof AuthApiError ? error.message : '가입 처리 중 오류가 발생했습니다.');
     } finally { setBusy(false); }
   };
 
+  if (registered) return <CustomerPurposeSettings onFinish={onAuthenticated} />;
   return (
     <Box className="customer-screen" sx={{ bgcolor: '#fff', minHeight: '100dvh', width: '100%', maxWidth: 480, mx: 'auto', px: 2, pt: '58px', pb: 3 }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ height: 58, borderBottom: '1px solid #eceeec', px: 2, position: 'fixed', top: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 480, zIndex: 1200, bgcolor: '#fff' }}>
-        <Typography variant="h5" fontWeight={900} letterSpacing="-0.06em">EatLog</Typography>
+        <Box component="img" src="/images/eatlog-logo.png" alt="EatLog" sx={{ width: 100, height: 40, objectFit: 'contain' }} />
         <Button size="small" onClick={() => onPageChange('login')} sx={{ color: 'text.secondary' }}>로그인</Button>
       </Stack>
 
       <Box sx={{ maxWidth: 390, mx: 'auto', pt: 3.5 }}>
-        <Typography component="h1" variant="h4" textAlign="center" fontWeight={900} letterSpacing="-0.04em">회원가입</Typography>
-        <Typography variant="body2" color="text.secondary" textAlign="center" sx={{ mt: 0.75, mb: 2.5 }}>
-          소셜 로그인을 확인했습니다. 가상 인물 코드로 첫 가입을 완료해 주세요.
-        </Typography>
+        <Typography component="h1" variant="h4" textAlign="center" fontWeight={900} letterSpacing="-0.04em" sx={{ mb: 2.5 }}>회원가입</Typography>
 
         <Box component="form" onSubmit={submit}>
           <Stack spacing={1.5}>
@@ -793,12 +790,6 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
               {mode === '매장 운영자' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>매장 모드는 서버에서 소속·역할을 확인한 뒤 이용할 수 있습니다.</Typography>}
             </Box>
 
-            <Box>
-              <Typography variant="body2" fontWeight={800} sx={{ mb: 0.75 }}>가상 인물 확인</Typography>
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>학원 프로젝트용 가상 인물 코드입니다. 실제 본인확인 서비스를 호출하지 않습니다.</Typography>
-              <TextField fullWidth required name="proof_code" label="가상 인물 코드" autoComplete="off" inputProps={{ minLength: 24 }} />
-            </Box>
-
             <FormControlLabel control={<Checkbox required size="small" />} label={<Typography variant="caption">서비스 이용 및 개인정보 수집 안내에 동의합니다. (필수)</Typography>} sx={{ alignItems: 'flex-start', mr: 0 }} />
 
             <Button fullWidth type="submit" disabled={busy} variant="contained" size="large" sx={{ py: 1.35, borderRadius: 2, fontWeight: 800 }}>{busy ? '가입 중...' : '소셜 계정 가입 완료'}</Button>
@@ -806,9 +797,6 @@ function SignupPage({ onPageChange, onAuthenticated }: { onPageChange: (page: Cu
         </Box>
 
         {message && <Alert severity="warning" sx={{ mt: 1.5 }}>{message}</Alert>}
-        <Typography variant="caption" color="text.secondary" display="block" textAlign="center" sx={{ mt: 1.25 }}>
-          이미 가입한 가상 인물이라면 새 계정을 만들지 않습니다. 기존 계정에 로그인해 소셜 수단을 연결하세요.
-        </Typography>
         <Button fullWidth onClick={() => onPageChange('login')} sx={{ mt: 1.5, color: 'text.secondary' }}>이미 계정이 있나요? 로그인</Button>
       </Box>
     </Box>

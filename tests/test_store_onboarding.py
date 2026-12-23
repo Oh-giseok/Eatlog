@@ -35,23 +35,17 @@ class StoreOnboardingTests(unittest.TestCase):
 
     def social_account(self):
         client = TestClient(self.app)
-        proof = secrets.token_urlsafe(32)
         pending = secrets.token_urlsafe(32)
         with psycopg.connect(self.dsn) as conn:
-            conn.execute(
-                "INSERT INTO auth_mock_people(id,label,proof_hash,status) VALUES (%s,%s,%s,'active')",
-                (uuid4(), "onboarding-" + uuid4().hex, hashlib.sha256(proof.encode()).hexdigest()),
-            )
             conn.execute(
                 """INSERT INTO auth_pending_social(token_hash,provider,provider_subject,expires_at)
                    VALUES (%s,'kakao',%s,%s)""",
                 (hashlib.sha256(pending.encode()).hexdigest(), "onboarding-" + uuid4().hex,
                  datetime.now(timezone.utc) + timedelta(minutes=10)),
             )
-        client.cookies.set("eatlog_pending_social", pending, path="/auth")
-        ticket = client.post("/auth/identity/mock", json={"proof_code": proof}).json()["verification_ticket"]
+        client.cookies.set("eatlog_pending_social", pending, path="/")
         response = client.post("/auth/social/complete", json={
-            "display_name": "가상 매장 소유자", "preferred_mode": "customer", "verification_ticket": ticket,
+            "display_name": "가상 매장 소유자", "preferred_mode": "customer",
         })
         self.assertEqual(response.status_code, 201, response.text)
         return client, response.json()["account_id"]
@@ -112,6 +106,40 @@ class StoreOnboardingTests(unittest.TestCase):
                 "SELECT count(*) FROM store_registration_requests WHERE account_id=%s AND request_key=%s",
                 (account_id, key),
             ).fetchone()[0], 1)
+
+    def test_visit_purposes_are_optional_separate_and_replaceable(self):
+        owner, _ = self.social_account()
+        other, _ = self.social_account()
+        me = "/customer/me/visit-purposes"
+        self.assertEqual(TestClient(self.app).get(me).status_code, 401)
+        empty = {"visit_purposes": []}
+        self.assertEqual(owner.get(me).json(), empty)
+        choices = {"visit_purposes": ["데이트", "혼밥"]}
+        self.assertEqual(owner.put(me, json=choices).json(), choices)
+        self.assertEqual(other.get(me).json(), empty)
+        for invalid in [None, ["없는 목적"], ["혼밥", "혼밥"]]:
+            self.assertEqual(owner.put(me, json={"visit_purposes": invalid}).status_code, 422)
+        self.assertEqual(owner.get(me).json(), choices)
+        name = "목적" + uuid4().hex[:8]
+        store = owner.post("/stores", json={"name": name, "address": "수원시 팔달구"},
+                           headers={"Idempotency-Key": uuid4().hex}).json()["store_id"]
+        settings = f"/stores/{store}/settings"
+        public = f"/customer/stores/{store}"
+        self.assertEqual(owner.get(settings).json()["visit_purposes"], [])
+        tags = {"visit_purposes": ["가족 외식", "친구 모임"]}
+        self.assertEqual(other.patch(settings, json=tags).status_code, 403)
+        self.assertEqual(owner.patch(settings, json=tags).json()["visit_purposes"], tags["visit_purposes"])
+        self.assertEqual(owner.patch(settings, json={"name": name}).json()["visit_purposes"], tags["visit_purposes"])
+        self.assertEqual(other.get(public).status_code, 404)
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (store,))
+        self.assertEqual(other.get(public).json()["visit_purposes"], tags["visit_purposes"])
+        self.assertEqual(other.get("/customer/stores", params={"q": name}).json()[0]["visit_purposes"], tags["visit_purposes"])
+        self.assertTrue(owner.patch(settings, json=empty).json()["is_published"])
+        self.assertEqual(other.get(public).json()["visit_purposes"], [])
+        self.assertEqual(owner.get(me).json(), choices)
+        self.assertEqual(owner.put(me, json=empty).json(), empty)
+        self.assertEqual(owner.get(me).json(), empty)
 
     def test_basic_settings_update_progress_and_store_permissions(self):
         owner, _ = self.social_account()

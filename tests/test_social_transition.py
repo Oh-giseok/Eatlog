@@ -71,10 +71,13 @@ class SocialTransitionTests(unittest.TestCase):
             for cookie in first.headers.get_list("set-cookie")
         ), "pending cookie must be sent to the web /api/auth proxy path")
         created = self.client.post("/auth/social/complete", json={
-            "display_name": "가상 소셜 가입자", "preferred_mode": "customer", "verification_ticket": self.ticket(),
+            "display_name": "가상 소셜 가입자", "preferred_mode": "customer",
         })
         self.assertEqual(created.status_code, 201, created.text)
         account_id = created.json()["account_id"]
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM account_person_keys WHERE account_id=%s", (account_id,)).fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT count(*) FROM identity_verifications WHERE account_id=%s", (account_id,)).fetchone()[0], 0)
         self.assertEqual(self.client.get("/auth/me").json()["account"]["id"], account_id)
         self.assertEqual(self.client.post("/auth/logout").status_code, 204)
         returned = self.callback("google", "login", subject)

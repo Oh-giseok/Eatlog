@@ -165,7 +165,7 @@ export function CrmCampaigns({ storeId }: { storeId: string }) {
         {!loading && !error && !visibleCampaigns.length && <Typography variant="body2" color="text.secondary">{campaignData?.campaigns.length ? '검색 조건에 맞는 이벤트가 없습니다.' : '등록한 매장 이벤트가 없습니다.'}</Typography>}
         <Typography fontWeight={800} sx={{ pt: 1 }}>발행 쿠폰 ({visible.length}{data?.has_more ? '+' : ''})</Typography>
         {loading ? <Typography color="text.secondary">쿠폰 내역을 불러오는 중입니다.</Typography> : !error && !visible.length ?
-          <CrmReviewEmpty icon="ticket" title={data?.coupons.length ? '조건에 맞는 쿠폰이 없습니다.' : '발급된 쿠폰이 없습니다.'} detail="매장 멤버십 가입 쿠폰과 직접 발행한 쿠폰이 이곳에 표시됩니다." height={290} /> :
+          <CrmReviewEmpty icon="ticket" title={data?.coupons.length ? '조건에 맞는 쿠폰이 없습니다.' : '발급된 쿠폰이 없습니다.'} detail="매장에서 발행한 쿠폰이 이곳에 표시됩니다." height={290} /> :
           <>{pageCoupons.map(coupon => <Box key={coupon.coupon_id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
             <Stack direction="row" justifyContent="space-between" gap={1} alignItems="center"><Typography fontWeight={800}>{coupon.name} · {coupon.discount_amount.toLocaleString('ko-KR')}원 할인</Typography><Chip size="small" label={couponStatus[coupon.display_status]} /></Stack>
             <Typography variant="body2" color="text.secondary">{coupon.customer_name || '이름 미등록'} · {coupon.minimum_payment_amount.toLocaleString('ko-KR')}원 이상 결제{coupon.campaign_title ? ` · ${coupon.campaign_title}` : ''}</Typography>

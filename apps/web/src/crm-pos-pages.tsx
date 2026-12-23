@@ -44,7 +44,7 @@ const orderOutstanding = (order: PosOrder) => Math.max(0, Math.round((Number(ord
   order.payments.reduce((sum, payment) => sum + (payment.status === 'paid' ? Number(payment.amount) : 0), 0)) * 100) / 100);
 type PosMember = {
   membership_id: string; store_customer_id: string; name: string; status: string;
-  points_balance: number; available_coupons: number; welcome_coupon_id?: string;
+  points_balance: number; available_coupons: number;
   coupons: { coupon_id: string; name: string; discount_amount: number; minimum_payment_amount: number }[];
 };
 const benefitFieldRow = { '& .MuiInputBase-root': { height: 40 } };
@@ -57,7 +57,14 @@ type PosTable = {
   pos_state?: 'paid' | 'occupied' | 'held' | 'reserved' | 'empty';
   next_reservation_at?: string | null; reservation_setup_starts_at?: string | null;
 };
-type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null; menu_kind?: string; menu_group?: string };
+type PosMenuKind = 'food' | 'side' | 'drink' | 'alcohol';
+type PosMenuFilter = PosMenuKind | 'all';
+const posMenuFilters: { value: PosMenuFilter; label: string }[] = [
+  { value: 'all', label: '전체' }, { value: 'food', label: '음식' },
+  { value: 'side', label: '사이드' }, { value: 'drink', label: '음료' },
+  { value: 'alcohol', label: '주류' },
+];
+type PosMenu = { menu_item_id: string; name: string; description: string | null; current_price: string; currency: string; image_url: string | null; menu_kind?: PosMenuKind; menu_group?: string };
 type PosHours = StoreHours & { timezone: string; local_date: string; current_status: 'open' | 'break' | 'closed' | 'unset' };
 const hourWeekdays = ['월', '화', '수', '목', '금', '토', '일'];
 const formatHours = (start: string, end: string, overnight = false) => `${start.slice(0, 5)}–${end.slice(0, 5)}${overnight ? ' (+1일)' : ''}`;
@@ -240,11 +247,8 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const selectMember = (member: PosMember) => {
     if (!canAssignMember) return;
     const key = `${store.store_id}:${member.store_customer_id}`;
-    const previous = knownMembers.current.get(key);
-    const verified = { ...member, welcome_coupon_id: member.welcome_coupon_id
-      ?? (previous?.membership_id === member.membership_id ? previous?.welcome_coupon_id : undefined) };
-    knownMembers.current.set(key, verified);
-    setMemberChoice({ scope: memberScope, member: verified });
+    knownMembers.current.set(key, member);
+    setMemberChoice({ scope: memberScope, member });
     setParticipantChoice(undefined);
     setBenefits({});
     if (selectedVisitId) setPayerIds({});
@@ -296,7 +300,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
         setMemberPicker(memberScope);
         return;
       }
-      selectMember({ ...member, welcome_coupon_id: known.welcome_coupon_id });
+      selectMember(member);
     } catch (cause) { setError(errorText(cause, 'crm.customers.read')); }
     finally { setBusy(false); }
   };
@@ -306,7 +310,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
     try {
       const member = await api<PosMember>(`${memberBase}/${pathId(selectedMember.membership_id)}`);
       setMemberChoice(choice => choice?.scope === memberScope && choice.member.membership_id === member.membership_id
-        ? { ...choice, member: { ...member, welcome_coupon_id: choice.member.welcome_coupon_id } } : choice);
+        ? { ...choice, member } : choice);
     } catch {
       setMemberChoice(choice => choice?.scope === memberScope ? undefined : choice);
       if (latestScope.current === memberScope) {
@@ -704,6 +708,8 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
   const [zoom, setZoom] = React.useState(100);
   const [expanded, setExpanded] = React.useState(false);
   const [showMenu, setShowMenu] = React.useState(false);
+  const [posMenuFilter, setPosMenuFilter] = React.useState<PosMenuFilter>('all');
+  const visiblePosMenu = posMenu.filter(item => posMenuFilter === 'all' || (item.menu_kind ?? 'food') === posMenuFilter);
   const [posVisitFilter, setPosVisitFilter] = React.useState('all');
   const visibleVisits = visits.filter(visit => posVisitFilter === 'completed' ? visit.status === 'completed'
     : ['arrived', 'paid'].includes(visit.status) && (posVisitFilter === 'all' || posVisitFilter === 'arrived' || visit.entry_channel === posVisitFilter));
@@ -1008,9 +1014,23 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
             onChange={event => setAppendOrderId(event.target.value)} sx={{ mb: 1 }}>
             {appendableOrders.map(order => <MenuItem key={order.id} value={order.id}>{toLocalTime(order.ordered_at)} · {currency(order.net_amount, order.currency)}</MenuItem>)}
           </TextField>}
-          {showMenu ? <Box sx={{ flex: 1, minHeight: 0, maxHeight: { xs: '50dvh', lg: '40dvh' }, overflowY: 'auto' }}>
+          {showMenu ? <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <Stack direction="row" flexWrap="wrap" gap={.75} sx={{ mb: 1.25, flexShrink: 0 }} aria-label="POS 메뉴 분류">
+              {posMenuFilters.map(filter => {
+                const count = filter.value === 'all' ? posMenu.length : posMenu.filter(item => (item.menu_kind ?? 'food') === filter.value).length;
+                const selected = posMenuFilter === filter.value;
+                return <Button key={filter.value} size="small" variant={selected ? 'contained' : 'outlined'}
+                  aria-pressed={selected} disabled={count === 0} onClick={() => setPosMenuFilter(filter.value)}
+                  sx={{ minWidth: 0, borderRadius: 6, px: 1.5, fontWeight: 800,
+                    ...(selected ? { bgcolor: '#102841', '&:hover': { bgcolor: '#173654' } } : { color: '#102841', borderColor: '#B9C7D8' }) }}>
+                  {filter.label} {count}
+                </Button>;
+              })}
+            </Stack>
+            <Box sx={{ flex: 1, minHeight: 0, maxHeight: { xs: '50dvh', lg: '40dvh' }, overflowY: 'auto' }}>
             {!posMenu.length && <Typography variant="body2" color="text.secondary">판매 중인 메뉴가 없습니다.</Typography>}
-            {posMenu.map(item => {
+            {posMenu.length > 0 && !visiblePosMenu.length && <Typography variant="body2" color="text.secondary">이 분류에 판매 중인 메뉴가 없습니다.</Typography>}
+            {visiblePosMenu.map(item => {
               const quantity = menuQuantities[item.menu_item_id] ?? 1;
               const adjust = (change: number) => setMenuQuantities(current => ({ ...current, [item.menu_item_id]: quantity + change }));
               return <Box key={item.menu_item_id} sx={menuRow}>
@@ -1029,6 +1049,7 @@ export function CrmPosPages({ active, store, focusVisitId = null, refresh = 0, o
                   onClick={() => void createOrder(item, quantity)}>담기</Button>
               </Box>;
             })}
+            </Box>
           </Box> : <>
             <Box sx={{ flex: 1, minHeight: 125, maxHeight: { xs: '42dvh', lg: '30dvh' }, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
             <Box sx={{ my: 'auto', flexShrink: 0 }}>

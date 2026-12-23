@@ -16,6 +16,26 @@ from eatlog_api.domains.discovery.store_search import StoreSearchResult
 
 
 class KakaoPlaceSearchTests(unittest.TestCase):
+    def test_region_limits_both_sources_and_next_page(self):
+        addresses = ["경기도 수원시 팔달구 1", "부산광역시 수영구 수원로 2", "경기 수원시 영통구 3"]
+        own = [StoreSearchResult(id=uuid4(), name="냉삼", address=a) for a in addresses]
+        other = [PlaceSearchItem(source="kakao", id=str(i), name="냉삼집", address=a)
+                 for i, a in enumerate(addresses)]
+        remote = Mock(return_value=(other, True))
+        app = FastAPI()
+        app.include_router(create_place_search_router(lambda _: own, remote))
+        with TestClient(app) as client:
+            def results(region, page=1):
+                response = client.get("/customer/places/search", params={"q": "냉삼", "region": region, "page": page})
+                self.assertEqual(response.status_code, 200)
+                return [item["address"] for item in response.json()["items"]]
+            self.assertEqual(results("수원"), [addresses[0], addresses[2]] * 2)
+            remote.assert_called_with("수원 냉삼", 1, 10)
+            self.assertEqual(results("수원 팔달구", 2), [addresses[0]])
+            remote.assert_called_with("수원 팔달구 냉삼", 2, 10)
+            self.assertEqual(results("전국"), addresses * 2)
+            remote.assert_called_with("냉삼", 1, 10)
+
     def test_kakao_request_filters_food_places_and_keeps_bars(self):
         payload = {
             "documents": [

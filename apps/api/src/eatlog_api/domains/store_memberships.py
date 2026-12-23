@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import os
 import re
-from datetime import timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -226,7 +225,7 @@ def register_member(store_id: UUID, request: MemberRegistration,
                    VALUES (%s,%s,%s,pgp_sym_encrypt(%s,%s)::text,%s,%s,'active')""",
                 (customer_id, store_id, name, phone, phone_key(), lookup, now),
             )
-        member_id, coupon_id = uuid4(), uuid4()
+        member_id = uuid4()
         conn.execute(
             """INSERT INTO store_memberships
                (id,store_id,store_customer_id,phone_lookup_hash,joined_at,registered_by_account_id)
@@ -234,18 +233,12 @@ def register_member(store_id: UUID, request: MemberRegistration,
             (member_id, store_id, customer_id, lookup, now, account["id"]),
         )
         conn.execute(
-            """INSERT INTO issued_coupons
-               (id,store_id,membership_id,kind,name,discount_amount,minimum_payment_amount,status,issued_at,expires_at)
-               VALUES (%s,%s,%s,'welcome_1000','가입 축하 쿠폰',1000,10000,'available',%s,%s)""",
-            (coupon_id, store_id, member_id, now, now + timedelta(days=30)),
-        )
-        conn.execute(
             """INSERT INTO membership_events
                (id,store_id,membership_id,actor_account_id,event_type,details,occurred_at)
                VALUES (%s,%s,%s,%s,'registered',%s,%s)""",
             (uuid4(), store_id, member_id, account["id"], Jsonb({}), now),
         )
-        return {**public_member(conn, store_id, member_id), "welcome_coupon_id": coupon_id}
+        return public_member(conn, store_id, member_id)
 
 
 @router.get("/{member_id}")

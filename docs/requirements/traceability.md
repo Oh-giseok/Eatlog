@@ -571,3 +571,19 @@ M16 매장 채팅 · agent.respond → jev.classify → merchant_routing.Plan. �
 **A03 안내 검증** 마이페이지에서 /auth/me의 available_stores 유무별 탈퇴 신청·취소 문구를 확인한다. accounts.withdrawal_due_at 처리에는 변경이 없다.
 
 **M16 경영 상담 및 쿠폰 미리보기** 매장 채팅에서 agent와 merchant_routing이 선택된 예약·CRM 참조에 맞는 도구를 제시하고 모델이 사용 여부를 결정한다. business_decision과 economic_analysis는 원문 수치와 손실·회수 조건을 검증하고 대안 카드에 비용 경고를 남긴다. workflow에서 미확인 금액으로 쿠폰을 준비하지 않는다. ai_turns, ai_messages 및 기존 승인·보고서 저장 구조를 유지한다. test_ai_merchant_routing, test_ai_decision_reassessment, test_ai_economic_analysis, test_ai_workflow, test_ai_customer_decisions_db에서 검증한다.
+
+**2026-12-18 A01 소셜 첫 가입 화면·API 변경:** 1번 공통 진입 흐름에서 OAuth 미등록 제공자 ID의 `signup_required` 화면은 이름·첫 이용 유형·동의만 받으며 기존 EatLog 로고를 표시한다. `customer-pages.tsx`·`auth-client.ts`에서 mock 코드 입력을 제거하고 `social.py`의 `/auth/social/complete`는 `auth_pending_social` 쿠키를 검증해 `accounts`·`account_profiles`·`auth_identities`·`auth_sessions`를 트랜잭션으로 만든다. `account_person_keys`·`identity_verifications`에 소셜 가입의 가짜 확인 기록을 만들지 않는다. 같은 제공자 ID 유일성·재로그인·명시적 연결은 [V01](verification-scenarios.md)로 검증한다. 다른 제공자 간 동일인 자동 판별은 미구현이며 와이어프레임의 mock 가입 설명은 [대조표](wireframe-reconciliation.md)의 이 변경으로 대체한다.
+
+**2026-12-18 M06·M17 POS 메뉴 분류:** CRM POS 주문 입력의 메뉴 선택 영역을 전체·음식·사이드·음료·주류 탭으로 구분한다. 기존 GET /stores/{store_id}/pos/menu의 menu_kind와 menu_items를 사용하며 주문 생성·결제 API 및 DB 구조는 변경하지 않는다. 검증: V109, 웹 빌드 통과; 실제 POS 화면 확인은 미검증.
+
+
+**2026-12-22** M01·M03 / CRM 매장 설정 1D~1F — CrmStoreSettings에서 영업·휴게·특별 영업 시각을 30분 단위로 선택한다. 정책 확인란과 점주 공개 미리보기는 기존 store_hours, settings/policies, publication-readiness 및 publication API를 사용한다. operating_hours, operating_exceptions, operating_policies, stores 구조 변경 없음. 검증 V110.
+
+
+**2026-12-23 C01·C02·C05·C06 / V111·V112** 고객 검색 → 매장 상세 → 예약 일정. discovery의 kakao_places와 store_reads는 공개 stores와 menu_items 검색 결과 및 카카오 주소를 선택 지역으로 제한한다. store_detail과 booking/reservation_slots는 operating_policies, operating_hours, operating_exceptions, seat_allocations를 바탕으로 예약 안내를 구분한다. 기존 좌석 선택과 예약 생성·변경 트랜잭션은 유지한다.
+
+**2026-12-23 C01·C02 / V113** 검색 결과 정렬 선택 → customer-booking-flow.tsx → POST /customer/discovery/store-order (discovery/store_reads.py). 공개 활성 매장의 reviews 공개 평균, visits 최근 30일 실제 방문, store_publication_events 최초 공개 시각을 사용한다. 공개 이벤트가 없는 매장은 생성일을 사용한다. 조회 전용이며 응답에는 정렬된 공개 매장 ID만 담는다. 정렬할 때 고객 위치를 요청하지 않는다.
+
+**2026-12-23 A01·C11·M01·C01·C02·C04 / V114** 고객 가입 직후와 마이 → 관심매장 · 홍보 수신에서 GET/PUT /customer/me/visit-purposes를 사용한다. 매장 설정 1A는 GET/PATCH /stores/{store_id}/settings로 visit_purposes를 관리한다. 0051의 visit_purposes를 기준으로 account_visit_purposes와 store_visit_purposes를 분리한다. discovery의 공개 매장 검색·상세에 매장 방문 목적을 제공한다.
+
+**2026-12-23 M07·M10·C09·C10 / V115** POS 매장 멤버십 등록 → POST /stores/{store_id}/memberships → store_memberships, membership_events. 가입 시 issued_coupons 자동 발급과 welcome_coupon_id 응답을 제거했다. 이벤트 발행은 store_campaigns에서 처리한다.

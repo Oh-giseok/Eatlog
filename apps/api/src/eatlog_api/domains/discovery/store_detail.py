@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MenuItem(BaseModel):
@@ -48,6 +48,8 @@ class StoreDetail(BaseModel):
     longitude: Decimal | None
     timezone: str
     reservation_enabled: bool = False
+    visit_purposes: list[str] = Field(default_factory=list)
+    reservation_policy_ready: bool = False
     waitlist_enabled: bool = False
     image_urls: list[str]
     menu: list[MenuItem]

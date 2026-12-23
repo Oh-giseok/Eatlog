@@ -1,7 +1,7 @@
 """Customer-visible reservation times derived from the store's saved settings."""
 
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,7 @@ class ReservationSlots(BaseModel):
     interval_minutes: PositiveInt
     duration_minutes: PositiveInt
     slots: list[ReservationSlot]
+    unavailable_reason: Literal["closed", "outside_hours", "no_slots", "no_tables"] | None = None
 
 
 @router.get("/{store_id}/reservation-slots", response_model=ReservationSlots)
@@ -60,7 +61,9 @@ def available_slots(conn, store_id, service_date, party_size, *, public_only):
            FROM operating_policies WHERE id=%s AND store_id=%s""",
         (policy_id, store_id),
     ).fetchone()
-    if not policy["reservation_enabled"] or not policy["slot_minutes"] or not policy["occupancy_minutes"]:
+    if policy and not policy["reservation_enabled"]:
+        raise HTTPException(409, detail={"code": "RESERVATIONS_DISABLED"})
+    if not policy or not policy["slot_minutes"] or not policy["occupancy_minutes"]:
         raise HTTPException(409, detail="Reservations unavailable")
 
     zone = ZoneInfo(store["timezone"])
@@ -97,8 +100,16 @@ def available_slots(conn, store_id, service_date, party_size, *, public_only):
                 seen.add(start)
             start += interval
 
+    reason = None
+    if not windows:
+        reason = "closed"
+    elif not slots:
+        reason = "outside_hours" if all(end <= now for _, _, end, _ in windows) else "no_slots"
+    elif not any(slot.available_table_count for slot in slots):
+        reason = "no_tables"
     return ReservationSlots(
         store_id=store_id, service_date=service_date, timezone=store["timezone"],
         interval_minutes=policy["slot_minutes"], duration_minutes=policy["occupancy_minutes"],
         slots=sorted(slots, key=lambda slot: slot.scheduled_start),
+        unavailable_reason=reason,
     )

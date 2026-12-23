@@ -144,9 +144,8 @@ class AuthIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/auth/me").json()["available_stores"], [])
         self.assertEqual(self.client.get(f"/auth/stores/{allowed_store}/access").status_code, 403)
 
-    def test_social_first_signup_uses_same_verified_person_key(self):
+    def test_social_first_signup_and_explicit_provider_link(self):
         suffix = uuid4().hex
-        alias = f"fictional-social-{suffix}"
 
         def pending(provider):
             token = secrets.token_urlsafe(32)
@@ -157,18 +156,13 @@ class AuthIntegrationTests(unittest.TestCase):
 
         pending("naver")
         first = self.client.post("/auth/social/complete", json={
-            "display_name": "가상 소셜 회원", "preferred_mode": "customer", "verification_ticket": self.ticket(alias),
+            "display_name": "가상 소셜 회원", "preferred_mode": "customer",
         })
         self.assertEqual(first.status_code, 201, first.text)
         account_id = first.json()["account_id"]
-        pending("google")
-        duplicate = self.client.post("/auth/social/complete", json={
-            "display_name": "가상 중복 회원", "preferred_mode": "customer", "verification_ticket": self.ticket(alias),
-        })
-        self.assertEqual(duplicate.status_code, 409, duplicate.text)
-        self.assertEqual(duplicate.json()["error"]["code"], "PERSON_ALREADY_REGISTERED")
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM auth_identities WHERE account_id=%s", (account_id,)).fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM account_person_keys WHERE account_id=%s", (account_id,)).fetchone()[0], 0)
 
         # The provider network exchange is mocked; state, current-session binding,
         # and explicit account linking still run through the real database.
@@ -201,7 +195,6 @@ class AuthIntegrationTests(unittest.TestCase):
                 self.client.cookies.set("eatlog_pending_social", pending, path="/")
                 created = self.client.post("/auth/social/complete", json={
                     "display_name": f"가상 {provider} 회원", "preferred_mode": "customer",
-                    "verification_ticket": self.ticket(f"social-session-{suffix}"),
                 })
                 self.assertEqual(created.status_code, 201, created.text)
                 account_id = created.json()["account_id"]

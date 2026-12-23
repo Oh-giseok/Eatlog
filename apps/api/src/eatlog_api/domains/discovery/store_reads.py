@@ -1,8 +1,11 @@
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter
+from pydantic import BaseModel, Field
 
 from ... import auth
+from ..visit_purposes import store_purposes_sql
 from .store_detail import HoursException, StoreDetail, create_store_detail_router
 from .store_discovery import DiscoverStores, StoreDiscoveryQuery, create_store_discovery_router
 from .store_search import StoreSearch, StoreSearchResult, create_store_search_router
@@ -27,6 +30,16 @@ def representative_image_sql(store_id_column: str) -> str:
 CATALOG_CARD_LIMIT = 20
 
 
+def matches_region(address: str, region: str) -> bool:
+    """Match administrative units, including short forms such as 수원 팔달구."""
+    if not region or region == "전국":
+        return True
+    units = set(address.replace("(", " ").replace(")", " ").replace(",", " ").split())
+    suffixes = ("시", "도", "군", "구", "읍", "면", "동", "리", "특별시", "광역시", "특별자치시", "특별자치도")
+    return all(word in units or any(word + suffix in units for suffix in suffixes)
+               for word in region.split())
+
+
 def public_address_sql(alias: str) -> str:
     """Legacy demo labels are metadata. Preserve the stored address and staff-owned stores."""
     return f"""CASE WHEN is_demo_store({alias}.id)
@@ -40,7 +53,7 @@ def search_stores(keyword: str) -> list[StoreSearchResult]:
         rows = conn.execute(
             f"""
             SELECT s.id, s.name, {public_address_sql('s')}, {representative_category_sql('s.id')},
-                   {representative_image_sql('s.id')}
+                   {representative_image_sql('s.id')}, {store_purposes_sql('s.id')}
             FROM stores AS s
             WHERE s.status = 'active' AND s.is_published
               AND (
@@ -130,7 +143,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
         if location.region is not None:
             rows = conn.execute(
                 f"""SELECT id, name, {public_address_sql('stores')}, {representative_category_sql('stores.id')},
-                           {representative_image_sql('stores.id')} FROM stores
+                           {representative_image_sql('stores.id')}, {store_purposes_sql('stores.id')} FROM stores
                    WHERE status = 'active' AND is_published AND strpos(address, %s) > 0
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
@@ -143,8 +156,10 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                      ))
                    {representative_price_filter('stores.id') if price_params else ''}
                    ORDER BY name, id""",
-                (location.region, location.category, location.category, location.category, *price_params),
+                ("" if location.region == "전국" else location.region.split()[0],
+                 location.category, location.category, location.category, *price_params),
             ).fetchall()
+            rows = [row for row in rows if matches_region(row["address"], location.region)]
         else:
             # The cosine of angular distance orders points from nearest to farthest.
             rows = conn.execute(
@@ -155,7 +170,7 @@ def discover_stores(location: StoreDiscoveryQuery) -> list[StoreSearchResult]:
                        FROM stores WHERE status = 'active' AND is_published AND latitude IS NOT NULL AND longitude IS NOT NULL
                    )
                    SELECT id, name, {public_address_sql('nearby')}, {representative_category_sql('nearby.id')},
-                          {representative_image_sql('nearby.id')} FROM nearby
+                          {representative_image_sql('nearby.id')}, {store_purposes_sql('nearby.id')} FROM nearby
                    WHERE closeness >= cos(5.0 / 6371.0088)
                      AND (%s::text IS NULL OR EXISTS (
                          SELECT 1 FROM store_food_categories AS sfc
@@ -181,10 +196,13 @@ def load_store_detail(store_id: UUID) -> StoreDetail | None:
     with auth.connection() as conn:
         store = conn.execute(
             f"""SELECT s.id,s.name,s.introduction,{public_address_sql('s')},s.latitude,s.longitude,s.timezone,is_demo_store(s.id) AS is_demo,
+                      {store_purposes_sql('s.id')},
                       coalesce(p.reservation_enabled,false) AS reservation_enabled,
+                      coalesce(NOT p.reservation_enabled OR
+                               (p.slot_minutes > 0 AND p.occupancy_minutes > 0),false) AS reservation_policy_ready,
                       coalesce(p.waitlist_enabled,false) AS waitlist_enabled
                FROM stores s LEFT JOIN LATERAL (
-                   SELECT reservation_enabled,waitlist_enabled FROM operating_policies
+                   SELECT reservation_enabled,waitlist_enabled,slot_minutes,occupancy_minutes FROM operating_policies
                    WHERE store_id=s.id AND effective_from<=statement_timestamp()
                      AND (effective_to IS NULL OR statement_timestamp()<effective_to)
                    ORDER BY effective_from DESC,id DESC LIMIT 1
@@ -234,6 +252,39 @@ def load_store_detail(store_id: UUID) -> StoreDetail | None:
 
 
 router = APIRouter()
+
+
+class StoreOrderRequest(BaseModel):
+    store_ids: list[UUID] = Field(min_length=1, max_length=5000)
+    sort: Literal["rating", "popular", "newest"]
+
+
+# Only the order is public. Do not return visit counts or publication timestamps.
+_ORDER_EXPRESSIONS = {
+    "rating": """(SELECT avg(r.rating) FROM reviews r
+                  WHERE r.store_id=s.id AND r.status='published')""",
+    "popular": """(SELECT count(*) FROM visits v WHERE v.store_id=s.id
+                   AND v.status <> 'cancelled' AND v.arrived_at >= now() - interval '30 days'
+                   AND v.arrived_at <= now())""",
+    "newest": """COALESCE((SELECT e.created_at FROM store_publication_events e
+                            WHERE e.store_id=s.id), s.created_at)""",
+}
+
+
+@router.post("/customer/discovery/store-order", tags=["customer-discovery"])
+def order_public_stores(request: StoreOrderRequest) -> list[UUID]:
+    score = _ORDER_EXPRESSIONS[request.sort]
+    with auth.connection() as conn:
+        rows = conn.execute(
+            f"""SELECT s.id, {score} AS score FROM stores s
+                JOIN unnest(%s::uuid[]) WITH ORDINALITY AS input(id, position) ON input.id=s.id
+                WHERE s.is_published AND s.status='active'
+                ORDER BY score DESC NULLS LAST, input.position""",
+            (list(dict.fromkeys(request.store_ids)),),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
 router.include_router(create_store_search_router(get_store_search))
 router.include_router(create_store_discovery_router(get_discover_stores))
 router.include_router(create_store_detail_router(load_store_detail))

@@ -71,10 +71,9 @@ export const accountWithdrawal = (method: 'GET' | 'PUT' | 'DELETE') =>
 export const checkStoreAccess = (storeId: string) => request<{ store_id: string; role_code: string }>(`/auth/stores/${encodeURIComponent(storeId)}/access`);
 export const registerStore = (data: { name: string; address: string }, key: string) => request<{ store_id: string; name: string; role_code: 'owner' }>('/stores', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(data) });
 export const loginLocal = (email: string, password: string) => request<{ account_id: string }>('/auth/local/login', { method: 'POST', body: JSON.stringify({ email, password }) });
-export const verifyMockPerson = (proof_code: string) => request<{ verification_ticket: string; expires_in_seconds: number }>('/auth/identity/mock', { method: 'POST', body: JSON.stringify({ proof_code }) });
 export const signupLocal = (data: { email: string; password: string; display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/local/signup', { method: 'POST', body: JSON.stringify(data) });
 export const logoutLocal = () => request<void>('/auth/logout', { method: 'POST' });
 export const logout = logoutLocal;
 export const startSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/start`); };
 export const linkSocialLogin = (provider: SocialProvider) => { window.location.assign(`/api/auth/${provider}/link`); };
-export const completeSocialSignup = (data: { display_name: string; preferred_mode: 'customer' | 'store'; verification_ticket: string }) => request<{ account_id: string }>('/auth/social/complete', { method: 'POST', body: JSON.stringify(data) });
+export const completeSocialSignup = (data: { display_name: string; preferred_mode: 'customer' | 'store' }) => request<{ account_id: string }>('/auth/social/complete', { method: 'POST', body: JSON.stringify(data) });

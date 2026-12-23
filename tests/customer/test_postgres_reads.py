@@ -43,6 +43,52 @@ class PostgresCustomerReadsTests(unittest.TestCase):
         )
         return store_id
 
+    def test_public_store_order(self):
+        a, b, c, private, inactive = [self.create_store(n) for n in "ABCDE"]
+        self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s", (private,))
+        self.conn.execute("UPDATE stores SET status='inactive' WHERE id=%s", (inactive,))
+        for store, age in [(a, 5), (b, 10), (c, 2)]:
+            self.conn.execute(
+                "UPDATE stores SET created_at=now()-%s*interval '1 day' WHERE id=%s",
+                (age, store))
+        account = uuid4()
+        self.conn.execute("INSERT INTO accounts(id,display_name,status,preferred_mode) VALUES (%s,'QA','active','store')",
+                          (account,))
+        self.conn.execute("INSERT INTO store_publication_events(id,store_id,actor_account_id) VALUES (%s,%s,%s)",
+                          (uuid4(), b, account))
+        customers = {store: uuid4() for store in (a, b, c)}
+        for store, customer in customers.items():
+            self.conn.execute(
+                "INSERT INTO store_customers(id,store_id,status,current_account_id) VALUES (%s,%s,'active',%s)",
+                (customer, store, account))
+        for store, days, status, stars in [(a, 1, 'completed', 5), (a, 2, 'completed', 1),
+                                           (b, 1, 'completed', 4), (b, 31, 'completed', None),
+                                           (c, 1, 'cancelled', None), (c, 1, 'completed', 5)]:
+            visit = uuid4()
+            self.conn.execute(
+                """INSERT INTO visits(id,store_id,party_size,entry_channel,arrived_at,status)
+                   VALUES (%s,%s,2,'walk_in',now()-%s*interval '1 day',%s)""", (visit, store, days, status))
+            if stars:
+                self.conn.execute(
+                    """INSERT INTO visit_customers(id,store_id,visit_id,store_customer_id,party_role,
+                       confirmed_by_account_id,account_id_at_confirmation,confirmed_at)
+                       VALUES (%s,%s,%s,%s,'primary',%s,%s,now())""",
+                    (uuid4(), store, visit, customers[store], account, account))
+                self.conn.execute(
+                    """INSERT INTO reviews(id,account_id,store_id,visit_id,request_key,rating,body,status,deleted_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,'qa',%s,%s)""",
+                    (uuid4(), account, store, visit, uuid4(), stars,
+                     'deleted' if store == c else 'published', datetime.now(UTC) if store == c else None))
+
+        def order(sort, **params):
+            return self.client.post("/customer/discovery/store-order", json={
+                "store_ids": list(map(str, [private, c, b, a, inactive, a])), "sort": sort, **params})
+
+        self.assertEqual(order("distance").status_code, 422)
+        self.assertEqual(order("rating").json(), list(map(str, [b, a, c])))
+        self.assertEqual(order("popular").json(), list(map(str, [a, c, b])))
+        self.assertEqual(order("newest").json(), list(map(str, [b, c, a])))
+
     def test_linking_an_account_does_not_disclose_past_staff_confirmed_visits(self):
         store = self.create_store(f"Visit privacy {uuid4()}")
         customer, staff, store_customer = (uuid4() for _ in range(3))

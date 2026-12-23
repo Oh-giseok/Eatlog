@@ -10,9 +10,9 @@ from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .store_reads import search_stores
+from .store_reads import matches_region, search_stores
 from .store_search import StoreSearchResult
 
 
@@ -30,6 +30,7 @@ class PlaceSearchItem(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     thumbnail_url: str | None = None
+    visit_purposes: list[str] = Field(default_factory=list)
 
 
 class PlaceSearchResponse(BaseModel):
@@ -93,16 +94,21 @@ def create_place_search_router(
         q: Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")],
         page: Annotated[int, Query(ge=1, le=45)] = 1,
         size: Annotated[int, Query(ge=1, le=15)] = 10,
+        region: Annotated[str | None, Query(max_length=100)] = None,
     ) -> PlaceSearchResponse:
         response.headers["Cache-Control"] = "no-store"
         keyword = q.strip()
+        area = " ".join((region or "").split())
+        if area == "전국":
+            area = ""
         own = ([PlaceSearchItem(source="eatlog", id=str(store.id), name=store.name,
                                 address=store.address, category=store.category,
-                                thumbnail_url=store.thumbnail_url)
-                for store in local_search(keyword)]
+                                thumbnail_url=store.thumbnail_url, visit_purposes=store.visit_purposes)
+                for store in local_search(keyword) if matches_region(store.address, area)]
                if page == 1 else [])
         try:
-            external, has_more = kakao_search(keyword, page, size)
+            scoped = f"{area} {keyword}" if area and not keyword.startswith(area + " ") else keyword
+            external, has_more = kakao_search(scoped, page, size)
             external_error = None
         except HTTPException as exc:
             external, has_more = [], False
@@ -111,7 +117,8 @@ def create_place_search_router(
         # already operated in EatLog. This comparison is request-local only.
         own_keys = {(store.name.casefold(), store.address.casefold()) for store in own}
         external = [place for place in external
-                    if (place.name.casefold(), place.address.casefold()) not in own_keys]
+                    if matches_region(place.address, area)
+                    and (place.name.casefold(), place.address.casefold()) not in own_keys]
         return PlaceSearchResponse(items=own + external,
                                    next_page=page + 1 if has_more and page < 45 else None,
                                    external_error=external_error)

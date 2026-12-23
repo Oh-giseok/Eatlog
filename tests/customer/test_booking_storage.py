@@ -394,6 +394,24 @@ class BookingStorageTests(unittest.TestCase):
         self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s", (self.store,))
         self.assertEqual(client.get(url, params={"party_size": 2}).status_code, 404)
 
+    def test_short_opening_and_missing_policy_are_not_walk_in_only(self):
+        self.conn.execute("UPDATE stores SET is_published=true WHERE id=%s", (self.store,))
+        client = self.enterContext(TestClient(app))
+        url = f"/customer/stores/{self.store}"
+        params = {"service_date": self.start.date().isoformat(), "party_size": 2}
+        self.assertFalse(client.get(url).json()["reservation_policy_ready"])
+        self.conn.execute("UPDATE operating_policies SET slot_minutes=30 WHERE id=%s", (self.policy,))
+        self.conn.execute(
+            """INSERT INTO operating_hours(id,store_id,weekday,period_kind,starts_at,ends_at,crosses_midnight)
+               VALUES (%s,%s,4,'open','18:00','18:30',false)""", (uuid4(), self.store),
+        )
+        self.assertTrue(client.get(url).json()["reservation_policy_ready"])
+        self.assertEqual(client.get(url + "/reservation-slots", params=params).json()["unavailable_reason"], "no_slots")
+        self.conn.execute("UPDATE operating_policies SET reservation_enabled=false WHERE id=%s", (self.policy,))
+        detail = client.get(url).json()
+        self.assertTrue(detail["reservation_policy_ready"])
+        self.assertFalse(detail["reservation_enabled"])
+
     def test_reservation_slots_follow_settings_and_blocked_tables(self):
         table = self.add_table("A", 1, 4)
         self.conn.execute(
@@ -419,12 +437,16 @@ class BookingStorageTests(unittest.TestCase):
         self.assertEqual(result.json()["interval_minutes"], 30)
         self.assertEqual(result.json()["duration_minutes"], 60)
         slots = result.json()["slots"]
+        self.assertIsNone(result.json()["unavailable_reason"])
         self.assertEqual([datetime.fromisoformat(slot["scheduled_start"]) for slot in slots], [
             self.start, self.start + timedelta(minutes=30), self.start + timedelta(hours=1),
             self.start + timedelta(hours=3),
         ])
         self.assertEqual([slot["available_table_count"] for slot in slots], [0, 0, 0, 1])
         oversized = client.get(url, params={**params, "party_size": 5})
+        self.assertEqual(oversized.json()["unavailable_reason"], "no_tables")
+        past = client.get(url, params={**params, "service_date": (self.start - timedelta(days=14)).date().isoformat()})
+        self.assertEqual(past.json()["unavailable_reason"], "outside_hours")
         self.assertEqual([slot["available_table_count"] for slot in oversized.json()["slots"]], [0, 0, 0, 0])
 
         self.conn.execute(
@@ -432,8 +454,10 @@ class BookingStorageTests(unittest.TestCase):
             (uuid4(), self.store, self.start.date()),
         )
         self.assertEqual(client.get(url, params=params).json()["slots"], [])
+        self.assertEqual(client.get(url, params=params).json()["unavailable_reason"], "closed")
         self.conn.execute("UPDATE operating_policies SET reservation_enabled=false WHERE id=%s", (self.policy,))
         self.assertEqual(client.get(url, params=params).status_code, 409)
+        self.assertEqual(client.get(url, params=params).json()["error"]["code"], "RESERVATIONS_DISABLED")
         self.conn.execute("UPDATE stores SET is_published=false WHERE id=%s", (self.store,))
         self.assertEqual(client.get(url, params=params).status_code, 404)
 

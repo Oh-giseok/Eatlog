@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from eatlog_api import auth
 from eatlog_api.domains.store_visit_writes import authorize
+from .visit_purposes import Choices, store_purposes_sql
 
 
 router = APIRouter(prefix="/stores/{store_id}/settings", tags=["store-settings"])
@@ -22,6 +23,7 @@ class BasicStoreUpdate(BaseModel):
     address: str | None = Field(default=None, min_length=1)
     timezone: str | None = Field(default=None, min_length=1, max_length=120)
     food_category: FoodCategory | None = None
+    visit_purposes: Choices | None = None
 
     @field_validator("name", "address", "timezone")
     @classmethod
@@ -54,7 +56,8 @@ class BasicStoreUpdate(BaseModel):
 
 def read_settings(conn, store_id: UUID, role_code: str) -> dict:
     row = conn.execute(
-        """SELECT s.id AS store_id,s.name,s.address,s.timezone,s.is_published,
+        f"""SELECT s.id AS store_id,s.name,s.address,s.timezone,s.is_published,
+                  {store_purposes_sql('s.id')},
                   btrim(s.name)<>'' AND btrim(s.address)<>'' AND btrim(s.timezone)<>'' AS has_basic_info,
                   (SELECT fc.name FROM store_food_categories sfc
                    JOIN food_categories fc ON fc.id=sfc.food_category_id
@@ -92,6 +95,7 @@ def read_settings(conn, store_id: UUID, role_code: str) -> dict:
         "address": row["address"],
         "timezone": row["timezone"],
         "food_category": row["food_category"],
+        "visit_purposes": row["visit_purposes"],
         "is_published": row["is_published"],
         "representative_image_asset_id": row["representative_image_asset_id"],
         "representative_image_url": (
@@ -129,9 +133,16 @@ def update_settings(
 ) -> dict:
     changes = request.model_dump(exclude_unset=True)
     food_category = changes.pop("food_category", None)
+    purposes = changes.pop("visit_purposes", None)
     with auth.service_connection() as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::text,0))", (store_id,))
         staff = authorize(conn, account["id"], store_id, "stores.settings.manage")
+        if purposes is not None:
+            conn.execute("DELETE FROM store_visit_purposes WHERE store_id=%s", (store_id,))
+            conn.execute(
+                "INSERT INTO store_visit_purposes(store_id,purpose) SELECT %s,unnest(%s::text[])",
+                (store_id, purposes),
+            )
         if "timezone" in changes:
             current = conn.execute("SELECT timezone FROM stores WHERE id=%s", (store_id,)).fetchone()
             if current["timezone"] != changes["timezone"]:

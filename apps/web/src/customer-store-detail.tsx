@@ -15,9 +15,10 @@ import { rememberRecentStore } from './customer-recent-stores';
 type Period = { kind: string; starts_at: string; ends_at: string; crosses_midnight: boolean };
 export type CustomerStoreDetailData = {
   is_demo?: boolean;
+  visit_purposes?: string[];
   id: string; name: string; address: string; introduction?: string | null; timezone: string; image_urls?: string[];
   // 백엔드 요청 중인 필드. false일 때만 막고, 아직 오지 않으면(undefined) 기존처럼 열어 둔다.
-  reservation_enabled?: boolean; waitlist_enabled?: boolean;
+  reservation_enabled?: boolean; reservation_policy_ready?: boolean; waitlist_enabled?: boolean;
   menu: { id: string; name: string; description: string | null; price: string; currency: string; image_url: string | null; is_representative?: boolean; is_best?: boolean; menu_kind?: string; menu_group?: string }[];
   weekly_hours: (Period & { weekday: number })[];
   hours_exceptions: { service_date: string; is_closed: boolean | null; periods: Period[] }[];
@@ -122,7 +123,10 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
       .catch(() => { if (!controller.signal.aborted) setPolicy(null); });
     return () => controller.abort();
   }, [detail?.id]);
-  const guide = policy ? policyLines(policy, mode) : [];
+  const setupMissing = detail?.reservation_policy_ready === false;
+  const walkInOnly = !setupMissing && detail?.reservation_enabled === false;
+  const reservationBlocked = !detail || setupMissing || walkInOnly;
+  const guide = policy && !(mode === 'reservation' && reservationBlocked) ? policyLines(policy, mode) : [];
 
   React.useEffect(() => {
     if (!detail) return;
@@ -196,6 +200,9 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
         </> : <Typography component="span" sx={{ color: customerColors.secondaryText, fontSize: 14 }}>{reviews ? '아직 리뷰가 없어요' : '리뷰 확인 중…'}</Typography>}
       </Stack>
       <StoreInterestToast state={interest} />
+      {!!detail?.visit_purposes?.length && <Stack direction="row" flexWrap="wrap" gap={.75} sx={{ mt: 1.25 }} aria-label="방문 목적">
+        {detail.visit_purposes.map(purpose => <Box key={purpose} sx={{ bgcolor: customerColors.selected, px: 1, py: .5, borderRadius: 1.5, fontSize: 13 }}>{purpose}</Box>)}
+      </Stack>}
       {detail?.introduction && <Typography sx={{ mt: 1.5, fontSize: 14, color: customerColors.text, whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{detail.introduction}</Typography>}
       <Stack spacing={0.75} sx={{ mt: 1.75, fontSize: 14 }}>
         <Stack direction="row" gap={1}><Typography sx={{ width: 20, flexShrink: 0, fontSize: 14 }} aria-hidden>📍</Typography><Typography sx={{ fontSize: 14 }}>{detail?.address ?? fallbackAddress}</Typography></Stack>
@@ -224,11 +231,18 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
           {(['reservation', 'waiting'] as const).map((key) => <ButtonBase key={key} onClick={() => setMode(key)} aria-pressed={mode === key} sx={{ py: 1.1, borderRadius: 2, fontSize: 15, fontWeight: 700, color: mode === key ? customerColors.navy : customerColors.secondaryText, bgcolor: mode === key ? '#fff' : 'transparent', boxShadow: mode === key ? '0 2px 8px rgba(16,40,65,0.08)' : 'none', transition: 'all .15s' }}>{key === 'reservation' ? '예약' : '웨이팅'}</ButtonBase>)}
         </Box>
         <Box sx={{ mt: 1.5, p: 2.25, borderRadius: 3, bgcolor: customerColors.secondaryBackground }}>
+          {mode === 'reservation' && reservationBlocked ? <>
+            <Typography fontWeight={800}>{walkInOnly ? '예약 없이 방문할 수 있어요' : '예약 정보를 확인해 주세요'}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              {walkInOnly ? '방문 전 영업시간을 확인해 주세요. 혼잡할 때는 대기할 수 있어요.' : loading ? '예약 정보를 불러오고 있어요.' : '예약 가능 여부는 매장에 문의해 주세요.'}
+            </Typography>
+          </> : <>
           <Typography fontWeight={800}>{mode === 'reservation' ? '날짜·인원을 고르고 좌석을 선택해요' : waitlistUnavailable ? '지금은 웨이팅을 신청할 수 없어요' : '지금 대기 순서에 등록해요'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{mode === 'reservation' ? '예약 가능한 시간과 테이블을 실시간으로 확인합니다.' : waitlistNotice || '인원을 입력하면 현재 대기 팀 수와 함께 접수됩니다.'}</Typography>
           {mode === 'waiting' && <TextField fullWidth size="small" label="방문 인원" type="number" value={waitlistParty} onChange={(event) => onWaitlistPartyChange(Number(event.target.value))} inputProps={{ min: 1, max: 100 }} sx={{ mt: 1.5 }} />}
           {mode === 'waiting' && waitlistCheckError && <Button size="small" onClick={onWaitlistRetry} sx={{ mt: 0.5 }}>다시 확인</Button>}
           <Button fullWidth disableElevation disabled={mode === 'waiting' && waitlistUnavailable} onClick={mode === 'reservation' ? onReserve : onWaiting} sx={{ ...disabledButton, mt: 1.75, minHeight: 46, borderRadius: 2.5, fontWeight: 700, color: customerColors.navy, bgcolor: '#fff', border: `1px solid ${customerColors.selected}`, '&&:hover, &&:active': { bgcolor: '#fff' } }}>{mode === 'reservation' ? '예약 가능한 시간 찾기' : waitlistUnavailable ? '웨이팅 신청 불가' : '웨이팅 신청하러 가기'}</Button>
+          </>}
         </Box>
         {guide.length > 0 && <Box component="section" aria-label={mode === 'reservation' ? '예약 이용 안내' : '웨이팅 이용 안내'} sx={{ mt: 2, px: 0.5 }}>
           <Typography sx={{ fontSize: 13, fontWeight: 800, color: customerColors.text, mb: 0.5 }}>{mode === 'reservation' ? '예약 안내' : '웨이팅 안내'}</Typography>
@@ -284,7 +298,7 @@ export function CustomerStoreDetail({ detail, loading, fallbackName, fallbackAdd
     <Box sx={{ position: 'fixed', left: 0, right: 0, bottom: 'calc(64px + env(safe-area-inset-bottom))', zIndex: 3, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}>
       <Stack direction="row" gap={1} sx={{ width: '100%', maxWidth: 480, px: 2, py: 1.25, bgcolor: 'rgba(255,255,255,0.96)', backdropFilter: 'blur(8px)', borderTop: `1px solid ${customerColors.border}`, pointerEvents: 'auto' }}>
         <Button disableElevation disabled={waitlistUnavailable} aria-label={waitlistUnavailable ? `웨이팅 신청 불가: ${waitlistNotice || '신청 가능 여부 확인 중'}` : '웨이팅'} onClick={onWaiting} sx={{ ...disabledButton, minHeight: 50, minWidth: 104, flexShrink: 0, px: 2.5, whiteSpace: 'nowrap', borderRadius: 3, fontWeight: 700, color: customerColors.navy, bgcolor: customerColors.selected, '&&:hover, &&:active': { bgcolor: customerColors.selected } }}>웨이팅</Button>
-        <Button fullWidth variant="contained" disableElevation onClick={onReserve} sx={{ minHeight: 50, borderRadius: 3, fontWeight: 800, fontSize: 16, ...softNavyButton, boxShadow: '0 4px 14px rgba(16,40,65,0.18)' }}>예약하기</Button>
+        <Button fullWidth variant="contained" disableElevation disabled={reservationBlocked} onClick={onReserve} sx={{ minHeight: 50, borderRadius: 3, fontWeight: 800, fontSize: 16, ...softNavyButton, boxShadow: '0 4px 14px rgba(16,40,65,0.18)' }}>{walkInOnly ? '현장 방문' : '예약하기'}</Button>
       </Stack>
     </Box>
     <Box sx={{ height: 72 }} />
