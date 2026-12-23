@@ -65,7 +65,8 @@
 | 2026-12-22 | `EATLOG_PERSON_KEY_SECRET`을 로컬과 같은 값으로 설정 (복사한 인물 키 해시와 맞추기 위함) | 값 비교로 일치 확인 |
 | 2026-12-22 | `var/media`(menu·review, 2,956파일)를 `tar | railway ssh -- tar -x`로 볼륨 `/data/media`에 복사 | 파일별 SHA-256 2,956건 일치, Vercel 경유 대표 이미지 200 `image/webp` |
 | 2026-12-22 | Google·Naver `/api/auth/{provider}/start` | 307로 제공자 인증 화면 이동. 제공자 콘솔의 콜백 URI 등록 전이라 `redirect_uri_mismatch`(Google)·설정 오류(Naver) |
-| — | OAuth 콜백 왕복과 세션 유지, Kakao | 미검증 |
+| 2026-12-23 | 사용자가 배포 주소에서 Google·Naver 로그인 시도 (콜백 URI 등록 후) | 로그인 성공 (사용자 확인) |
+| — | Kakao, 세션 유지·고객 예약→CRM 연속 시나리오 | 미검증 |
 
 ## 참고
 
